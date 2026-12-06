@@ -15,9 +15,132 @@ from peft import LoraConfig, TaskType, get_peft_model
 from torch.utils.data import DataLoader, Dataset
 from transformers import AutoModelForCausalLM, AutoTokenizer
 
+from dlm.data.chunking import build_codec_chunks
 from dlm.data.gsm8k_aug import GSM8KExample, load_gsm8k_aug_splits
-from dlm.eval.gsm8k_metrics import score_prediction, summarize_results
+from dlm.data.prontoqa_nl import load_prontoqa_nl_split
+from dlm.data.prosqa import load_prosqa_split
+from dlm.eval.gsm8k_metrics import compute_step_decodability, score_prediction, summarize_decodability, summarize_results
 from dlm.models.llm_codec import LLMCodecConfig, LLMLatentCodec
+
+
+class ChunkListDataset(Dataset):
+    """Dataset of `(chunks, example)` for Route A / Route B chunk-local codecs."""
+
+    def __init__(
+        self,
+        examples: List[GSM8KExample],
+        tokenizer,
+        strategy: str = "fixed",
+        R: int = 5,
+        c_expr: int = 12,
+        c_res: int = 4,
+        max_cot_len: int = 160,
+        keep_empty: bool = False,
+    ):
+        self.items = []
+        for ex in examples:
+            chunks = build_codec_chunks(
+                ex.steps,
+                tokenizer,
+                strategy=strategy,
+                R=R,
+                c_expr=c_expr,
+                c_res=c_res,
+                max_cot_len=max_cot_len,
+            )
+            if chunks or keep_empty:
+                self.items.append((chunks, ex))
+
+    def __len__(self) -> int:
+        return len(self.items)
+
+    def __getitem__(self, idx: int):
+        return self.items[idx]
+
+
+def collate_chunk_lists(batch):
+    return {
+        "chunks_per_ex": [b[0] for b in batch],
+        "examples": [b[1] for b in batch],
+    }
+
+
+@torch.no_grad()
+def calibrate_chunk_local_stats(
+    codec: LLMLatentCodec, loader: DataLoader, device: torch.device, amp_dtype, max_batches: int = 16
+):
+    if codec.cfg.residual_colar:
+        codec.z_mean.zero_()
+        codec.z_std.fill_(codec.cfg.embeds_std)
+        return
+    codec.eval()
+    pad_id = getattr(codec.encoder.config, "pad_token_id", 0) or 0
+    mus = []
+    for i, batch in enumerate(loader):
+        if i >= max_batches:
+            break
+        flat = [ch for chs in batch["chunks_per_ex"] for ch in chs]
+        if not flat:
+            continue
+        with torch.amp.autocast("cuda", dtype=amp_dtype, enabled=(device.type == "cuda")):
+            _, mu, _ = codec.encode_chunk_list(flat, pad_id=pad_id)
+        mus.append(mu.float().cpu())
+    all_mu = torch.cat(mus, dim=0)
+    codec.z_mean.copy_(all_mu.mean(dim=0).to(device))
+    codec.z_std.copy_(all_mu.std(dim=0).clamp(min=1e-4).to(device))
+
+
+@torch.no_grad()
+def evaluate_chunk_local_ceiling(
+    codec: LLMLatentCodec,
+    tokenizer,
+    examples: List[GSM8KExample],
+    device: torch.device,
+    batch_size: int = 16,
+    amp_dtype=torch.float16,
+) -> Dict[str, object]:
+    codec.eval()
+    ds = ChunkListDataset(
+        examples,
+        tokenizer,
+        strategy=codec.cfg.chunk_strategy,
+        R=codec.cfg.R,
+        c_expr=codec.cfg.c_expr,
+        c_res=codec.cfg.c_res,
+        max_cot_len=codec.cfg.max_cot_len,
+        keep_empty=True,
+    )
+    loader = DataLoader(ds, batch_size=batch_size, shuffle=False, collate_fn=collate_chunk_lists)
+    pad_id = tokenizer.pad_token_id if tokenizer.pad_token_id is not None else 0
+    results, dec_records, chunk_counts, res_ratios = [], [], [], []
+
+    for batch in loader:
+        chunks_per_ex = batch["chunks_per_ex"]
+        flat = [ch for chs in chunks_per_ex for ch in chs]
+        pred_chunks: List[List[int]] = []
+        if flat:
+            with torch.amp.autocast("cuda", dtype=amp_dtype, enabled=(device.type == "cuda")):
+                z_flat, _, stats = codec.encode_chunk_list(flat, pad_id=pad_id)
+                pred_chunks, _ = codec.decode_chunk_ids_and_text(z_flat, tokenizer)
+                if codec.cfg.residual_colar:
+                    res_ratios.append(float(stats["res_ratio"].item()))
+
+        offset = 0
+        for chs, ex in zip(chunks_per_ex, batch["examples"]):
+            n_ch = len(chs)
+            chunk_counts.append(n_ch)
+            ex_pred_ids = [tid for ch in pred_chunks[offset : offset + n_ch] for tid in ch]
+            offset += n_ch
+            pred_text = tokenizer.decode(ex_pred_ids, skip_special_tokens=True) if ex_pred_ids else ""
+            results.append(score_prediction(pred_text, ex.steps, ex.answer))
+            dec_records.append(compute_step_decodability(pred_text, ex.steps))
+
+    codec.train()
+    summary = summarize_results(results)
+    summary["mean_gold_latents"] = sum(chunk_counts) / max(1, len(chunk_counts))
+    summary["mean_res_ratio"] = sum(res_ratios) / max(1, len(res_ratios)) if res_ratios else 0.0
+    summary["decodability"] = summarize_decodability(dec_records)
+    return summary
 
 
 class CodecGSM8KDataset(Dataset):
@@ -73,11 +196,14 @@ def calibrate_latent_stats(codec: LLMLatentCodec, loader: DataLoader, device: to
     for i, batch in enumerate(loader):
         if i >= max_batches:
             break
+        q_ids = batch["q_ids"].to(device)
+        q_mask = batch["q_mask"].to(device)
         cot_ids = batch["cot_ids"].to(device)
         cot_mask = batch["cot_mask"].to(device)
         with torch.amp.autocast("cuda", dtype=amp_dtype, enabled=(device.type == "cuda")):
-            mu, _ = codec.encode_posterior(cot_ids, cot_mask)
-        mus.append(mu.float().reshape(-1, codec.cfg.d_z).cpu())
+            mu, _ = codec.encode_posterior(cot_ids, cot_mask, q_ids=q_ids, q_mask=q_mask)
+        active = cot_mask.view(cot_mask.shape[0], -1, codec.cfg.R).sum(dim=-1) > 0
+        mus.append(mu.float()[active].cpu())
     all_mu = torch.cat(mus, dim=0)
     codec.z_mean.copy_(all_mu.mean(dim=0).to(device))
     codec.z_std.copy_(all_mu.std(dim=0).clamp(min=1e-4).to(device))
@@ -106,11 +232,12 @@ def evaluate_codec_ceiling(
         out_len = batch["labels"].shape[1]
 
         with torch.amp.autocast("cuda", dtype=amp_dtype, enabled=(device.type == "cuda")):
-            mu, _ = codec.encode_posterior(cot_ids, cot_mask)
+            mu, _ = codec.encode_posterior(cot_ids, cot_mask, q_ids=q_ids, q_mask=q_mask)
             logits = codec.decode_logits(mu, q_ids, q_mask, out_len=out_len)
         pred_ids = logits.argmax(dim=-1).cpu()
-        for row_ids, ex in zip(pred_ids, batch["examples"]):
-            pred_text = tokenizer.decode(row_ids, skip_special_tokens=True)
+        for row_ids, lab_ids, ex in zip(pred_ids, batch["labels"], batch["examples"]):
+            valid_len = int((lab_ids != -100).sum().item())
+            pred_text = tokenizer.decode(row_ids[:valid_len], skip_special_tokens=True)
             results.append(score_prediction(pred_text, ex.steps, ex.answer))
     codec.train()
     return summarize_results(results)
@@ -134,12 +261,37 @@ def build_argparser():
     p.add_argument("--max-cot-len", type=int, default=160)
     p.add_argument("--log-every", type=int, default=50)
     p.add_argument("--seed", type=int, default=0)
+    p.add_argument("--chunk-local", action="store_true", help="Encode each R-token chunk independently with zero cross-chunk context")
+    p.add_argument("--causal-with-question", action="store_true", help="Causal encoder conditioned on question + previous CoT tokens (never future)")
+    p.add_argument("--residual-colar", action="store_true", help="Route A: CoLaR sqrt-mean embedding + chunk-local residual trained to reconstruct chunks")
+    p.add_argument("--lambda-res", type=float, default=0.0, help="Norm penalty lambda on unit-normalized residual ||delta / embeds_std||^2")
+    p.add_argument("--embeds-std", type=float, default=0.018)
+    p.add_argument("--chunk-strategy", choices=["fixed", "compute_aware"], default="fixed")
+    p.add_argument("--c-expr", type=int, default=12, help="Route B max tokens per expression chunk")
+    p.add_argument("--c-res", type=int, default=4, help="Route B max tokens per result chunk")
+    p.add_argument("--chunk-local-decode", action="store_true", help="Reconstruct each chunk locally without question or future latents")
+    p.add_argument("--dataset", choices=["gsm8k", "prosqa", "prontoqa"], default="gsm8k")
+    p.add_argument("--prosqa-train", default="data/prosqa/prosqa_train.json")
+    p.add_argument("--prosqa-val", default="data/prosqa/prosqa_valid.json")
+    p.add_argument("--prosqa-test", default="data/prosqa/prosqa_test.json")
+    p.add_argument("--prontoqa-train", default="data/prontoqa/prontoqa_train.json")
+    p.add_argument("--prontoqa-val", default="data/prontoqa/prontoqa_valid.json")
+    p.add_argument("--prontoqa-test", default="data/prontoqa/prontoqa_test.json")
     p.add_argument("--out-dir", required=True)
     return p
 
 
 def main(argv=None):
     args = build_argparser().parse_args(argv)
+    use_chunk_local_decode = bool(
+        args.chunk_local_decode or args.residual_colar or args.chunk_strategy == "compute_aware"
+    )
+    if args.residual_colar:
+        args.chunk_local = True
+    if args.chunk_strategy == "compute_aware":
+        args.chunk_local = True
+    if args.chunk_local and args.causal_with_question:
+        raise ValueError("--chunk-local and --causal-with-question are mutually exclusive")
     random.seed(args.seed)
     torch.manual_seed(args.seed)
     if torch.cuda.is_available():
@@ -156,16 +308,49 @@ def main(argv=None):
     tokenizer = AutoTokenizer.from_pretrained(args.model_name)
     if tokenizer.pad_token is None:
         tokenizer.pad_token = tokenizer.eos_token
+    pad_id = tokenizer.pad_token_id if tokenizer.pad_token_id is not None else 0
 
-    splits = load_gsm8k_aug_splits(mode="cot", seed=args.seed)
-    train_ds = CodecGSM8KDataset(splits["train"], tokenizer, args.max_q_len, args.max_cot_len)
-    loader = DataLoader(
-        train_ds,
-        batch_size=args.micro_batch_size,
-        shuffle=True,
-        collate_fn=make_codec_collate(tokenizer.pad_token_id, args.R),
-        drop_last=True,
-    )
+    if args.dataset == "prosqa":
+        splits = {
+            "train": load_prosqa_split("train", local_path=args.prosqa_train),
+            "validation": load_prosqa_split("valid", local_path=args.prosqa_val),
+            "test": load_prosqa_split("test", local_path=args.prosqa_test),
+        }
+    elif args.dataset == "prontoqa":
+        splits = {
+            "train": load_prontoqa_nl_split("train", local_path=args.prontoqa_train),
+            "validation": load_prontoqa_nl_split("valid", local_path=args.prontoqa_val),
+            "test": load_prontoqa_nl_split("test", local_path=args.prontoqa_test),
+        }
+    else:
+        splits = load_gsm8k_aug_splits(mode="cot", seed=args.seed)
+    if use_chunk_local_decode:
+        train_ds = ChunkListDataset(
+            splits["train"],
+            tokenizer,
+            strategy=args.chunk_strategy,
+            R=args.R,
+            c_expr=args.c_expr,
+            c_res=args.c_res,
+            max_cot_len=args.max_cot_len,
+            keep_empty=False,
+        )
+        loader = DataLoader(
+            train_ds,
+            batch_size=args.micro_batch_size,
+            shuffle=True,
+            collate_fn=collate_chunk_lists,
+            drop_last=True,
+        )
+    else:
+        train_ds = CodecGSM8KDataset(splits["train"], tokenizer, args.max_q_len, args.max_cot_len)
+        loader = DataLoader(
+            train_ds,
+            batch_size=args.micro_batch_size,
+            shuffle=True,
+            collate_fn=make_codec_collate(tokenizer.pad_token_id, args.R),
+            drop_last=True,
+        )
 
     grad_accum = max(1, args.batch_size // args.micro_batch_size)
     total_updates = math.ceil(len(loader) / grad_accum) * args.epochs
@@ -190,38 +375,59 @@ def main(argv=None):
         m.gradient_checkpointing_enable()
         return m
 
+    enc_llm = _build_lora_llm()
+    dec_llm = _build_lora_llm()
+    eff_d_z = enc_llm.config.hidden_size if args.residual_colar else args.d_z
     cfg = LLMCodecConfig(
         model_name=args.model_name,
         R=args.R,
-        d_z=args.d_z,
+        d_z=eff_d_z,
         max_cot_len=args.max_cot_len,
         beta=args.beta,
         free_bits=args.free_bits,
         lora_r=args.lora_r,
         lora_alpha=args.lora_alpha,
+        chunk_local=args.chunk_local,
+        causal_with_question=args.causal_with_question,
+        residual_colar=args.residual_colar,
+        lambda_res=args.lambda_res,
+        embeds_std=args.embeds_std,
+        chunk_strategy=args.chunk_strategy,
+        c_expr=args.c_expr,
+        c_res=args.c_res,
+        chunk_local_decode=use_chunk_local_decode,
     )
-    codec = LLMLatentCodec(_build_lora_llm(), _build_lora_llm(), cfg).to(device)
+    codec = LLMLatentCodec(enc_llm, dec_llm, cfg).to(device)
     optimizer = torch.optim.AdamW(codec.parameters(), lr=args.lr, weight_decay=0.01)
     scaler = torch.amp.GradScaler("cuda", enabled=(device.type == "cuda" and not use_bf16))
 
-    update_step, tokens_seen, run_loss, run_rec = 0, 0, 0.0, 0.0
+    update_step, tokens_seen, run_loss, run_rec, run_res = 0, 0, 0.0, 0.0, 0.0
     t0 = time.time()
     optimizer.zero_grad(set_to_none=True)
 
     for _ in range(1, args.epochs + 1):
         for micro_idx, batch in enumerate(loader, start=1):
-            q_ids, q_mask = batch["q_ids"].to(device), batch["q_mask"].to(device)
-            cot_ids, cot_mask = batch["cot_ids"].to(device), batch["cot_mask"].to(device)
-            labels = batch["labels"].to(device)
-            tokens_seen += int(cot_mask.sum().item())
-
             with torch.amp.autocast("cuda", dtype=amp_dtype, enabled=(device.type == "cuda")):
-                loss, rec_l, _ = codec.compute_loss(q_ids, q_mask, cot_ids, cot_mask, labels)
+                if use_chunk_local_decode:
+                    flat_chunks = [ch for chs in batch["chunks_per_ex"] for ch in chs]
+                    tokens_seen += sum(len(ch) for ch in flat_chunks)
+                    loss, rec_l, stats = codec.compute_chunk_local_loss(
+                        flat_chunks, eos_id=tokenizer.eos_token_id, pad_id=pad_id
+                    )
+                    res_r = float(stats["res_ratio"])
+                else:
+                    q_ids, q_mask = batch["q_ids"].to(device), batch["q_mask"].to(device)
+                    cot_ids, cot_mask = batch["cot_ids"].to(device), batch["cot_mask"].to(device)
+                    labels = batch["labels"].to(device)
+                    tokens_seen += int(cot_mask.sum().item())
+                    loss, rec_l, _ = codec.compute_loss(q_ids, q_mask, cot_ids, cot_mask, labels)
+                    res_r = 0.0
                 loss = loss / grad_accum
 
             scaler.scale(loss).backward()
             run_loss += float(loss.detach())
             run_rec += float(rec_l) / grad_accum
+            run_res += res_r / grad_accum
 
             if micro_idx % grad_accum == 0 or micro_idx == len(loader):
                 scaler.unscale_(optimizer)
@@ -233,15 +439,25 @@ def main(argv=None):
 
                 if update_step % args.log_every == 0 or update_step == 1:
                     denom = min(args.log_every, update_step)
-                    print(f"  [codec R={args.R}] update {update_step:5d}/{total_updates} | tokens={tokens_seen:,} | loss={run_loss/denom:.4f} | recon={run_rec/denom:.4f} | {(time.time()-t0)/60:.1f}m")
-                    run_loss, run_rec = 0.0, 0.0
+                    extra = f" | res_ratio={run_res/denom:.3f}" if args.residual_colar else ""
+                    print(
+                        f"  [codec R={args.R} {args.chunk_strategy}] update {update_step:5d}/{total_updates} "
+                        f"| tokens={tokens_seen:,} | loss={run_loss/denom:.4f} | recon={run_rec/denom:.4f}{extra} "
+                        f"| {(time.time()-t0)/60:.1f}m"
+                    )
+                    run_loss, run_rec, run_res = 0.0, 0.0, 0.0
 
                 if update_step in (snap_1, snap_2):
                     torch.save({"cfg": asdict(cfg), "state_dict": codec.state_dict()}, out_dir / f"codec_step_{update_step}.pt")
 
-    calibrate_latent_stats(codec, loader, device, amp_dtype)
-    dev_metrics = evaluate_codec_ceiling(codec, tokenizer, splits["validation"], device, 16, args.max_q_len, args.max_cot_len, amp_dtype)
-    test_metrics = evaluate_codec_ceiling(codec, tokenizer, splits["test"], device, 16, args.max_q_len, args.max_cot_len, amp_dtype)
+    if use_chunk_local_decode:
+        calibrate_chunk_local_stats(codec, loader, device, amp_dtype)
+        dev_metrics = evaluate_chunk_local_ceiling(codec, tokenizer, splits["validation"], device, 16, amp_dtype)
+        test_metrics = evaluate_chunk_local_ceiling(codec, tokenizer, splits["test"], device, 16, amp_dtype)
+    else:
+        calibrate_latent_stats(codec, loader, device, amp_dtype)
+        dev_metrics = evaluate_codec_ceiling(codec, tokenizer, splits["validation"], device, 16, args.max_q_len, args.max_cot_len, amp_dtype)
+        test_metrics = evaluate_codec_ceiling(codec, tokenizer, splits["test"], device, 16, args.max_q_len, args.max_cot_len, amp_dtype)
 
     gate_passed = dev_metrics["step_exact_accuracy"] >= args.gate_threshold
     ckpt_path = out_dir / "codec_final.pt"
@@ -249,7 +465,13 @@ def main(argv=None):
 
     report = {
         "R": args.R,
-        "d_z": args.d_z,
+        "d_z": cfg.d_z,
+        "residual_colar": args.residual_colar,
+        "lambda_res": args.lambda_res,
+        "chunk_strategy": args.chunk_strategy,
+        "c_expr": args.c_expr,
+        "c_res": args.c_res,
+        "chunk_local_decode": use_chunk_local_decode,
         "updates": update_step,
         "batch_size": args.batch_size,
         "tokens_seen": tokens_seen,
@@ -259,13 +481,27 @@ def main(argv=None):
         "test_ceiling": test_metrics,
     }
     (out_dir / "codec_metrics.json").write_text(json.dumps(report, indent=2))
+    scope = (
+        f"residual_colar lam={args.lambda_res}"
+        if args.residual_colar
+        else (f"compute_aware({args.c_expr},{args.c_res})" if args.chunk_strategy == "compute_aware" else (
+            "chunk-local" if args.chunk_local else ("causal+question" if args.causal_with_question else "causal-trace")
+        ))
+    )
+    lat_note = f" | #L={test_metrics['mean_gold_latents']:.2f}" if "mean_gold_latents" in test_metrics else ""
+    res_note = f" | res_ratio={test_metrics['mean_res_ratio']:.3f}" if args.residual_colar else ""
     summary = (
-        f"Phase 1b Codec R={args.R} (d_z={args.d_z}) | Updates={update_step} | Tokens={tokens_seen:,}\n"
+        f"Codec R={args.R} ({scope}, d_z={cfg.d_z}) | Updates={update_step} | Tokens={tokens_seen:,}\n"
         f"Dev Ceiling : Step Exact = {dev_metrics['step_exact_accuracy']*100:.2f}% | Answer Acc = {dev_metrics['answer_accuracy']*100:.2f}% | Gate (>=95%): {'PASS' if gate_passed else 'FAIL'}\n"
-        f"Test Ceiling: Step Exact = {test_metrics['step_exact_accuracy']*100:.2f}% | Answer Acc = {test_metrics['answer_accuracy']*100:.2f}%\n"
+        f"Test Ceiling: Step Exact = {test_metrics['step_exact_accuracy']*100:.2f}% | Answer Acc = {test_metrics['answer_accuracy']*100:.2f}%{lat_note}{res_note}\n"
     )
     print("\n" + summary)
-    Path(f"outputs/phase1b_codec_r{args.R}_s{args.seed}.txt").write_text(summary)
+    (out_dir / "summary.txt").write_text(summary)
+    if use_chunk_local_decode:
+        Path(f"outputs/{out_dir.name}.txt").write_text(summary)
+    else:
+        suffix = "_local" if args.chunk_local else ("_causal_q" if args.causal_with_question else "")
+        Path(f"outputs/phase1b_codec_r{args.R}{suffix}_s{args.seed}.txt").write_text(summary)
 
 
 if __name__ == "__main__":

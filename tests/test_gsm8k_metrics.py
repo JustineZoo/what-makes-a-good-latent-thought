@@ -1,5 +1,6 @@
 from dlm.data.gsm8k_aug import format_prompt, format_target
 from dlm.eval.gsm8k_metrics import (
+    compute_step_decodability,
     extract_final_answer,
     extract_steps,
     safe_eval_expr,
@@ -57,3 +58,23 @@ def test_formatting():
     assert p == "Question: Out of 600 employees...\nSolution:\n"
     assert format_target(["<<1+1=2>>"], "2", mode="cot") == "<<1+1=2>>\n#### 2"
     assert format_target(["<<1+1=2>>"], "2", mode="no_cot") == "#### 2"
+
+
+def test_logic_step_decodability_adjectives_and_negation():
+    gold = ["Max is a tumpus.", "Tumpuses are not wooden.", "Max is not wooden."]
+    dec = compute_step_decodability(
+        "Max is a tumpus. Tumpuses are not wooden. Max is not wooden.#### False",
+        gold,
+    )
+    assert dec["valid_pred_steps"] == 3
+    assert dec["value_matches"] == 3
+    assert dec["all_steps_value_match"] is True
+
+    # Negation flip should NOT count as a value match
+    flipped = compute_step_decodability(
+        "Max is a tumpus. Tumpuses are not wooden. Max is wooden.#### True",
+        gold,
+    )
+    assert flipped["valid_pred_steps"] == 3
+    assert flipped["value_matches"] == 2
+    assert flipped["all_steps_value_match"] is False

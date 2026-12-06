@@ -1,7 +1,6 @@
-"""Offline unit tests verifying True Phase 2a CoLaR C1/C2/OOD invariants."""
+"""Offline unit tests verifying True Phase 2a CoLaR C1/C2/C3a/OOD invariants."""
 from __future__ import annotations
 
-import math
 import random
 from types import SimpleNamespace
 
@@ -35,7 +34,6 @@ class _WordLevelMockTokenizer:
         return self.vocab[tok]
 
     def encode(self, text: str, add_special_tokens: bool = False):
-        # Split cleanly into discrete pseudo-subwords
         tokens = []
         for part in text.replace("\n", " \n ").split(" "):
             if not part:
@@ -43,7 +41,6 @@ class _WordLevelMockTokenizer:
             if part in ("###", "\n"):
                 tokens.append(self._id(part))
             else:
-                # 2-char chunks to simulate multi-token steps like <<5+3=8>>
                 for i in range(0, len(part), 2):
                     tokens.append(self._id(part[i : i + 2]))
         return tokens
@@ -83,13 +80,16 @@ class _WordLevelMockTokenizer:
 
 
 class _MockCausalLM(nn.Module):
-    """Minimal causal LM returning HF-like forward outputs and greedy generate."""
+    """Minimal causal LM honoring 2D or 4D additive attention masks."""
 
     def __init__(self, vocab_size: int = 256, hidden_size: int = 32):
         super().__init__()
         self.config = SimpleNamespace(hidden_size=hidden_size, use_cache=False)
         self.emb = nn.Embedding(vocab_size, hidden_size)
-        self.proj = nn.Linear(hidden_size, hidden_size)
+        self.q_proj = nn.Linear(hidden_size, hidden_size)
+        self.k_proj = nn.Linear(hidden_size, hidden_size)
+        self.v_proj = nn.Linear(hidden_size, hidden_size)
+        self.out_proj = nn.Linear(hidden_size, hidden_size)
         self.lm_head = nn.Linear(hidden_size, vocab_size, bias=False)
 
     def get_input_embeddings(self):
@@ -105,8 +105,26 @@ class _MockCausalLM(nn.Module):
         use_cache: bool = False,
         output_hidden_states: bool = False,
     ):
-        h = torch.tanh(self.proj(inputs_embeds))
+        B, L, H = inputs_embeds.shape
+        q = self.q_proj(inputs_embeds)
+        k = self.k_proj(inputs_embeds)
+        v = self.v_proj(inputs_embeds)
+        scores = torch.matmul(q, k.transpose(-1, -2)) / (H ** 0.5)
+
+        if attention_mask is not None and attention_mask.dim() == 4:
+            scores = scores + attention_mask.squeeze(1)
+        else:
+            causal = torch.triu(torch.ones((L, L), device=inputs_embeds.device, dtype=torch.bool), diagonal=1)
+            scores = scores.masked_fill(causal.unsqueeze(0), -1e4)
+            if attention_mask is not None and attention_mask.dim() == 2:
+                pad_k = (attention_mask[:, -L:] == 0).unsqueeze(1).expand(B, L, L)
+                diag = torch.eye(L, device=inputs_embeds.device, dtype=torch.bool).unsqueeze(0)
+                scores = scores.masked_fill(pad_k & ~diag, -1e4)
+
+        attn = torch.softmax(scores, dim=-1)
+        h = torch.tanh(self.out_proj(torch.matmul(attn, v)) + inputs_embeds)
         logits = self.lm_head(h)
+
         loss = None
         if labels is not None:
             shift_logits = logits[:, :-1, :].contiguous()
@@ -126,7 +144,6 @@ class _MockCausalLM(nn.Module):
 
     @torch.no_grad()
     def generate(self, inputs_embeds: torch.Tensor, attention_mask: torch.Tensor = None, max_new_tokens: int = 8, **kwargs):
-        B = inputs_embeds.shape[0]
         cur_emb = inputs_embeds
         gen = []
         for _ in range(max_new_tokens):
@@ -144,49 +161,77 @@ def test_c1_step_alignment_and_no_boundary_crossing():
     step2 = "<<46*2=92>>"
     steps_str = f"{step1}\n{step2}"
 
-    # Verify raw steps have distinct tokens
-    s1_ids = set(tok.encode(step1))
-    s2_ids = set(tok.encode(step2))
-    # Build C1 chunks
     chunks = build_step_chunks(steps_str, tok, sep_id, use_c1=True, c=5, c_prime=10)
     assert chunks[0] == [sep_id], "Chunk 0 must be '###' separator"
     assert len(chunks) >= 3
-    # Every chunk after chunk 0 must come strictly from one step, never mixing s1 and s2
     assert chunks[1] == tok.encode(step1)
     assert chunks[2] == tok.encode(step2)
 
-    # Fixed chunking at c=4 should slice across the boundary
     fixed = build_step_chunks(steps_str, tok, sep_id, use_c1=False, c=4)
     assert any(len(ch) == 4 for ch in fixed[1:])
 
 
-def test_c2_sub_slot_exact_algebraic_reconstruction():
+def test_c2_sub_slot_exact_algebraic_reconstruction_for_all_n():
     torch.manual_seed(0)
     H, K = 32, 4
     policy = FactorizedLatentPolicy(feature_size=H, n_slots=K, intermediate_size=64)
 
-    for n_tokens in [1, 2, 3, 4, 5, 7, 8]:
+    # Verify exact algebraic equality for ALL chunk lengths N >= 1 (including indivisible 3, 5, 6, 7, 9)
+    for n_tokens in [1, 2, 3, 4, 5, 6, 7, 8, 9, 12]:
         tok_embeds = torch.randn(n_tokens, H)
         full_chunk = sqrt_mean_pool_chunk(tok_embeds)
         sub_slots = chunk_to_sub_slots(tok_embeds, K=K)
         assert sub_slots.shape == (K, H)
-
-        if n_tokens in (1, 2, 4, 8):
-            # Equal-size sub-spans satisfy combine_slots == full_chunk up to eps
-            combined = policy.combine_slots(sub_slots.unsqueeze(0)).squeeze(0)
-            assert torch.allclose(combined, full_chunk, atol=1e-4), f"Failed exact identity at N={n_tokens}"
+        combined = policy.combine_slots(sub_slots.unsqueeze(0)).squeeze(0)
+        assert torch.allclose(combined, full_chunk, atol=1e-4), f"Failed exact identity at N={n_tokens}"
 
 
-@pytest.mark.parametrize("system", ["colar", "colar_c1", "colar_c2", "colar_c1_c2"])
+def test_c3a_mask_has_zero_future_leakage():
+    torch.manual_seed(0)
+    tok = _WordLevelMockTokenizer()
+    for s in ["Question:", "Let's", "think", "step", "by", "step:", "(Thinking", "speed:", "5)", "Answer:", "<<1+1=2>>", "<<2+2=4>>", "<<4+4=8>>", "8"]:
+        tok.encode(s)
+
+    llm = _MockCausalLM(vocab_size=256, hidden_size=32)
+    model = Phase2CoLaR(llm=llm, tokenizer=tok, system="colar_c1_c3a", c=5, c_prime=6, K=4, refine_steps=4, lp_intermediate_size=64)
+    model.eval()
+
+    q_mask = torch.tensor([[0, 1, 1]])
+    steps_mask = torch.tensor([[1, 1, 1, 1]])  # ###, chunk1, chunk2, chunk3
+    a_mask = torch.tensor([[1, 1, 1]])
+    attn_4d = model._build_c3a_train_mask(q_mask, steps_mask, a_mask, dtype=torch.float32)
+
+    L_q, L_s = q_mask.shape[1], steps_mask.shape[1]
+    L_qs = L_q + L_s
+    # Query t=0 sits at index L_qs + 0 and predicts CleanStep 1 (col L_q + 1); must NOT attend to col >= L_q + 1 in clean steps!
+    q0_row = attn_4d[0, 0, L_qs + 0]
+    assert q0_row[0].item() < -1e3  # pad q_mask=0 masked
+    assert q0_row[1].item() == 0.0 and q0_row[L_q].item() == 0.0  # Q and CleanStep 0 ('###') allowed
+    assert q0_row[L_q + 1].item() < -1e3  # target CleanStep 1 strictly masked
+    assert q0_row[L_q + 2].item() < -1e3  # future CleanStep 2 strictly masked
+    assert q0_row[L_qs + 0].item() == 0.0  # self query allowed
+
+    # Numerical non-leakage check: perturbing future CleanStep 2 embedding must leave Query 0 hidden output unchanged
+    x = torch.randn(1, attn_4d.shape[-1], 32)
+    x2 = x.clone()
+    x2[0, L_q + 2] += 100.0
+    h1 = llm(inputs_embeds=x, attention_mask=attn_4d, output_hidden_states=True).hidden_states[-1][0, L_qs + 0]
+    h2 = llm(inputs_embeds=x2, attention_mask=attn_4d, output_hidden_states=True).hidden_states[-1][0, L_qs + 0]
+    assert torch.allclose(h1, h2, atol=1e-5)
+
+
+@pytest.mark.parametrize(
+    "system",
+    ["colar", "colar_c1", "colar_c2", "colar_c1_c2", "colar_c3a", "colar_c1_c3a", "colar_c2_c3a", "colar_c1_c2_c3a"],
+)
 def test_phase2_colar_end_to_end_forward_backward_and_ood_rollout(system: str):
     torch.manual_seed(42)
     tok = _WordLevelMockTokenizer()
-    # Pre-populate vocab so encode during batching stays < 256
     for s in ["Question:", "Let's", "think", "step", "by", "step:", "(Thinking", "speed:", "5)", "Answer:", "<<5+3=8>>", "<<8*2=16>>", "16", "42"]:
         tok.encode(s)
 
     llm = _MockCausalLM(vocab_size=256, hidden_size=32)
-    model = Phase2CoLaR(llm=llm, tokenizer=tok, system=system, c=5, c_prime=7, K=4, lp_intermediate_size=64)
+    model = Phase2CoLaR(llm=llm, tokenizer=tok, system=system, c=5, c_prime=6, K=4, refine_steps=2, lp_intermediate_size=64)
 
     questions = ["Tom has 5 apples and buys 3.", "Another problem with two steps."]
     steps = ["<<5+3=8>>\n<<8*2=16>>", "<<10+32=42>>"]
@@ -196,13 +241,11 @@ def test_phase2_colar_end_to_end_forward_backward_and_ood_rollout(system: str):
     assert torch.isfinite(loss_dict["total_loss"])
     loss_dict["total_loss"].backward()
 
-    # Check gradients reach both LLM and LatentPolicy
     llm_grad = sum(p.grad.abs().sum().item() for p in model.llm.parameters() if p.grad is not None)
     lp_grad = sum(p.grad.abs().sum().item() for p in model.latent_policy.parameters() if p.grad is not None)
     assert llm_grad > 0.0
     assert lp_grad > 0.0
 
-    # Test empty-steps (OOD SVAMP/MultiArith) forward + rollout does NOT truncate to 1 token
     ood_loss = model(["OOD question?"], [""], ["99"], rng=random.Random(0))
     assert torch.isfinite(ood_loss["total_loss"])
 
@@ -210,3 +253,40 @@ def test_phase2_colar_end_to_end_forward_backward_and_ood_rollout(system: str):
     assert pred_ids.shape == (1, 6)
     assert n_lat.shape == (1, 1)
     assert 1 <= n_lat.item() <= 5
+
+
+def test_identical_tokens_matches_c1_flat_ids():
+    from dlm.models.phase2_colar import build_step_chunks
+
+    tok = _WordLevelMockTokenizer()
+    sep_id = tok.convert_tokens_to_ids("###")
+    steps_str = "<<5+3=8>>\n<<8*2=16>>\n<<16+1=17>>"
+    ch_fixed = build_step_chunks(steps_str, tok, sep_id, use_c1=False, c=2, identical_tokens=True)
+    ch_c1 = build_step_chunks(steps_str, tok, sep_id, use_c1=True, c=2, c_prime=2, merge_whole_steps=True)
+    flat_fixed = [tid for c in ch_fixed[1:] for tid in c]
+    flat_c1 = [tid for c in ch_c1[1:] for tid in c]
+    assert flat_fixed == flat_c1
+
+
+def test_colar_compute_aware_matches_route_b_boundaries_and_trains():
+    from dlm.data.chunking import build_codec_chunks
+    from dlm.models.phase2_colar import Phase2CoLaR, build_step_chunks
+
+    tok = _WordLevelMockTokenizer()
+    for s in ["Question:", "Let's", "think", "step", "by", "step:", "(Thinking", "speed:", "5)", "Answer:", "<<5+3=8>>", "<<8*2=16>>", "16"]:
+        tok.encode(s)
+
+    sep_id = tok.convert_tokens_to_ids("###")
+    steps = ["<<5+3=8>>", "<<8*2=16>>"]
+    ch_colar = build_step_chunks("\n".join(steps), tok, sep_id, chunk_strategy="compute_aware", c_expr=12, c_res=4)
+    ch_rb = build_codec_chunks(steps, tok, strategy="compute_aware", c_expr=12, c_res=4)
+    assert ch_colar[0] == [sep_id]
+    assert ch_colar[1:] == ch_rb
+
+    llm = _MockCausalLM(vocab_size=256, hidden_size=32)
+    model = Phase2CoLaR(llm=llm, tokenizer=tok, system="colar_compute_aware", c=5, lp_intermediate_size=64)
+    assert model.chunk_strategy == "compute_aware"
+    out = model(["Tom has 5 apples."], ["\n".join(steps)], ["16"], rng=random.Random(0))
+    assert torch.isfinite(out["total_loss"])
+    out["total_loss"].backward()
+

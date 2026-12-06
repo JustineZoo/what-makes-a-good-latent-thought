@@ -23,9 +23,16 @@ from transformers import AutoModelForCausalLM, AutoTokenizer
 
 from dlm.data.gsm8k_aug import GSM8KExample, load_gsm8k_aug_splits
 from dlm.data.ood_math import load_ood_math_split
+from dlm.data.prontoqa_nl import load_prontoqa_nl_split
 from dlm.data.prosqa import load_prosqa_split
 from dlm.eval.gsm8k_metrics import score_prediction, summarize_results
 from dlm.models.phase2_colar import Phase2CoLaR
+from dlm.train.resume_utils import (
+    load_epoch_resume,
+    save_epoch_resume,
+    should_skip_completed,
+    time_budget_exceeded,
+)
 
 
 class CoLaRQSADataset(Dataset):
@@ -122,12 +129,18 @@ def build_colar_model(
     c: int,
     c_prime: int,
     K: int,
+    refine_steps: int,
     lora_r: int,
     lora_alpha: int,
     base_dtype: torch.dtype,
     device: torch.device,
     gradient_checkpointing: bool = True,
     target_modules: Optional[List[str]] = None,
+    identical_tokens: bool = False,
+    chunk_strategy: Optional[str] = None,
+    c_expr: int = 12,
+    c_res: int = 4,
+    max_cot_len: int = 160,
 ) -> Phase2CoLaR:
     tokenizer = AutoTokenizer.from_pretrained(model_name)
     tokenizer.add_special_tokens({"pad_token": "[PAD]"})
@@ -162,17 +175,38 @@ def build_colar_model(
         c=c,
         c_prime=c_prime,
         K=K,
+        refine_steps=refine_steps,
+        identical_tokens=identical_tokens,
+        chunk_strategy=chunk_strategy,
+        c_expr=c_expr,
+        c_res=c_res,
+        max_cot_len=max_cot_len,
     ).to(device)
     return model
 
 
 def parse_args():
     p = argparse.ArgumentParser(description="True Phase 2a: Native CoLaR Ablations")
-    p.add_argument("--system", choices=["colar", "colar_c1", "colar_c2", "colar_c1_c2"], required=True)
+    p.add_argument(
+        "--system",
+        choices=[
+            "colar",
+            "colar_compute_aware",
+            "colar_c1",
+            "colar_c2",
+            "colar_c1_c2",
+            "colar_c3a",
+            "colar_c1_c3a",
+            "colar_c2_c3a",
+            "colar_c1_c2_c3a",
+        ],
+        required=True,
+    )
     p.add_argument("--model-name", default="meta-llama/Llama-3.2-1B-Instruct")
     p.add_argument("--c", type=int, default=5)
-    p.add_argument("--c-prime", type=int, default=7, help="Matched to c=5 budget (mean ~4.2 vs ~5.4)")
+    p.add_argument("--c-prime", type=int, default=6, help="Step-aligned cap calibrated to match baseline c")
     p.add_argument("--K", type=int, default=4)
+    p.add_argument("--refine-steps", type=int, default=4, help="T refinement steps for C3a")
     p.add_argument("--lora-r", type=int, default=128)
     p.add_argument("--lora-alpha", type=int, default=32)
     p.add_argument("--epochs", type=int, default=3)
@@ -183,6 +217,23 @@ def parse_args():
     p.add_argument("--seed", type=int, default=0)
     p.add_argument("--log-every", type=int, default=50)
     p.add_argument("--eval-only-ckpt", default=None, help="Load checkpoint and run evaluation only")
+    p.add_argument("--skip-gsm8k", action="store_true", help="Reuse existing metrics_gsm8k.json in eval-only mode")
+    p.add_argument("--identical-tokens", action="store_true", help="Match C1 per-step tokenization without newline merges when use_c1=False")
+    p.add_argument("--chunk-strategy", choices=["fixed", "compute_aware"], default=None)
+    p.add_argument("--c-expr", type=int, default=12)
+    p.add_argument("--c-res", type=int, default=4)
+    p.add_argument("--max-cot-len", type=int, default=160)
+    p.add_argument("--target-modules", default="q_proj,v_proj", help="Comma-separated LoRA target modules")
+    p.add_argument("--dataset", choices=["gsm8k", "prosqa", "prontoqa"], default="gsm8k")
+    p.add_argument("--prosqa-train", default="data/prosqa/prosqa_train.json")
+    p.add_argument("--prosqa-val", default="data/prosqa/prosqa_valid.json")
+    p.add_argument("--prosqa-test", default="data/prosqa/prosqa_test.json")
+    p.add_argument("--prontoqa-train", default="data/prontoqa/prontoqa_train.json")
+    p.add_argument("--prontoqa-val", default="data/prontoqa/prontoqa_valid.json")
+    p.add_argument("--prontoqa-test", default="data/prontoqa/prontoqa_test.json")
+    p.add_argument("--no-grad-ckpt", action="store_true", help="Disable gradient checkpointing (faster on A100)")
+    p.add_argument("--resume", action="store_true", help="Resume from resume_latest.pt and skip if summary.txt exists")
+    p.add_argument("--max-run-minutes", type=float, default=0.0, help="Gracefully checkpoint & exit 0 after N minutes")
     p.add_argument("--out-dir", default=None)
     return p.parse_args()
 
@@ -199,23 +250,48 @@ def main():
     amp_dtype = torch.bfloat16 if use_bf16 else torch.float16
     base_dtype = amp_dtype if device.type == "cuda" else torch.float32
 
-    out_dir = Path(args.out_dir or f"outputs/true_p2a_{args.system}_s{args.seed}")
+    out_dir = Path(args.out_dir or f"outputs/true_p2a_{args.system}_c{args.c}_s{args.seed}")
     out_dir.mkdir(parents=True, exist_ok=True)
+    if args.resume and should_skip_completed(out_dir):
+        print(f"[resume] {out_dir}/summary.txt already exists; skipping completed run.")
+        return
+    wall_t0 = time.time()
 
+    target_mods = [m.strip() for m in args.target_modules.split(",") if m.strip()]
     model = build_colar_model(
         model_name=args.model_name,
         system=args.system,
         c=args.c,
         c_prime=args.c_prime,
         K=args.K,
+        refine_steps=args.refine_steps,
         lora_r=args.lora_r,
         lora_alpha=args.lora_alpha,
         base_dtype=base_dtype,
         device=device,
-        gradient_checkpointing=(args.eval_only_ckpt is None),
+        gradient_checkpointing=(args.eval_only_ckpt is None and not args.no_grad_ckpt),
+        target_modules=target_mods,
+        identical_tokens=args.identical_tokens,
+        chunk_strategy=args.chunk_strategy,
+        c_expr=args.c_expr,
+        c_res=args.c_res,
+        max_cot_len=args.max_cot_len,
     )
 
-    splits = load_gsm8k_aug_splits(mode="cot", seed=args.seed)
+    if args.dataset == "prosqa":
+        splits = {
+            "train": load_prosqa_split("train", local_path=args.prosqa_train),
+            "validation": load_prosqa_split("valid", local_path=args.prosqa_val),
+            "test": load_prosqa_split("test", local_path=args.prosqa_test),
+        }
+    elif args.dataset == "prontoqa":
+        splits = {
+            "train": load_prontoqa_nl_split("train", local_path=args.prontoqa_train),
+            "validation": load_prontoqa_nl_split("valid", local_path=args.prontoqa_val),
+            "test": load_prontoqa_nl_split("test", local_path=args.prontoqa_test),
+        }
+    else:
+        splits = load_gsm8k_aug_splits(mode="cot", seed=args.seed)
 
     if args.eval_only_ckpt:
         payload = torch.load(args.eval_only_ckpt, map_location="cpu", weights_only=False)
@@ -233,6 +309,8 @@ def main():
         )
         grad_accum = max(1, args.batch_size // args.micro_batch_size)
         total_updates = math.ceil(len(loader) / grad_accum) * args.epochs
+        snap_1 = max(1, total_updates // 3)
+        snap_2 = max(1, (2 * total_updates) // 3)
         trainable_names = {n for n, p in model.named_parameters() if p.requires_grad}
         trainable = [p for p in model.parameters() if p.requires_grad]
         assert len(trainable) > 0, "No trainable parameters found!"
@@ -240,16 +318,22 @@ def main():
         scaler = torch.amp.GradScaler("cuda", enabled=(device.type == "cuda" and not use_bf16))
 
         update_step, run_loss, run_ce, run_lat = 0, 0.0, 0.0, 0.0
+        epoch_history = []
+        start_epoch = 1
+        resume_path = out_dir / "resume_latest.pt"
+        if args.resume:
+            start_epoch, update_step, _, extra = load_epoch_resume(resume_path, model, optimizer, scaler)
+            epoch_history = list(extra.get("epoch_history", []))
         t0 = time.time()
         optimizer.zero_grad(set_to_none=True)
 
         print("=================================================================")
         print(f" Starting True Phase 2a CoLaR Training: {args.system} (seed={args.seed})")
-        print(f" Updates={total_updates} | Micro-Batch={args.micro_batch_size} | Eff-Batch={args.batch_size}")
-        print(f" Device={device} | c={args.c} | c_prime={args.c_prime} | K={args.K} | Out={out_dir}")
+        print(f" Updates={total_updates} (snaps={snap_1},{snap_2}) | Micro-Batch={args.micro_batch_size} | Eff-Batch={args.batch_size} | GradCkpt={not args.no_grad_ckpt}")
+        print(f" Device={device} | c={args.c} | c_prime={args.c_prime} | K={args.K} | T={args.refine_steps} | Out={out_dir}")
         print("=================================================================")
 
-        for epoch in range(1, args.epochs + 1):
+        for epoch in range(start_epoch, args.epochs + 1):
             for micro_idx, batch in enumerate(loader, start=1):
                 with torch.amp.autocast("cuda", dtype=amp_dtype, enabled=(device.type == "cuda")):
                     loss_dict = model(batch["question"], batch["steps"], batch["answer"])
@@ -269,7 +353,7 @@ def main():
                     update_step += 1
 
                     if update_step % args.log_every == 0 or update_step == 1:
-                        denom = min(args.log_every, update_step)
+                        denom = 1 if update_step == 1 else min(args.log_every, update_step - 1 if update_step == args.log_every else args.log_every)
                         print(
                             f"  [{args.system}] update {update_step:5d}/{total_updates} "
                             f"| loss={run_loss/denom:.4f} (ce={run_ce/denom:.4f}, lat={run_lat/denom:.4f}) "
@@ -277,6 +361,18 @@ def main():
                             flush=True,
                         )
                         run_loss, run_ce, run_lat = 0.0, 0.0, 0.0
+
+                    if update_step in (snap_1, snap_2):
+                        torch.save(
+                            {
+                                "system": args.system,
+                                "state_dict": {k: v.cpu() for k, v in model.state_dict().items() if k in trainable_names},
+                                "cfg": vars(args),
+                                "step": update_step,
+                            },
+                            out_dir / f"ckpt_step_{update_step}.pt",
+                        )
+                        print(f"  [snapshot] saved ckpt_step_{update_step}.pt", flush=True)
 
                     if update_step % 500 == 0:
                         torch.save(
@@ -291,12 +387,39 @@ def main():
 
             # End-of-epoch validation accuracy check
             val_res = evaluate_phase2_colar(model, splits["validation"], batch_size=args.eval_batch_size)
+            epoch_history.append(
+                {
+                    "epoch": epoch,
+                    "step": update_step,
+                    "val_answer_accuracy": val_res["answer_accuracy"],
+                    "val_mean_n_latent": val_res["mean_n_latent_forward"],
+                }
+            )
             print(
                 f"  [epoch {epoch}] Validation (n={val_res['n']}): "
                 f"Ans Acc={val_res['answer_accuracy']*100:.2f}% | #L={val_res['mean_n_latent_forward']:.2f}",
                 flush=True,
             )
+            if args.resume or args.max_run_minutes > 0:
+                save_epoch_resume(
+                    resume_path,
+                    model,
+                    trainable_names,
+                    optimizer,
+                    scaler,
+                    epoch,
+                    update_step,
+                    0,
+                    extra={"epoch_history": epoch_history},
+                )
+                if epoch < args.epochs and time_budget_exceeded(wall_t0, args.max_run_minutes):
+                    print(
+                        f"[resume] Time budget {args.max_run_minutes}m reached after epoch {epoch}; exiting 0 for next slice.",
+                        flush=True,
+                    )
+                    return
 
+        (out_dir / "epoch_history.json").write_text(json.dumps(epoch_history, indent=2))
         torch.save(
             {
                 "system": args.system,
@@ -306,10 +429,27 @@ def main():
             out_dir / "colar_final.pt",
         )
 
+    if args.dataset in ("prosqa", "prontoqa"):
+        ds_label = "ProsQA" if args.dataset == "prosqa" else "ProntoQA"
+        print(f"\n--- Running Official {ds_label} Test Evaluation ---")
+        logic_res = evaluate_phase2_colar(model, splits["test"], batch_size=args.eval_batch_size)
+        (out_dir / f"metrics_{args.dataset}.json").write_text(json.dumps(logic_res, indent=2))
+        summary = (
+            f"Phase 2a CoLaR {ds_label}: {args.system} (Seed={args.seed}, mods={args.target_modules})\n"
+            f"{ds_label} Test Ans Acc : {logic_res['answer_accuracy']*100:.2f}% (#L={logic_res['mean_n_latent_forward']:.2f})\n"
+        )
+        print("\n" + summary)
+        (out_dir / "summary.txt").write_text(summary)
+        return
+
     # Full Test Evaluations (GSM8K-Aug + OOD Suite + ProsQA)
-    print("\n--- Running Official GSM8K-Aug Test Evaluation (n=1,319) ---")
-    gsm8k_res = evaluate_phase2_colar(model, splits["test"], batch_size=args.eval_batch_size)
-    (out_dir / "metrics_gsm8k.json").write_text(json.dumps(gsm8k_res, indent=2))
+    if args.skip_gsm8k and (out_dir / "metrics_gsm8k.json").exists():
+        gsm8k_res = json.loads((out_dir / "metrics_gsm8k.json").read_text())
+        print("\n--- Reusing existing GSM8K-Aug metrics_gsm8k.json ---")
+    else:
+        print("\n--- Running Official GSM8K-Aug Test Evaluation (n=1,319) ---")
+        gsm8k_res = evaluate_phase2_colar(model, splits["test"], batch_size=args.eval_batch_size)
+        (out_dir / "metrics_gsm8k.json").write_text(json.dumps(gsm8k_res, indent=2))
 
     print("\n--- Running Out-of-Distribution Evaluations (SVAMP, GSM-Hard, MultiArith, ProsQA) ---")
     ood_res = {}

@@ -52,6 +52,9 @@ def build_argparser():
                         "(the architecture control)")
     p.add_argument("--head", default="mar", choices=["mar", "gmm"])
     p.add_argument("--head-inner-steps", type=int, default=4)
+    p.add_argument("--head-hidden", type=int, default=4)
+    p.add_argument("--head-depth", type=int, default=3)
+    p.add_argument("--two-pass", action="store_true", help="Second causal backbone pass per latent in ConceptAR")
     p.add_argument("--steps", type=int, default=5000)
     p.add_argument("--batch-size", type=int, default=128)
     p.add_argument("--lr", type=float, default=3e-4)
@@ -147,6 +150,9 @@ def main(argv=None):
             max_concepts=max_concepts,
             head=args.head,
             head_inner_steps=args.head_inner_steps,
+            head_hidden=args.head_hidden,
+            head_depth=args.head_depth,
+            two_pass=args.two_pass,
             model_dim=mdim,
             use_slot_buffer=getattr(args, "slot_buffer", False),
             n_slots=getattr(args, "n_slots", 5),
@@ -159,6 +165,9 @@ def main(argv=None):
             max_concepts=max_concepts,
             head=args.head,
             head_inner_steps=args.head_inner_steps,
+            head_hidden=args.head_hidden,
+            head_depth=args.head_depth,
+            two_pass=args.two_pass,
             model_dim=mdim,
             use_slot_buffer=getattr(args, "slot_buffer", False),
             n_slots=getattr(args, "n_slots", 5),

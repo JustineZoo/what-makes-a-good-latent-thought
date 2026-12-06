@@ -29,11 +29,20 @@ class CoLaRProbeDecoder(nn.Module):
         max_tokens: int = 256,
         n_layers: int = 3,
         n_heads: int = 8,
+        frozen_embed_weight: torch.Tensor | None = None,
     ):
         super().__init__()
         self.in_proj = nn.Linear(hidden_size, d_probe) if hidden_size != d_probe else nn.Identity()
+        self.z_pos = nn.Embedding(max_tokens, d_probe)
+        nn.init.normal_(self.z_pos.weight, std=0.02)
+        if frozen_embed_weight is not None:
+            self.register_buffer("frozen_embed_weight", frozen_embed_weight.detach().float())
+            out_dim = frozen_embed_weight.shape[1]
+        else:
+            self.frozen_embed_weight = None
+            out_dim = vocab_size
         self.decoder = BottleneckDecoder(
-            vocab_size=vocab_size,
+            vocab_size=out_dim,
             d_concept=d_probe,
             max_tokens=max_tokens,
             n_layers=n_layers,
@@ -42,7 +51,13 @@ class CoLaRProbeDecoder(nn.Module):
         )
 
     def forward(self, z_embeds: torch.Tensor, out_len: int) -> torch.Tensor:
-        return self.decoder(self.in_proj(z_embeds.float()), out_len=out_len)
+        z_h = self.in_proj(z_embeds.float())
+        z_idx = torch.arange(z_h.shape[1], device=z_h.device).clamp(max=self.z_pos.num_embeddings - 1)
+        z_h = z_h + self.z_pos(z_idx).unsqueeze(0)
+        dec_out = self.decoder(z_h, out_len=out_len)
+        if self.frozen_embed_weight is not None:
+            return F.linear(dec_out, self.frozen_embed_weight)
+        return dec_out
 
 
 def compress_embeddings_sqrt_mean(

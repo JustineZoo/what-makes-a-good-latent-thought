@@ -1,0 +1,214 @@
+"""Offline tests for Phase 2 post-eval suite (probe, latent info, KV efficiency, aggregation)."""
+from __future__ import annotations
+
+import json
+from types import SimpleNamespace
+
+import pytest
+import torch
+
+from dlm.data.gsm8k_aug import GSM8KExample
+from dlm.eval.eval_phase2_suite import (
+    aggregate_plan_report,
+    benchmark_bs1_latency,
+    estimate_colar_tokens_seen,
+    eval_colar_with_kv,
+    evaluate_colar_probe_on_model,
+    train_probe_for_scheme,
+)
+from dlm.models.phase2_colar import Phase2CoLaR
+
+
+class _MockTok:
+    def __init__(self):
+        self.vocab = {"[PAD]": 0, "<eos>": 1, "###": 2, "<unk>": 3}
+        self.pad_token = "[PAD]"
+        self.pad_token_id = 0
+        self.eos_token = "<eos>"
+        self.eos_token_id = 1
+        self.unk_token_id = 3
+
+    def __len__(self) -> int:
+        return len(self.vocab)
+
+    def _id(self, tok: str) -> int:
+        if tok not in self.vocab:
+            self.vocab[tok] = len(self.vocab)
+        return self.vocab[tok]
+
+    def encode(self, text: str, add_special_tokens: bool = False):
+        tokens = []
+        for part in text.replace("\n", " \n ").split(" "):
+            if not part:
+                continue
+            if part in ("###", "\n"):
+                tokens.append(self._id(part))
+            else:
+                for i in range(0, len(part), 2):
+                    tokens.append(self._id(part[i : i + 2]))
+        return tokens
+
+    def convert_tokens_to_ids(self, tok: str) -> int:
+        return self.vocab.get(tok, self.unk_token_id)
+
+    def __call__(self, texts, return_tensors="pt", add_special_tokens=False, padding=True, padding_side=None):
+        side = padding_side or getattr(self, "padding_side", "left")
+        encs = [self.encode(t) for t in texts]
+        max_len = max(1, max(len(e) for e in encs))
+        ids, masks = [], []
+        for e in encs:
+            p = max_len - len(e)
+            if side == "left":
+                ids.append([0] * p + e)
+                masks.append([0] * p + [1] * len(e))
+            else:
+                ids.append(e + [0] * p)
+                masks.append([1] * len(e) + [0] * p)
+        return {"input_ids": torch.tensor(ids, dtype=torch.long), "attention_mask": torch.tensor(masks, dtype=torch.long)}
+
+    def decode(self, ids, skip_special_tokens=True):
+        inv = {v: k for k, v in self.vocab.items()}
+        return "".join(inv.get(int(t), "?") for t in ids if not (skip_special_tokens and int(t) in (0, 1)))
+
+    def batch_decode(self, token_ids, skip_special_tokens=True):
+        return [self.decode(row, skip_special_tokens=skip_special_tokens) for row in token_ids]
+
+
+class _MockLM(torch.nn.Module):
+    def __init__(self, vocab_size: int = 256, hidden_size: int = 32):
+        super().__init__()
+        self.config = SimpleNamespace(
+            hidden_size=hidden_size,
+            num_hidden_layers=2,
+            num_key_value_heads=2,
+            num_attention_heads=4,
+            head_dim=8,
+            use_cache=False,
+        )
+        self.emb = torch.nn.Embedding(vocab_size, hidden_size)
+        self.proj = torch.nn.Linear(hidden_size, hidden_size)
+        self.lm_head = torch.nn.Linear(hidden_size, vocab_size, bias=False)
+
+    def get_input_embeddings(self):
+        return self.emb
+
+    def forward(self, inputs_embeds, attention_mask=None, position_ids=None, past_key_values=None, use_cache=False, output_hidden_states=False, labels=None):
+        h = torch.tanh(self.proj(inputs_embeds))
+        logits = self.lm_head(h)
+        cache = (torch.zeros(1),) if use_cache else None
+        return SimpleNamespace(loss=None, logits=logits, hidden_states=(inputs_embeds, h) if output_hidden_states else None, past_key_values=cache)
+
+    @torch.no_grad()
+    def generate(self, inputs_embeds, attention_mask=None, max_new_tokens=6, **kwargs):
+        cur = inputs_embeds
+        out = []
+        for _ in range(max_new_tokens):
+            nxt = self.forward(cur).logits[:, -1, :].argmax(-1, keepdim=True)
+            out.append(nxt)
+            cur = torch.cat([cur, self.emb(nxt)], dim=1)
+        return torch.cat(out, dim=1)
+
+
+def _sample_examples():
+    return [
+        GSM8KExample(
+            question="What is 2+3?",
+            steps=["<<2+3=5>>"],
+            answer="5",
+            prompt="Q",
+            target="T",
+        ),
+        GSM8KExample(
+            question="Compute 4+6 and add 1?",
+            steps=["<<4+6=10>>", "<<10+1=11>>"],
+            answer="11",
+            prompt="Q2",
+            target="T2",
+        ),
+    ]
+
+
+@pytest.mark.parametrize("system", ["colar", "colar_compute_aware", "colar_c1", "colar_c1_c2", "colar_c1_c3a"])
+def test_latent_info_and_probe_decomposition(tmp_path, system: str):
+    torch.manual_seed(0)
+    tok = _MockTok()
+    exs = _sample_examples()
+    for ex in exs:
+        tok.encode(f"Question: {ex.question} Let's think step by step:(Thinking speed: 3)Answer:{ex.answer}")
+        for s in ex.steps:
+            tok.encode(s)
+    llm = _MockLM(vocab_size=max(128, len(tok.vocab) + 8), hidden_size=32)
+    model = Phase2CoLaR(llm=llm, tokenizer=tok, system=system, c=3, c_prime=4, K=4, refine_steps=2, deterministic=True)
+
+    p2, n2 = model.latent_generate([ex.question for ex in exs], max_n_latent_forward=3, max_new_tokens=4)
+    p4, n4, lat4, kv4 = model.latent_generate([ex.question for ex in exs], max_n_latent_forward=3, max_new_tokens=4, return_latent_info=True)
+    assert torch.equal(p2, p4)
+    assert torch.equal(n2, n4)
+    assert lat4.shape[0] == 2 and lat4.shape[2] == 32
+    assert (kv4 > 0).all()
+
+    probe_path = tmp_path / "probe.pt"
+    probe = train_probe_for_scheme(model, exs, probe_path, probe_steps=3, batch_size=2, max_cot_len=32)
+    assert probe_path.exists()
+    res = evaluate_colar_probe_on_model(model, probe, exs, batch_size=2, max_cot_len=32)
+    assert "reconstruction_ceiling" in res and "teacher_forced" in res and "free_running" in res
+    assert "free_running_decodability" in res and "error_decomposition" in res
+    assert "full_step_decodability" in res["free_running_decodability"]
+    assert "problem_full_step_decodability" in res["free_running_decodability"]
+    assert "problem_value_decodability" in res["free_running_decodability"]
+    assert "valid_step_rate" in res["free_running_decodability"]
+
+    kv_res = eval_colar_with_kv(model, exs, batch_size=2, max_n_latent_forward=3, max_new_tokens=4)
+    assert kv_res["n_evaluated"] == 2 and kv_res["mean_kv_kb"] > 0
+
+    bs1_res = benchmark_bs1_latency(model, exs, is_mtp=False)
+    assert bs1_res["n_samples"] == 2 and bs1_res["ms_per_sample"] >= 0
+
+    toks = estimate_colar_tokens_seen(exs, model, epochs=1, batch_size=2)
+    assert toks > 0
+
+
+def test_aggregate_plan_report(tmp_path):
+    for s, acc in [(0, 0.14), (1, 0.15), (2, 0.16)]:
+        d = tmp_path / f"full_p2a_colar_c1_c5_cp6_s{s}"
+        d.mkdir()
+        torch.save({"cfg": {"system": "colar_c1", "c": 5, "seed": s}}, d / "colar_final.pt")
+        (d / "metrics_gsm8k.json").write_text(json.dumps({"answer_accuracy": acc, "mean_n_latent_forward": 6.0}))
+        if s != 1:
+            (d / "metrics_ood.json").write_text(json.dumps({"svamp": {"answer_accuracy": 0.3}, "multiarith": {"answer_accuracy": 0.4}}))
+    rep = aggregate_plan_report(tmp_path)
+    assert "colar_c1" in rep and "15.00" in rep and "30.00%" in rep
+    assert (tmp_path / "phase2_plan_audit_summary.json").exists()
+
+
+def test_probe_eval_slices_by_n_lat():
+    tok = _MockTok()
+    exs = _sample_examples()
+    for ex in exs:
+        tok.encode(f"Question: {ex.question} Let's think step by step:(Thinking speed: 3)Answer:{ex.answer}")
+        for s in ex.steps:
+            tok.encode(s)
+    llm = _MockLM(vocab_size=max(128, len(tok.vocab) + 8), hidden_size=32)
+    model = Phase2CoLaR(llm=llm, tokenizer=tok, system="colar", c=2, c_prime=2, deterministic=True)
+
+    # Mock latent_generate so item 0 has 1 valid latent and item 1 has 0 valid latents,
+    # while fr_comp is longer (length 4) with junk after valid length.
+    def _fake_lat_gen(**kwargs):
+        B = len(kwargs["questions"])
+        n_lat = torch.tensor([1, 0][:B], dtype=torch.long)
+        fr_comp = torch.ones((B, 4, 32))
+        return torch.zeros((B, 1), dtype=torch.long), n_lat, fr_comp, torch.ones(B, dtype=torch.long)
+
+    model.latent_generate = _fake_lat_gen
+
+    seen_lens = []
+
+    class _SpyProbe(torch.nn.Module):
+        def forward(self, z_embeds, out_len):
+            seen_lens.append((z_embeds.shape[0], z_embeds.shape[1]))
+            return torch.zeros((z_embeds.shape[0], out_len, 128))
+
+    res = evaluate_colar_probe_on_model(model, _SpyProbe(), exs, batch_size=2, max_cot_len=16)
+    assert (1, 1) in seen_lens
+    assert all(seq_len != 4 for b, seq_len in seen_lens if b == 1)
+    assert res["free_running_decodability"]["n_pred_steps"] == 0

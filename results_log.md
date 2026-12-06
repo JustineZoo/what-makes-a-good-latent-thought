@@ -1,0 +1,135 @@
+# Results Log
+
+## Changelog
+- **2026-12-05 (14:48)**: **Complete 3-seed Step 1 confirmation finished (`Route B s1` `1095876`, `CoLaR + CA s1` `1104546`, `bs=1` `1099095`, `RB s1/s2 ProbAllSteps` `1100496`, `CA probe` `1099419`), plus `CODI 3ep` Ep 1 Val (`17.60%`)!**
+  - **Route B (`compute_aware 12/4`, 3 seeds `s0..s2`):** **`35.76 ± 0.39%`** GSM8K Test (`36.09, 35.33, 35.86`; Val `42.27 ± 0.31%`), `#L=6.43 ± 0.08`, `TF=87.93 ± 1.14%`, `FR=43.69 ± 0.66%`, **`StepFullDecod=27.92 ± 0.67%`**, **`ProbAllSteps=13.62 ± 0.57%`** (`13.65, 13.04, 14.18`), **`ValidStep=58.71 ± 1.16%`**, SVAMP `53.89 ± 2.01%`, GSM-Hard `8.11 ± 0.13%`, MultiArith `92.41 ± 0.32%`, `bs=1` `314.2 ms/ex` (`324.0, 309.8, 308.9`).
+  - **CoLaR + `compute_aware 12/4` mean-pool (`3 seeds s0..s2`):** **`33.28 ± 1.34%`** GSM8K Test (`33.51, 31.84, 34.50`; Val `39.07 ± 0.61%`), `#L=6.18 ± 0.07`, 4L Probe Ceil `85.14%` / `TF=69.34 ± 2.30%` / `FR=35.94 ± 1.05%`, **`StepFullDecod=10.73 ± 0.78%`**, **`ProbAllSteps=1.01 ± 0.12%`**, **`ValidStep=21.68 ± 1.65%`**, SVAMP `53.67 ± 2.31%`, GSM-Hard `7.40 ± 0.39%`, MultiArith `92.41 ± 1.16%`. (`bs=1 s0`: `304.3 ms/ex` on `1g.10gb`).
+  - **Step 1 -> Step 2 Gate Verdict:** Route B beats **`CoLaR c=5` (`25.73 ± 0.44%`) by `+10.03` pts** (passing the MD plan's `>= +8–10 pts` vs `c=5` bar), and beats **stricter `CoLaR c=4` (`27.80 ± 0.57%`, `#L=7.16`) by `+7.96` pts** — tripping the automated `0.08` (`+8.00` pt) script guard by `0.04` pts (`~0.5` test example on `s1`), so gated Step 2 jobs (`m3_*`) self-aborted cleanly without wasting GPU hours pending user/Yingheng decision.
+  - **CODI `k=6` 3-epoch (`1099422 -> 1099423`, V100):** Epoch 1 Val (`n=500`) = **`17.60%`** (`#L=6.00`, `KV=2536.7 KB`); Epoch 2 running cleanly at `1650/4521` (`loss=1.7652`).
+- **2026-12-05 (03:15)**: **`1099377` (`CoLaR + compute_aware 12/4` mean-pool `s2`) COMPLETED (`ExitCode 0:0`, `12:54:04`) at `34.50%` GSM8K Test (`39.60%` Val, `#L=6.25`, `SVAMP=55.00%`, `GSM-Hard=7.51%`, `MultiArith=91.11%`)!**
+  - Queued safety auto-resume slice `1104546` (`m2_colar_ca_s1_r`, `afterany:1099376`) for `s1` (`4000/4521` with `~1.5h` left in `16h` limit, `resume_latest.pt` saved at Ep 2) and updated `1099419` (`m2_ca_probe`) to `afterok:1104546,1099377`. `Route B s1` (`1095876`) is at `4300/4521` (~`1h` left).
+- **2026-12-04 (22:26)**: **`1095877` (`Route B Stage-2 s2`) COMPLETED (`ExitCode 0:0`, `19:49:55`) at `35.86%` GSM8K Test (`42.20%` Val, `#L=6.47`, `TF=88.89%`, `FR=44.43%`, `StepFullDecod=28.68%`, `ValidStep=59.78%`, `SVAMP=53.67%`, `GSM-Hard=8.04%`, `MultiArith=92.22%`)!**
+  - `Route B (s0, s2)` averages **`35.98%`**, meaning `s1` (`1095876`, Ep 2 Val `39.20%`, at `3100/4521`) only needs `>= 35.45%` tonight (`~03:00–03:30 EST`) to clear the strict 3-seed `+8.00` pt Step 1 gate (`35.80%` over `CoLaR c=4` `27.80 ± 0.57%`).
+- **2026-12-04 (20:35)**: **Per-problem all-steps decodability (`ProbAllSteps` / `problem_full_step_decodability`) backfill (`1100495`, `ExitCode 0:0`, `15:44`) completed — `Route B` achieves `13.65%` exact whole-trace decodability vs `0.91%–1.95%` (`~7×–15×` higher than every CoLaR baseline)!**
+  - `Route B s0`: `StepFullDecod = 27.67%`, **`ProbAllSteps = 13.65%`** (`ProbVal = 26.46%`), `ValidStep = 57.48%`.
+  - `Route A′ s0`: `StepFullDecod = 20.74%`, **`ProbAllSteps = 6.90%`** (`ProbVal = 13.87%`), `ValidStep = 45.03%`.
+  - `CoLaR + compute_aware 12/4` mean-pool (`s0`): `StepFullDecod = 11.19%`, **`ProbAllSteps = 0.91%`** (`ProbVal = 8.64%`), `ValidStep = 22.69%`.
+  - `CoLaR c=5` (`3 seeds`): `StepFullDecod = 10.92 ± 0.21%`, **`ProbAllSteps = 1.95 ± 0.70%`** (`2.73, 1.74, 1.36`), `ProbVal = 10.36 ± 1.82%`.
+  - `CoLaR c=4` (`3 seeds`): `StepFullDecod = 10.80 ± 0.14%`, **`ProbAllSteps = 1.26 ± 0.81%`** (`0.76, 2.20, 0.83`), `ProbVal = 6.39 ± 2.67%`.
+  - Live training updates: `Route B s2` (`1095877`) at `4250/4521` (Ep 2 Val `39.60%`), `Route B s1` (`1095876`) at `2600/4521`, `CoLaR + CA s2` (`1099377`) Ep 2 Val `34.00%` (`3000/4521`), `CODI 3ep` (`1099422`) at `400/4521` (`loss=2.3461`, zero NaNs).
+- **2026-12-04 (13:42)**: **`1099411` (`m2_c4_c5_probe`) completed (`ExitCode 0:0`, `6m 22s`)**, locking 3-seed unified 4L probe decodability (`Recon Ceil / TF / FR / FullStepDecod / ValidStep`) for both `CoLaR c=4` and `CoLaR c=5` (`7-mod`), and moved stalled `a100:1` M3 pilots (`m3_rb_10ep`, `m3_col7_10ep`) onto idle V100s (`1099402->1099406`, `1099407->1099410`):
+  - **`CoLaR c=4` (`3 seeds s0..s2`):** Ceil `80.75 ± 0.01%`, TF `60.66 ± 1.24%`, FR `34.66 ± 0.35%`, **`FullStepDecod 10.80 ± 0.14%`**, **`ValidStep 21.27 ± 1.01%`**, `StepVal 30.90 ± 0.19%`.
+  - **`CoLaR c=5` (`3 seeds s0..s2`):** Ceil `73.93 ± 0.00%`, TF `49.60 ± 0.81%`, FR `31.38 ± 0.18%`, **`FullStepDecod 10.97 ± 0.15%`**, **`ValidStep 24.45 ± 1.05%`**, `StepVal 27.97 ± 0.35%`.
+- **2026-12-04 (13:28)**: **`CoLaR c=4` (`s1`, `s2` — `1099050`, `1099051`) completed (`ExitCode 0:0`), locking the 3-seed `c=4` latent-parity baseline at `27.80 ± 0.57%` (`27.14, 28.13, 28.13`, `#L=7.16 ± 0.28`)!**
+  - Val: `30.80 ± 1.31%` (`29.40, 32.00, 31.00`), SVAMP `47.67 ± 3.28%`, GSM-Hard `6.29 ± 0.08%`, MultiArith `90.37 ± 0.85%`. Even with more latents (`7.16 vs 6.48`), `CoLaR c=4` sits `+8.29` pts behind `Route B s0` (`36.09%`); `Route B s1/s2` (`1095876`, `1095877`) remain running (`1095877` at `2800/4521`, Ep 1 Val `34.40%`).
+- **2026-12-04 (12:48)**: **Route B Stage-1 `s1` (`1095874`) completed (`ExitCode 0:0`, triggering Stage-2 `s1` `1095876`)**, and additional unblocked/gated optional runs queued (`QOS=normal`):
+  - **Route B Stage-1 `s1` (`1095874`):** PASSED (`100.00%` Dev / `99.80%` Test Step Exact, `93.20%` Dev / `91.51%` Test fallback Ans, `#L=6.50`), triggering `1095876` (`m2_rb_g_s1` on `c0020 3g.40gb`).
+  - **Optional / unblocked queue (`QOS=normal`):** `CoLaR + compute_aware 12/4` mean-pool `s1, s2` (`1099376, 1099377`, V100) for 3-seed table completion; matched 3-epoch `CODI k=6 (s0)` (`1099380->1099382`, `2g.20gb`, 3x1-epoch slices); gated 10-epoch `CoLaR c=4` (`1099383->1099386`, V100) and gated M3 `ProsQA`/`ProntoQA` (`1099387->1099394`, V100/`2g.20gb` after shortcut-audit PASS) behind Step 1 `afterok`.
+- **2026-12-04 (12:37)**: **Step 1 confirmation controls `CoLaR c=4 (s0)`, `CoLaR + compute_aware 12/4 mean-pool (s0)`, and `Route B Stage-1 (s2)` completed (`ExitCode 0:0`)!**
+  - **`CoLaR c=4` (`s0`, 7-mod, `#L=6.87` — stricter `#L` parity control):** **`27.14%`** GSM8K Test (`29.40%` Val), SVAMP `48.67%`, GSM-Hard `6.37%`, MultiArith `90.56%`, `bs=1` `334.9 ms/ex` (`KV=2639.7 KB / 82.5 tok`), 4L Probe Ceil `80.75%` / TF `62.07%` / FR `34.26%` (`FullStepDecod=10.70%`, `ValidStep=20.75%`). Route B `s0` (`36.09%`, `#L=6.48`) leads by **`+8.95` pts** with *fewer* latents and faster `bs=1` latency (`324.0 vs 334.9 ms/ex`).
+  - **`CoLaR + compute_aware 12/4` mean-pooling (`s0`, 7-mod, `#L=6.18` — chunking attribution):** **`33.51%`** GSM8K Test (`38.40%` Val), SVAMP `55.00%`, GSM-Hard `7.73%`, MultiArith `93.33%`, `bs=1` `308.2 ms/ex` (`KV=2615.8 KB / 81.7 tok`), 4L Probe Ceil `85.14%` / TF `69.89%` / FR `36.82%` (`FullStepDecod=11.19%`, `ValidStep=22.80%`). Isolates chunking (`+8.04` pts over `CoLaR c=5 s0`) vs. the learned Stage-1 codec (`+2.58` pts E2E to `36.09%`, `+16.78` pts TF, `+6.34` pts FR, and **`~2.5×` higher `FullStepDecod` `27.67%` vs `11.19%` and `ValidStep` `57.66%` vs `22.80%`**).
+  - **Route B Stage-1 `s2` (`1095875`):** PASSED (`100.00%` Dev / `99.88%` Test Step Exact, `#L=6.50`), triggering Stage-2 `s2` (`1095877`).
+- **2026-12-03 (23:29)**: **Unified 4-layer tied-embedding probe decodability for 7-mod `CoLaR c=5` (`s0`, `1099052`) completed (`ExitCode 0:0`)**, and Step 1 confirmation / CODI reproduction wired:
+  - `m2_colar_7mod_c5_s0` (`n=1,319`, `probe_fixed_c5_cp6.pt`): Recon Ceil `73.93%` (`FullStepDecod=41.38%`, `ValidStep=49.20%`), TF Step `49.08%` (`FullStepDecod=14.69%`, `ValidStep=21.76%`), FR Step `31.18%` (**`FullStepDecod=10.86%`, `ValidStep=24.45%`**) — Route B `s0` achieves >2.5x `FullStepDecod` (`27.67%` vs `10.86%`) and >2.3x `ValidStep` (`57.66%` vs `24.45%`).
+  - Launched remaining Yingheng Step 1 controls (`--qos=high`, 3 ep, 7-mod LoRA): `CoLaR c=4` (`s0, s1, s2`), `CoLaR + compute_aware 12/4` mean-pooling (`colar_compute_aware`, `s0`), alongside Route B `s1, s2`. Implemented `CODI` (`dlm/models/codi.py`, `dlm/train/train_codi.py`) for Step 2.
+- **2026-12-03 (08:26)**: **All 5 M2 Stage-2 exploration runs (`s0`) + 3-seed matched 7-mod `CoLaR c=5` (`1095065_0..2`) completed (`ExitCode 0:0`)!**
+  - **7-mod `CoLaR c=5` (`1095065_0..2`):** **`25.73 ± 0.44%`** GSM8K Test (`25.47%, 25.47%, 26.23%`, `#L=5.82`), SVAMP `45.89 ± 0.69%`, GSM-Hard `5.59 ± 0.50%`, MultiArith `82.41 ± 1.16%`, `bs=1` KV `2602.8 KB` (`81.3` tok), Lat `303.7 ms/ex` — matching 7 LoRA targets (`q,k,v,o,gate,up,down`) lifts 3-ep `CoLaR c=5` from `14.23%` (2-mod) to `25.73%`.
+  - **Route A (`residual_colar`, `λ=0.02, 0.10, 0.50`, `s0`):** `23.65%`, `24.41%`, `22.52%` Test E2E (`#L=5.61–5.66`, SVAMP `39.0–41.7%`) — all slightly below matched `CoLaR c=5` (`25.47%`), ruling out `A + B`.
+  - **Route A′ (`chunk_local R=5`, `s0`):** `29.04%` Test E2E (`#L=5.69`, `TF=58.43%`, `FR=35.34%`, `FullStepDecod=20.83%`, SVAMP `47.67%`, GSM-Hard `6.97%`, MultiArith `87.22%`) — `+3.57` pts over CoLaR `s0`.
+  - **Route B (`compute_aware 12/4`, `1095049`, `s0`):** **`36.09%` Test E2E** (`#L=6.48`, `TF=86.67%`, `FR=43.16%`, `FullStepDecod=27.67%`, `ValidStep=57.66%`, SVAMP **`56.00%`**, GSM-Hard **`8.26%`**, MultiArith **`92.22%`**) — **`+10.62` pts** above CoLaR `s0` (`+10.36` pts above 3-seed CoLaR), clearing the M2 `+8–10` pt selection gate and triggering `s1, s2` confirmation (`1095850–1095853`).
+- **2026-12-02 (15:41)**: `m2_route_a_c1` task 0 (`λ=0.02`, `s0`, V100) **PASSED** Stage 1 (`18h 40m`, `ExitCode 0:0`): **`99.90%` Dev / `99.92%` Test Step Exact** (`99.86%` full-step decodability, `#L_gold=5.39`, `res_ratio=0.186`). All 5 M2 Stage-1 codecs have now passed `>= 95%`, and dependent Stage 2 `m2_ra_l002` (`1095050`, V100) started cleanly. Early Epoch 1 Val (`n=500`) on `m2_gen_r5` (`1095013`, Route A′ `R=5`): `22.40%` E2E Ans / `30.31%` CodecStep (`#L=5.54`).
+- **2026-12-02 (afternoon+)**: `m2_route_a_c1` task 2 (`λ=0.50`, `s0`, V100) **PASSED** (`16h 51m`, `ExitCode 0:0`): **`99.64%` Dev / `99.54%` Test Step Exact** (`98.97%` full-step decodability, `#L_gold=5.39`, **`res_ratio=0.083`**). `m2_route_b_c1` (`compute_aware 12/4`, `s0`, `2g.20gb`) **PASSED** (`16h 46m`, `ExitCode 0:0`): **`100.00%` Dev / `99.87%` Test Step Exact** (`99.30%` full-step decodability, `#L_gold=6.50`). Stage 2 launched for Route A′ (`m2_gen_r5`, `1095013`) and Route A `λ=0.10` (`m2_ra_l01`, `1095040`).
+- **2026-12-02 (afternoon)**: `m2_route_a_c1` task 1 (`λ=0.10`, `s0`, V100) **PASSED** Stage 1 (`16h 26m`, `ExitCode 0:0`): **`99.87%` Dev Step Exact** (`93.00%` step-fallback Ans) / **`99.89%` Test Step Exact** (`99.72%` full-step string decodability, `#L_gold=5.39`, `res_ratio=0.177`). `λ=0.50` (`4400/4518`) and Route B (`4400/4518`) are ~`26m` from completion.
+- **2026-12-02**: `m1_cq_colar` (`1090179`, `causal_with_question=True`, `R=1`, `s0`) completed (`16h 43m`, `ExitCode 0:0`): Val E2E `53.60%` (`51.70%` CodecStep, `#L=25.08`); GSM8K-Aug Test **`47.84%` E2E** (`88.73%` TF Step, `51.29%` FR Step, `#L=25.81`, `KV=101.5 tok / 3248.2 KB`, `Lat=168.5 ms/ex`); OOD SVAMP `59.00%`, GSM-Hard `11.75%`, MultiArith `96.11%`. `m2_codec_r5` (`1093744`, Route A′ `chunk_local R=5`, `s0`) **PASSED** (`15h 10m`, `ExitCode 0:0`): **`99.83%` Dev Step Exact (`99.60%` Ans)** / **`99.66%` Test Step Exact (`99.17%` Ans)**.
+- **2026-12-01 (morning)**: `m1_cq_codec` (`1090178`, `causal_with_question=True`, `R=1`, V100) completed (`16h 57m`, `ExitCode 0:0`). Dev ceiling **`100.00%` step exact / `100.00%` answer** (`gate_passed=True`); Test ceiling **`99.97%` step exact (`1318/1319`) / `100.00%` answer**. Dependent Stage 2 `m1_cq_colar` (`1090179`, `3g.40gb`) started automatically (`loss=0.3100` at update `300/4521`).
+- **2026-12-01**: `m1_flow_r1` (`1087304`) completed (`11h 53m`, `ExitCode 0:0`). Over the exact same chunk-local `R=1` codec (`local_codec_r1_s0`), Flow-AR reached `99.70%` first-emission (`z_0`), `TF Step=63.04%` (`TF Ans=78.70%`), and **`FR Ans=8.79%` / `FR Step=21.54%`** (vs `4.70%` / `14.66%` on causal codec, and vs `47.46%` E2E / `49.80%` FR Step for `m1_colar_r1`). Note: `evaluate_generator` uses un-sliced padded `out_len` (`#L=52.84`) with no dynamic `###` stop.
+- **2026-11-30**: `m1_colar_r1` (`1087063`) completed (`15h 06m`, `ExitCode 0:0`). Validation reached `53.60%` E2E (`51.97%` CodecStep); GSM8K-Aug Test reached `47.46%` E2E (`49.80%` FR Step, `85.46%` TF Step) vs `4.70%` in Phase 1b and `45.12%` for 50-epoch CoLaR `c=1`. OOD: SVAMP `61.33%`, GSM-Hard `10.69%`, MultiArith `95.56%`.
+- **2026-11-29 (night)**: `ta_c1_idtok` (`1087305_0`) completed (`26.84%` at `c=2, s0`), finalizing **100% of Track A** (`3/3` seeds at `c=2` and `c=3` with identical token content). `m1_colar_r1` (`1087063`) at update `2100/4521` (`loss=0.1888`).
+- **2026-11-29 (evening)**: `m1_codec_r1` (`1087062`) PASSED (`99.85%` dev / `99.95%` test step exact); `m1_colar_r1` (`1087063`) reached `48.40%` E2E Ans Acc at Epoch 1 validation (`update 1507`); `ta_c1_idtok` (`1087305_1..9`) completed `c=3` (3/3 seeds) and `c=2` (`colar_c1` 3/3 seeds, `colar` 2/3 seeds; `s0` at `4400/4521`).
+- **2026-11-29**: Track A unified CoLaR probe (`c in {1,2,3,5}`), Track A GSM8K-Aug / C1 / LoRA data audit, and Track A C3a mechanism controls on BBH R32K8 (`ar_bighead` and `ar_2pass`, 3 training seeds each) completed. Queued M1 (`m1_codec_r1` -> `m1_colar_r1` + `m1_flow_r1`) and Track A low-priority C1 identical-token 3-seed check at `c=2,3`.
+
+---
+
+## Tables
+
+### 1. Track A — Unified CoLaR Probe (Official 50-Epoch `colar_best.ckpt`, GSM8K-Aug Test `n=1,319`)
+Architecture: 4-layer `CoLaRProbeDecoder` (`d_probe=512`, frozen tied LLM embeddings, newline-joined steps, `4,000` steps). Ceilings reported as probe lower bounds.
+
+| Compression $c$ | Recon Lower Bound | Teacher-Forced Step | Free-Running Step | Ratio (FR / Recon) | Drop (Recon / Gen) |
+| :-: | :-: | :-: | :-: | :-: | :-: |
+| 1 | 97.17% | 82.55% | 46.79% | 0.482 | 2.83% / 50.38% |
+| 2 | 90.70% | 74.86% | 42.23% | 0.466 | 9.30% / 48.47% |
+| 3 | 86.42% | 65.57% | 37.67% | 0.436 | 13.58% / 48.75% |
+| 5 | 75.53% | 51.78% | 32.88% | 0.435 | 24.47% / 42.65% |
+
+*(Resolves Gate A `59.0%` vs Gate B `73.9%` at $c=5$: the weaker 3-layer untied-head Gate A probe underestimated the lower bound.)*
+
+### 2. Track A — C3a Mechanism Controls (BBH R32K8, 25k steps, `n=2048 x 3 eval x 3 train seeds`)
+All spreads are training-seed standard deviations (`±`).
+
+| System | Params | Depth 1 | Depth 2 | Depth 4 | Depth 8 |
+| :--- | :-: | :-: | :-: | :-: | :-: |
+| Baseline AR (`MARHead(4,3)`) | 12.63M | 100.00 ± 0.00% | 100.00 ± 0.00% | 99.79 ± 0.17% | 2.10 ± 0.55% (`2.25, 1.37, 2.69`) |
+| AR + Larger Head (`MARHead(6,5)`) | 20.50M | 99.82 ± 0.12% | 99.97 ± 0.01% | 78.78 ± 4.73% | 2.62 ± 0.41% |
+| AR + 2nd Backbone Pass/Latent (`--two-pass`) | 12.69M | 100.00 ± 0.00% | 100.00 ± 0.00% | 99.71 ± 0.17% | 1.94 ± 0.24% |
+| C3a (`ConceptARRefinement`, `T=1`) | 15.06M | — | — | 98.18 ± 2.56% | 61.22 ± 12.24% (`44.60, 65.32, 73.73`) |
+| C3a (`ConceptARRefinement`, `T=4`) | 15.06M | — | — | 99.02 ± 1.34% | 80.83 ± 11.14% (`65.62, 84.90, 91.98`) |
+
+### 3. Track A — Data & LoRA Audit Summary
+- **Step count (`51,879`):** `gsm8k-aug` `train[:5000]` has `12,968` steps (`2.59` steps/trace); `test` (`n=1,319`) has `4,282` steps (`3.25` steps/trace). `train[:20000]` has `51,875` steps, matching the prior `n_steps=51879` log.
+- **C1 `#L` and token content:** On test (`n=1,319`), C1 has **more** gold chunks (`9.97 vs 8.63` at `c'=3`; `6.47 vs 5.39` at `c'=6`) and identical token counts (`24.93` tokens/trace, `4,282` `<<>>` pairs); fewer inference latents come from baseline CoLaR over-generating before `###`. BPE merges `>>\n` into `'>>\n'` under `\n`-joining (`6.3%` exact ID match vs per-step C1).
+- **LoRA targets:** Phase 1a, Phase 1b, and M1 target 7 modules (`q,k,v,o,gate,up,down`); Phase 2a and Phase 2c target 2 modules (`q_proj, v_proj`).
+
+---
+
+### 4. Track A — C1 3-Seed Identical-Token Check at `c=2` and `c=3` (Gate B, GSM8K-Aug Test `n=1,319`)
+All spreads are training-seed standard deviations (`±`). `colar` uses `--identical-tokens` so flat token IDs match `colar_c1` bit-for-bit.
+
+| System | $c$ / $c'$ | Seeds | GSM8K E2E | `#L` | SVAMP | GSM-Hard | MultiArith |
+| :--- | :-: | :-: | :-: | :-: | :-: | :-: | :-: |
+| `colar` (`--identical-tokens`) | 2 | 3 (`s0,s1,s2`) | 27.27 ± 0.66% (`26.84, 28.20, 26.76`) | 12.53 | 44.78% | 6.42% | 91.11% |
+| `colar_c1` | 2 / 2 | 3 (`s0,s1,s2`) | 28.61 ± 0.66% (`29.49, 28.43, 27.90`) | 13.23 | 47.78% | 6.85% | 92.96% |
+| `colar` (`--identical-tokens`) | 3 | 3 (`s0,s1,s2`) | 19.23 ± 0.31% (`19.48, 18.80, 19.41`) | 9.26 | 35.78% | 4.57% | 79.07% |
+| `colar_c1` | 3 / 3 | 3 (`s0,s1,s2`) | 19.61 ± 1.02% (`20.85, 19.64, 18.35`) | 9.42 | 35.89% | 4.47% | 73.52% |
+
+---
+
+### 5. Track M — M1 Chunk-Local `R=1` Two-Stage Pipeline (Gate B, 3 epochs, `seed=0`)
+| Stage / System | GSM8K Val E2E | GSM8K Test E2E | Recon Ceiling | TF Step | FR Step | `#L` | KV Cache | Lat (ms/ex) | SVAMP | GSM-Hard | MultiArith |
+| :--- | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: |
+| Phase 1b (causal codec + Flow-AR, `s0`) | — | 4.70% | 99.29% | 58.35% | 14.66% | — | — | — | — | — | — |
+| M1 Stage 1 (`local_codec_r1_s0`, chunk-local) | 100.00% (clean) | 100.00% (clean) | 99.85% dev / 99.95% test | — | — | — | — | — | — | — | — |
+| M1 Flow-AR (`local_flow_gen_r1_s0`, Flow head)$^*$ | — | 8.79% (`3.49%` @1x) | 99.95% | 63.04% (`78.70%` Ans) | 21.54% (`7.64%` @1x) | 52.84 | — (`161.2` ctx) | 408.2 | — | — | — |
+| **M1 Stage 2 (`local_colar_gen_r1_s0`, CoLaR head)** | **53.60%** | **47.46%** | 99.95% | **85.46%** | **49.80%** | 25.10 | 3225.4 KB (`100.8` tok) | 119.3 | **61.33%** | **10.69%** | **95.56%** |
+| M1 Stage 1 (`causal_q_codec_r1_s0`, causal+Q) | 100.00% | 100.00% | 100.00% dev / 99.97% test | — | — | — | — | — | — | — | — |
+| **M1 Stage 2 (`causal_q_colar_gen_r1_s0`, causal+Q)** | **53.60%** | **47.84%** | 99.97% | **88.73%** | **51.29%** | 25.81 | 3248.2 KB (`101.5` tok) | 168.5 | **59.00%** | **11.75%** | **96.11%** |
+| M2 Route A′ Stage 1 (`local_codec_r5_s0`, `R=5`) | 99.60% | 99.17% | 99.83% dev / 99.66% test | — | — | — | — | — | — | — | — |
+| M2 Route A Stage 1 (`m2_res_colar_r5_lam0.02_s0`, `λ=0.02`) | 93.00%$^\dagger$ | 91.51%$^\dagger$ | **99.90% dev / 99.92% test** (`99.86%` full-step) | — | — | 5.39 (gold) | — | — | — | — | — |
+| M2 Route A Stage 1 (`m2_res_colar_r5_lam0.1_s0`, `λ=0.10`) | 93.00%$^\dagger$ | 91.43%$^\dagger$ | **99.87% dev / 99.89% test** (`99.72%` full-step) | — | — | 5.39 (gold) | — | — | — | — | — |
+| M2 Route A Stage 1 (`m2_res_colar_r5_lam0.5_s0`, `λ=0.50`) | 93.20%$^\dagger$ | 91.43%$^\dagger$ | **99.64% dev / 99.54% test** (`98.97%` full-step) | — | — | 5.39 (gold) | — | — | — | — | — |
+| M2 Route B Stage 1 (`m2_compute_aware_b12_4_s0`, `12/4`) | 93.20%$^\dagger$ | 91.43%$^\dagger$ | **100.00% dev / 99.87% test** (`99.30%` full-step) | — | — | 6.50 (gold) | — | — | — | — | — |
+| M2 Route B Stage 1 (`m2_compute_aware_b12_4_s1`, `12/4`) | 93.20%$^\dagger$ | 91.51%$^\dagger$ | **100.00% dev / 99.80% test** (`99.32%` full-step) | — | — | 6.50 (gold) | — | — | — | — | — |
+| M2 Route B Stage 1 (`m2_compute_aware_b12_4_s2`, `12/4`) | 93.20%$^\dagger$ | 91.51%$^\dagger$ | **100.00% dev / 99.88% test** | — | — | 6.50 (gold) | — | — | — | — | — |
+
+### 6. Track M — M2 Matched-Latent Stage-2 Comparison (`c ≈ 5`, Gate B 3 ep, 7-module LoRA `q,k,v,o,gate,up,down`)
+| System | GSM8K Val E2E | GSM8K Test E2E | Recon Ceiling | TF Step | FR Step | Decodability (`StepFull / ProbAllSteps / Valid`) | `#L` | KV Cache | Eval Speed / `bs=1` Lat | SVAMP | GSM-Hard | MultiArith |
+| :--- | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: |
+| `CoLaR c=5` (`7-mod`, 3 seeds `s0..s2`) | `28.67%` | **`25.73 ± 0.44%`** (`25.47, 25.47, 26.23`) | `73.93 ± 0.00%` (4L probe) | `49.60 ± 0.81%` | `31.38 ± 0.18%` | `10.92 ± 0.21%` / **`1.95 ± 0.70%`** / `24.61 ± 1.08%` | `5.82` | `2602.8 KB` (`81.3` tok) | `303.7 ms/ex` (`bs=1`) | `45.89 ± 0.69%` | `5.59 ± 0.50%` | `82.41 ± 1.16%` |
+| `CoLaR c=4` (`7-mod`, 3 seeds `s0..s2`) | `30.80 ± 1.31%` | **`27.80 ± 0.57%`** (`27.14, 28.13, 28.13`) | `80.75 ± 0.01%` (4L probe) | `60.66 ± 1.24%` | `34.66 ± 0.35%` | `10.80 ± 0.14%` / **`1.26 ± 0.81%`** / `21.26 ± 1.02%` | `7.16 ± 0.28` | `2639.7 KB` (`82.5` tok, `s0`) | `334.9 ms/ex` (`bs=1, s0`) | `47.67 ± 3.28%` | `6.29 ± 0.08%` | `90.37 ± 0.85%` |
+| `CoLaR + compute_aware 12/4` (`7-mod` mean-pool, 3 seeds `s0..s2`) | `39.07 ± 0.61%` | **`33.28 ± 1.34%`** (`33.51, 31.84, 34.50`) | `85.14 ± 0.00%` (4L probe) | `69.34 ± 2.30%` | `35.94 ± 1.05%` | `10.73 ± 0.78%` / **`1.01 ± 0.12%`** / `21.68 ± 1.65%` | `6.18 ± 0.07` | `2615.8 KB` (`81.7` tok, `s0`) | `304.3 ms/ex` (`1g.10gb, s0`) | `53.67 ± 2.31%` | `7.40 ± 0.39%` | `92.41 ± 1.16%` |
+| Route A′ (`chunk_local R=5`, `s0`) | `32.40%` | `29.04%` | `99.66%` | `58.43%` | `35.34%` | `20.74%` / **`6.90%`** / `45.03%` | `5.69` | `2604.2 KB` (`81.4` tok) | `109.1 ms/ex` (`bs=32`+TF) | `47.67%` | `6.97%` | `87.22%` |
+| Route A (`residual_colar λ=0.02`, `s0`) | `25.60%` | `23.65%` | `99.92%` | `56.96%` | `33.83%` | `12.24%` / `—` / `26.44%` | `5.61` | `2601.7 KB` (`81.3` tok) | `72.0 ms/ex` (`bs=32`+TF) | `39.00%` | `4.93%` | `81.67%` |
+| Route A (`residual_colar λ=0.10`, `s0`) | `24.20%` | `24.41%` | `99.89%` | `56.85%` | `32.25%` | `12.63%` / `—` / `27.37%` | `5.66` | `2603.4 KB` (`81.4` tok) | `76.3 ms/ex` (`bs=32`+TF) | `40.00%` | `5.31%` | `82.22%` |
+| Route A (`residual_colar λ=0.50`, `s0`) | `25.40%` | `22.52%` | `99.54%` | `52.98%` | `29.81%` | `9.34%` / `—` / `22.91%` | `5.64` | `2602.8 KB` (`81.3` tok) | `70.3 ms/ex` (`bs=32`+TF) | `41.67%` | `5.00%` | `85.00%` |
+| **Route B (`compute_aware 12/4`, 3 seeds `s0..s2`)** | **`42.27 ± 0.31%`** | **`35.76 ± 0.39%`** (`36.09, 35.33, 35.86`) | **`99.85%`** (`99.80–99.88%`) | **`87.93 ± 1.14%`** | **`43.69 ± 0.66%`** | **`27.92 ± 0.67%` / `13.62 ± 0.57%` / `58.71 ± 1.16%`** | `6.43 ± 0.08` | `2628.0 KB` (`82.1` tok) | `314.2 ms/ex` (`bs=1` avg) | **`53.89 ± 2.01%`** | **`8.11 ± 0.13%`** | **`92.41 ± 0.32%`** |
+
+*(FR errors on GSM8K Test: `local_colar_gen_r1_s0`: `{'none': 476, 'arithmetic_error': 299, 'wrong_operand': 509, 'malformed_step': 35}`; `causal_q_colar_gen_r1_s0`: `{'none': 486, 'arithmetic_error': 277, 'wrong_operand': 541, 'malformed_step': 15}`; `local_flow_gen_r1_s0`: `{'none': 108, 'arithmetic_error': 843, 'wrong_operand': 275, 'malformed_step': 93}`, `First-Err=0.40`, `z_0=99.70%`. $^*$Flow-AR rolls out fixed batch-padded `#L=52.84` without `###` stopping or PAD-tail slicing in `evaluate_generator`. $^\dagger$Stage-1 chunk-local codecs reconstruct `ex.steps` only without `#### ans`, so `Answer Acc` uses last-step fallback while `Step Exact` measures exact trace reconstruction; `res_ratio=0.177`.)*
+
+---
+
+## Claim Ledger
+- **M2 matched-latent selection & Step 1 3-seed confirmation (`c ≈ 5`, 7-mod LoRA):** Matching M2's 7 LoRA targets raises 3-epoch `CoLaR c=5` to **`25.73 ± 0.44%`** (`#L=5.82`), and `CoLaR c=4` to **`27.80 ± 0.57%`** (`#L=7.16`). Against these 3-seed baselines, **Route B (`compute_aware 12/4`, 3 seeds) reaches `35.76 ± 0.39%` (`#L=6.43`, Val `42.27 ± 0.31%`, `TF=87.93%`, `FR=43.69%`, `StepFullDecod=27.92 ± 0.67%`, `ProbAllSteps=13.62 ± 0.57%`, `ValidStep=58.71 ± 1.16%`)** — beating **`CoLaR c=5` by `+10.03` pts**, **stricter `CoLaR c=4` by `+7.96` pts** (`0.04` pts shy of the `0.08` automated script guard), and **`CoLaR + compute_aware` mean-pooling (`33.28 ± 1.34%`, `#L=6.18`, `ProbAllSteps=1.01 ± 0.12%`) by `+2.48` pts E2E and `~13.5×` on exact whole-trace decodability** (`SVAMP 53.89%`, `GSM-Hard 8.11%`, `MultiArith 92.41%`).
+- **M1 pipeline fix (`R=1`):** Over the same chunk-local codec (`99.95%` test step recon), Flow-AR improves only modestly over the causal codec (`4.70% -> 8.79%` Ans, `14.66% -> 21.54%` FR Step) despite `99.70%` `z_0` accuracy and `78.70%` TF Ans, whereas switching to the CoLaR-recipe generator (`local_colar_gen_r1_s0`) reaches **`47.46%` Test E2E / `53.60%` Val E2E / `49.80%` FR Step** (`+42.8` pts over Phase 1b, beating 50-epoch CoLaR `c=1` `45.12%`). The optional `causal_with_question` codec (`causal_q_colar_gen_r1_s0`) finishes almost identical to strict `chunk_local` on E2E (**`47.84%` Test / `53.60%` Val**) with slightly higher TF/FR Step (`88.73% / 51.29%`) at higher latency (`168.5` vs `119.3 ms/ex`). Thus both non-future-leaking latents and CoLaR's CE+stopping generator objective matter, with the generator recipe driving most of the Stage-2 rollout fix.
+- **C3a gain mechanism (synthetic BBH R32K8):** C3a's Depth-8 gain (`61.22%` at `T=1`) comes from its `x0`-denoising / DiT `adaLN` parameterization, not extra head capacity (`2.62%`) or a 2nd causal backbone pass (`1.94%`).
+- **C1 at `c=2, 3` with identical token content:** Once `\n`-merge differences are removed, C1 matches baseline CoLaR within noise at `c=3` (`19.61 ± 1.02%` vs `19.23 ± 0.31%`, `#L = 9.42` vs `9.26`) and gains only `+1.34` pts at `c=2` (`28.61 ± 0.66%` vs `27.27 ± 0.66%`) at slightly higher latent count (`13.23` vs `12.53`).
+- **Probe lower bound at $c=5$:** Under one unified 4-layer tied-embedding probe, CoLaR $c=5$ retains `>= 75.53%` step-exact information (matching Gate B's `73.9%`), and `FR / Recon` stays `~0.44–0.48` across $c \in \{1,2,3,5\}$.

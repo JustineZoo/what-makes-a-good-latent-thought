@@ -20,9 +20,11 @@ from dlm.models.llm_codec import LLMCodecConfig, LLMLatentCodec, LLMLatentGenera
 from dlm.train.train_llm_codec import CodecGSM8KDataset, make_codec_collate
 
 
-def load_frozen_codec(ckpt_path: str, device: torch.device, base_dtype) -> LLMLatentCodec:
+def load_frozen_codec(ckpt_path: str, device: torch.device, base_dtype, model_name_override: str = None) -> LLMLatentCodec:
     payload = torch.load(ckpt_path, map_location="cpu", weights_only=False)
     cfg = LLMCodecConfig(**payload["cfg"])
+    if model_name_override:
+        cfg.model_name = model_name_override
     lora_cfg = LoraConfig(
         task_type=TaskType.CAUSAL_LM,
         r=cfg.lora_r,
@@ -72,7 +74,7 @@ def evaluate_generator(
         out_len = batch["labels"].shape[1]
 
         with torch.amp.autocast("cuda", dtype=amp_dtype, enabled=(device.type == "cuda")):
-            gold_z = codec.encode_standardized(cot_ids, cot_mask)
+            gold_z = codec.encode_standardized(cot_ids, cot_mask, q_ids=q_ids, q_mask=q_mask)
             n_lat = gold_z.shape[1]
 
             tf_z = gen.teacher_forced_sample(q_ids, q_mask, gold_z)
@@ -120,6 +122,7 @@ def evaluate_generator(
 def build_argparser():
     p = argparse.ArgumentParser()
     p.add_argument("--codec-ckpt", required=True)
+    p.add_argument("--model-name", default=None, help="Optional local path override for Llama backbone")
     p.add_argument("--epochs", type=int, default=3, help="3 epochs = 3x budget; 1/3 snapshot = 1x budget")
     p.add_argument("--batch-size", type=int, default=256)
     p.add_argument("--micro-batch-size", type=int, default=4)
@@ -148,7 +151,7 @@ def main(argv=None):
     out_dir = Path(args.out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
 
-    codec = load_frozen_codec(args.codec_ckpt, device, base_dtype)
+    codec = load_frozen_codec(args.codec_ckpt, device, base_dtype, model_name_override=args.model_name)
     R = codec.cfg.R
     tokenizer = AutoTokenizer.from_pretrained(codec.cfg.model_name)
     if tokenizer.pad_token is None:
@@ -199,7 +202,7 @@ def main(argv=None):
             tokens_seen += int(cot_mask.sum().item())
 
             with torch.amp.autocast("cuda", dtype=amp_dtype, enabled=(device.type == "cuda")):
-                target_z = codec.encode_standardized(cot_ids, cot_mask)
+                target_z = codec.encode_standardized(cot_ids, cot_mask, q_ids=q_ids, q_mask=q_mask)
                 loss = gen.fit_step(q_ids, q_mask, target_z) / grad_accum
 
             scaler.scale(loss).backward()
@@ -238,7 +241,9 @@ def main(argv=None):
         f"First-Err = {fr['mean_first_error_pos']:.2f} | Errors = {fr['error_type_counts']}\n"
     )
     print("\n" + summary)
-    Path(f"outputs/phase1b_gen_r{R}_s{args.seed}.txt").write_text(summary)
+    (out_dir / "summary.txt").write_text(summary)
+    prefix = "local_flow_gen" if getattr(codec.cfg, "chunk_local", False) else "phase1b_gen"
+    Path(f"outputs/{prefix}_r{R}_s{args.seed}.txt").write_text(summary)
 
 
 if __name__ == "__main__":

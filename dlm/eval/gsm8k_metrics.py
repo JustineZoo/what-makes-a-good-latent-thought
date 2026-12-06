@@ -9,6 +9,8 @@ from dataclasses import dataclass
 from typing import Dict, List, Optional, Sequence, Tuple
 
 _STEP_RE = re.compile(r"(?:<<|«)\s*([^<>«»=]+?)\s*=\s*([^<>«»]+?)\s*(?:>>|»)")
+_TEXT_STEP_RE = re.compile(r"[^.?!\n]+[.?!]?")
+_LOGIC_TAIL_RE = re.compile(r"\b(?:is|are)\s+(not\s+)?(?:(?:a|an|the)\s+)?([^\s.?!]+)", re.I)
 _FINAL_HASH_RE = re.compile(r"####\s*([-+]?\$?\d[\d,]*(?:\.\d+)?)")
 _FINAL_HASH_TEXT_RE = re.compile(r"####\s*([^\n\r]+)")
 _NUM_RE = re.compile(r"[-+]?\d[\d,]*(?:\.\d+)?")
@@ -112,6 +114,15 @@ class TraceEvalResult:
     error_type: str           # 'none' | 'arithmetic_error' | 'wrong_operand' | 'malformed_step'
 
 
+def _split_clean_sentences(steps_or_text: Sequence[str] | str) -> List[str]:
+    joined = steps_or_text if isinstance(steps_or_text, str) else " ".join(s.strip() for s in steps_or_text if s and s.strip())
+    return [
+        re.sub(r"\s+", " ", m.group(0).strip().lower())
+        for m in _TEXT_STEP_RE.finditer(joined)
+        if m.group(0).strip()
+    ]
+
+
 def score_prediction(
     pred_text: str,
     gold_steps: Sequence[str],
@@ -149,6 +160,22 @@ def score_prediction(
     n_gold = len(gold_parsed)
     n_pred = len(pred_parsed)
     if n_gold == 0:
+        clean_gold = _split_clean_sentences(gold_steps)
+        if clean_gold:
+            pred_body = pred_text.split("###")[0].split("Answer:")[0]
+            clean_pred = _split_clean_sentences(pred_body)
+            matched_t = sum(1 for i, gs in enumerate(clean_gold) if i < len(clean_pred) and clean_pred[i] == gs)
+            first_err = next((i for i, gs in enumerate(clean_gold) if i >= len(clean_pred) or clean_pred[i] != gs), -1)
+            err_t = "none" if first_err == -1 else ("malformed_step" if first_err >= len(clean_pred) else "wrong_operand")
+            return TraceEvalResult(
+                answer_correct=answer_correct,
+                step_exact_acc=matched_t / len(clean_gold),
+                arithmetic_consistency=1.0 if clean_pred else 0.0,
+                n_gold_steps=len(clean_gold),
+                n_pred_steps=len(clean_pred),
+                first_error_pos=first_err,
+                error_type=err_t,
+            )
         err = (
             "none"
             if answer_correct
@@ -217,4 +244,116 @@ def summarize_results(results: Sequence[TraceEvalResult]) -> Dict[str, object]:
         "arithmetic_consistency": sum(r.arithmetic_consistency for r in results) / n,
         "mean_first_error_pos": (sum(err_positions) / len(err_positions)) if err_positions else -1.0,
         "error_type_counts": err_counts,
+    }
+
+
+def _norm_expr(expr: str) -> str:
+    return re.sub(r"\s+", "", expr).replace(",", "").replace("$", "")
+
+
+def _logic_tail_value(sentence: str) -> Optional[str]:
+    """Extract normalized predicate (with polarity) from a single logic step sentence."""
+    matches = list(_LOGIC_TAIL_RE.finditer(sentence))
+    if not matches:
+        return None
+    m = matches[-1]
+    neg = "not " if m.group(1) else ""
+    return f"{neg}{m.group(2).lower()}"
+
+
+def compute_step_decodability(pred_text: str, gold_steps: Sequence[str]) -> Dict[str, object]:
+    """Compare decoded latent trace against gold <<expr=val>> or logic steps for M2/M3 decodability."""
+    gold_parsed = extract_steps(gold_steps)
+    pred_parsed = extract_steps(pred_text)
+    n_gold = len(gold_parsed)
+    n_pred = len(pred_parsed)
+
+    if n_gold == 0:
+        clean_gold = _split_clean_sentences(gold_steps)
+        pred_body = pred_text.split("###")[0].split("Answer:")[0]
+        clean_pred = _split_clean_sentences(pred_body)
+        val_m = full_m = 0
+        for i, gs in enumerate(clean_gold):
+            if i >= len(clean_pred):
+                break
+            g_tail = _logic_tail_value(gs)
+            p_tail = _logic_tail_value(clean_pred[i])
+            if g_tail is not None and p_tail is not None and g_tail == p_tail:
+                val_m += 1
+            if clean_pred[i] == gs:
+                full_m += 1
+        valid_t = sum(1 for ps in clean_pred if _logic_tail_value(ps) is not None)
+        n_cgold = len(clean_gold)
+        n_cpred = len(clean_pred)
+        return {
+            "n_gold_steps": n_cgold,
+            "n_pred_steps": n_cpred,
+            "value_matches": val_m,
+            "full_step_matches": full_m,
+            "valid_pred_steps": valid_t,
+            "all_steps_value_match": bool(n_cgold > 0 and n_cpred == n_cgold and val_m == n_cgold),
+            "all_steps_full_match": bool(n_cgold > 0 and n_cpred == n_cgold and full_m == n_cgold),
+        }
+
+    val_matches = 0
+    full_matches = 0
+    for i, (g_expr, _, g_val) in enumerate(gold_parsed):
+        if i >= n_pred:
+            break
+        p_expr, _, p_val = pred_parsed[i]
+        v_ok = nums_equal(p_val, g_val)
+        if v_ok:
+            val_matches += 1
+            if _norm_expr(p_expr) == _norm_expr(g_expr):
+                full_matches += 1
+
+    valid_pred = sum(1 for expr, _, val in pred_parsed if nums_equal(safe_eval_expr(expr), val))
+    return {
+        "n_gold_steps": n_gold,
+        "n_pred_steps": n_pred,
+        "value_matches": val_matches,
+        "full_step_matches": full_matches,
+        "valid_pred_steps": valid_pred,
+        "all_steps_value_match": bool(n_gold > 0 and n_pred == n_gold and val_matches == n_gold),
+        "all_steps_full_match": bool(n_gold > 0 and n_pred == n_gold and full_matches == n_gold),
+    }
+
+
+def summarize_decodability(records: Sequence[Dict[str, object]]) -> Dict[str, float]:
+    """Aggregate per-step and per-problem step-level decodability rates across evaluated examples."""
+    n_probs = len(records)
+    tot_gold = sum(int(r["n_gold_steps"]) for r in records)
+    tot_pred = sum(int(r["n_pred_steps"]) for r in records)
+    tot_val = sum(int(r["value_matches"]) for r in records)
+    tot_full = sum(int(r["full_step_matches"]) for r in records)
+    tot_valid = sum(int(r["valid_pred_steps"]) for r in records)
+    prob_val = sum(
+        1
+        for r in records
+        if r.get(
+            "all_steps_value_match",
+            int(r["n_gold_steps"]) > 0
+            and int(r["n_pred_steps"]) == int(r["n_gold_steps"])
+            and int(r["value_matches"]) == int(r["n_gold_steps"]),
+        )
+    )
+    prob_full = sum(
+        1
+        for r in records
+        if r.get(
+            "all_steps_full_match",
+            int(r["n_gold_steps"]) > 0
+            and int(r["n_pred_steps"]) == int(r["n_gold_steps"])
+            and int(r["full_step_matches"]) == int(r["n_gold_steps"]),
+        )
+    )
+    return {
+        "step_value_decodability": tot_val / max(1, tot_gold),
+        "full_step_decodability": tot_full / max(1, tot_gold),
+        "problem_value_decodability": prob_val / max(1, n_probs),
+        "problem_full_step_decodability": prob_full / max(1, n_probs),
+        "valid_step_rate": tot_valid / max(1, tot_pred),
+        "n_problems": n_probs,
+        "n_gold_steps": tot_gold,
+        "n_pred_steps": tot_pred,
     }

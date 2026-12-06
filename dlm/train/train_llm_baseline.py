@@ -16,6 +16,12 @@ from transformers import AutoModelForCausalLM, AutoTokenizer
 
 from dlm.data.gsm8k_aug import GSM8KExample, load_gsm8k_aug_splits
 from dlm.eval.gsm8k_metrics import score_prediction, summarize_results
+from dlm.train.resume_utils import (
+    load_epoch_resume,
+    save_epoch_resume,
+    should_skip_completed,
+    time_budget_exceeded,
+)
 
 
 class TokenizedGSM8KDataset(Dataset):
@@ -63,6 +69,7 @@ def evaluate_split(
     batch_size: int = 32,
     max_new_tokens: int = 160,
     amp_dtype=torch.float16,
+    grad_ckpt: bool = True,
 ) -> Dict[str, object]:
     model.eval()
     model.gradient_checkpointing_disable()
@@ -92,7 +99,8 @@ def evaluate_split(
 
     tokenizer.padding_side = orig_side
     model.config.use_cache = False
-    model.gradient_checkpointing_enable()
+    if grad_ckpt:
+        model.gradient_checkpointing_enable()
     model.train()
     return summarize_results(results)
 
@@ -112,6 +120,9 @@ def build_argparser():
     p.add_argument("--eval-batch-size", type=int, default=32)
     p.add_argument("--log-every", type=int, default=50)
     p.add_argument("--seed", type=int, default=0)
+    p.add_argument("--no-grad-ckpt", action="store_true", help="Disable gradient checkpointing (faster on A100)")
+    p.add_argument("--resume", action="store_true", help="Resume from resume_latest.pt and skip if summary.txt exists")
+    p.add_argument("--max-run-minutes", type=float, default=0.0, help="Gracefully checkpoint & exit 0 after N minutes")
     p.add_argument("--out-dir", required=True)
     return p
 
@@ -130,6 +141,10 @@ def main(argv=None):
 
     out_dir = Path(args.out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
+    if args.resume and should_skip_completed(out_dir, ("summary.txt", "metrics.json")):
+        print(f"[resume] {out_dir}/summary.txt already exists; skipping completed run.")
+        return
+    wall_t0 = time.time()
 
     print(f"[phase1a] model={args.model_name} mode={args.mode} device={device} amp={amp_dtype}")
     tokenizer = AutoTokenizer.from_pretrained(args.model_name)
@@ -170,21 +185,27 @@ def main(argv=None):
     for param in model.parameters():
         if param.requires_grad:
             param.data = param.data.to(torch.float32)
-    model.enable_input_require_grads()
-    model.gradient_checkpointing_enable()
+    if not args.no_grad_ckpt:
+        model.enable_input_require_grads()
+        model.gradient_checkpointing_enable()
     model = model.to(device)
     model.print_trainable_parameters()
 
+    trainable_names = {n for n, p in model.named_parameters() if p.requires_grad}
     optimizer = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=args.weight_decay)
     scaler = torch.amp.GradScaler("cuda", enabled=(device.type == "cuda" and not use_bf16))
 
     update_step = 0
     tokens_seen = 0
     running_loss = 0.0
+    start_epoch = 1
+    resume_path = out_dir / "resume_latest.pt"
+    if args.resume:
+        start_epoch, update_step, tokens_seen, _ = load_epoch_resume(resume_path, model, optimizer, scaler)
     t0 = time.time()
     optimizer.zero_grad(set_to_none=True)
 
-    for epoch in range(1, args.epochs + 1):
+    for epoch in range(start_epoch, args.epochs + 1):
         for micro_idx, batch in enumerate(loader, start=1):
             batch = {k: v.to(device) for k, v in batch.items()}
             tokens_seen += int(batch["attention_mask"].sum().item())
@@ -214,14 +235,27 @@ def main(argv=None):
                     model.save_pretrained(snap_dir)
                     print(f"[phase1a] saved snapshot -> {snap_dir}")
 
+        if args.resume or args.max_run_minutes > 0:
+            save_epoch_resume(resume_path, model, trainable_names, optimizer, scaler, epoch, update_step, tokens_seen)
+            if epoch < args.epochs and time_budget_exceeded(wall_t0, args.max_run_minutes):
+                print(
+                    f"[resume] Time budget {args.max_run_minutes}m reached after epoch {epoch}; exiting 0 for next slice.",
+                    flush=True,
+                )
+                return
+
     final_dir = out_dir / "ckpt_final"
     model.save_pretrained(final_dir)
     tokenizer.save_pretrained(final_dir)
     print(f"[phase1a] saved final adapter -> {final_dir}")
 
     max_gen = 160 if args.mode == "cot" else 32
-    val_metrics = evaluate_split(model, tokenizer, splits["validation"], device, args.eval_batch_size, max_gen, amp_dtype)
-    test_metrics = evaluate_split(model, tokenizer, splits["test"], device, args.eval_batch_size, max_gen, amp_dtype)
+    val_metrics = evaluate_split(
+        model, tokenizer, splits["validation"], device, args.eval_batch_size, max_gen, amp_dtype, grad_ckpt=not args.no_grad_ckpt
+    )
+    test_metrics = evaluate_split(
+        model, tokenizer, splits["test"], device, args.eval_batch_size, max_gen, amp_dtype, grad_ckpt=not args.no_grad_ckpt
+    )
 
     report = {
         "model_name": args.model_name,
@@ -252,7 +286,10 @@ def main(argv=None):
         f"================================================================\n"
     )
     print("\n" + summary_txt)
-    Path(f"outputs/phase1a_{args.mode}_s{args.seed}.txt").write_text(summary_txt)
+    (out_dir / "summary.txt").write_text(summary_txt)
+    legacy_name = f"phase1a_{args.mode}_s{args.seed}"
+    if out_dir.name == legacy_name:
+        Path(f"outputs/{legacy_name}.txt").write_text(summary_txt)
 
 
 if __name__ == "__main__":

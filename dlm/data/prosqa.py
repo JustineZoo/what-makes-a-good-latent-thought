@@ -44,7 +44,9 @@ def parse_prosqa_record(rec: Dict[str, object]) -> Optional[ProsQAExample]:
         return None
 
     cands = [str(c).strip() for c in rec.get("candidates", [])] if rec.get("candidates") else extract_prosqa_candidates(question)
-    if ans and ans not in cands:
+    cand_set = {c.lower() for c in cands}
+    ans_tok = ans.split()[-1].lower() if ans else ""
+    if ans and ans.lower() not in cand_set and ans_tok not in cand_set:
         cands.append(ans)
 
     prompt = format_prompt(question)
@@ -99,17 +101,20 @@ def audit_prosqa_shortcuts(examples: Sequence[ProsQAExample]) -> Dict[str, objec
     for ex in examples:
         cands = ex.candidates if ex.candidates else [ex.answer]
         chance_sum += 1.0 / max(1, len(cands))
-        gt = ex.answer.lower()
+        gt = ex.answer.strip().rstrip(".").lower()
+        cand_lower = [c.lower() for c in cands]
+        gt_tok = gt.split()[-1] if gt else ""
+        gt_match = gt if gt in cand_lower else (gt_tok if gt_tok in cand_lower else gt)
 
-        if cands and cands[0].lower() == gt:
+        if cands and cand_lower[0] == gt_match:
             first_cand_hits += 1
-        if len(cands) > 1 and cands[1].lower() == gt:
+        if len(cands) > 1 and cand_lower[1] == gt_match:
             second_cand_hits += 1
 
         # Count occurrences in the premise portion before the final question sentence
         premise = ex.question.rsplit(".", 1)[0].lower()
         counts = [len(re.findall(rf"\b{re.escape(c.lower())}\b", premise)) for c in cands]
-        if counts and max(counts) > 0 and cands[counts.index(max(counts))].lower() == gt:
+        if counts and max(counts) > 0 and cand_lower[counts.index(max(counts))] == gt_match:
             freq_hits += 1
 
     chance = chance_sum / n

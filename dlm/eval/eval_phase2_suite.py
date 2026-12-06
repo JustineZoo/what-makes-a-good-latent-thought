@@ -1,0 +1,713 @@
+"""Unified Post-Run Evaluation Suite for Phase 2a & Phase 2c.
+
+Completes all remaining readouts required by the 2026-11-22 Next-Phase Plan:
+  1. 1/3 and 2/3 checkpoint snapshot evaluations (`sample_efficiency.json` + exact `tokens_seen`).
+  2. 1b Probe Decomposition (`reconstruction_ceiling`, `teacher_forced`, `free_running` step
+     accuracy, `first_error_pos`, and `error_type_counts`) for Phase 2a models.
+  3. Fresh efficiency benchmark (`bs=1` latency, peak VRAM, KV-cache tokens/KB) across
+     Token-CoT, Phase 2a CoLaR variants, and Phase 2c Token-MTP.
+  4. Aggregated multi-seed mean ± std table (`outputs/phase2_plan_audit_summary.txt`).
+"""
+from __future__ import annotations
+
+import argparse
+import gc
+import json
+import math
+import statistics
+import time
+from collections import defaultdict
+from pathlib import Path
+from typing import Dict, List, Optional, Sequence, Tuple
+
+import torch
+import torch.nn.functional as F
+from torch.utils.data import DataLoader
+from tqdm import tqdm
+
+from dlm.data.gsm8k_aug import GSM8KExample, load_gsm8k_aug_splits
+from dlm.eval.colar_probe import CoLaRProbeDecoder, ProbeTraceDataset, make_probe_collate
+from dlm.eval.gsm8k_metrics import (
+    compute_step_decodability,
+    score_prediction,
+    summarize_decodability,
+    summarize_results,
+)
+from dlm.models.phase2_colar import Phase2CoLaR, build_step_chunks
+from dlm.models.phase2_token_mtp import Phase2TokenMTP
+from dlm.train.train_phase2_token_mtp import (
+    MTPQSADataset,
+    _collate_qsa,
+    _extract_answer_str,
+    compute_kv_cache_kb,
+)
+
+
+def estimate_colar_tokens_seen(
+    examples: Sequence[GSM8KExample],
+    model: Phase2CoLaR,
+    epochs: int = 3,
+    batch_size: int = 256,
+    max_sample: int = 4000,
+) -> int:
+    """Estimate total compressed sequence tokens seen over training epochs."""
+    tok = model.tokenizer
+    n_tot = len(examples)
+    sub = examples[: min(n_tot, max_sample)]
+    per_ex_tokens = 0
+    for ex in sub:
+        q_str = f"{model.question_template.format(ex.question)}{model.speed_template.format(model.c)}"
+        a_str = f"{model.thinking_separator}{model.answer_template.format(ex.answer)}{tok.eos_token or ''}"
+        steps_str = "\n".join(s.strip() for s in ex.steps if s.strip()) if ex.steps else ""
+        q_len = len(tok.encode(q_str, add_special_tokens=False))
+        a_len = len(tok.encode(a_str, add_special_tokens=False))
+        s_chunks = len(
+            build_step_chunks(
+                steps_str,
+                tok,
+                model.thinking_separator_id,
+                use_c1=model.use_c1,
+                c=model.c,
+                c_prime=model.c_prime,
+                merge_whole_steps=True,
+                identical_tokens=model.identical_tokens,
+                chunk_strategy=model.chunk_strategy,
+                c_expr=model.c_expr,
+                c_res=model.c_res,
+                max_cot_len=model.max_cot_len,
+            )
+        )
+        per_ex_tokens += q_len + s_chunks + a_len
+    mean_len = per_ex_tokens / max(1, len(sub))
+    effective_examples = (n_tot // batch_size) * batch_size
+    return int(round(mean_len * effective_examples * epochs))
+
+
+def estimate_mtp_tokens_seen(
+    examples: Sequence[GSM8KExample],
+    model: Phase2TokenMTP,
+    epochs: int = 3,
+    batch_size: int = 256,
+    max_sample: int = 4000,
+) -> int:
+    """Estimate total token length seen over training epochs for Token-MTP."""
+    tok = model.tokenizer
+    sub = examples[: min(len(examples), max_sample)]
+    eos_len = 1 if tok.eos_token_id is not None else 0
+    tot = 0
+    for ex in sub:
+        q_len = len(model._encode_prompt_ids(ex.question))
+        steps_str = "\n".join(s.strip() for s in ex.steps if s.strip()) if ex.steps else ""
+        s_len = len(tok.encode(steps_str, add_special_tokens=False)) if steps_str else 0
+        a_len = len(tok.encode(model.answer_template.format(ex.answer), add_special_tokens=False)) + eos_len
+        tot += q_len + s_len + 1 + a_len
+    mean_len = tot / max(1, len(sub))
+    effective_examples = (len(examples) // batch_size) * batch_size
+    return int(round(mean_len * effective_examples * epochs))
+
+
+@torch.no_grad()
+def eval_colar_with_kv(
+    model: Phase2CoLaR,
+    examples: Sequence[GSM8KExample],
+    batch_size: int = 32,
+    max_n_latent_forward: int = 64,
+    max_new_tokens: int = 24,
+) -> Dict[str, object]:
+    """Evaluate Phase2CoLaR while collecting exact `#L`, KV tokens/KB, and latency."""
+    model.eval()
+    ds = MTPQSADataset(examples)
+    loader = DataLoader(ds, batch_size=batch_size, shuffle=False, collate_fn=_collate_qsa)
+    all_res = []
+    lat_counts: List[int] = []
+    kv_lens: List[int] = []
+    t0 = time.perf_counter()
+
+    for batch in loader:
+        pred_ids, n_lat, _, kv_cot = model.latent_generate(
+            questions=batch["question"],
+            max_n_latent_forward=max_n_latent_forward,
+            max_new_tokens=max_new_tokens,
+            latent_temperature=0.0,
+            do_sample_answer=False,
+            greedy_eol=True,
+            return_latent_info=True,
+        )
+        pred_strs = model.tokenizer.batch_decode(pred_ids, skip_special_tokens=True)
+        lat_counts.extend(int(x) for x in n_lat.squeeze(-1).cpu().tolist())
+        kv_lens.extend(int(x) for x in kv_cot.cpu().tolist())
+        for ex, p_str in zip(batch["example"], pred_strs):
+            ans_extracted = _extract_answer_str(p_str)
+            all_res.append(score_prediction(f"#### {ans_extracted}", ex.steps, ex.answer))
+
+    elapsed = time.perf_counter() - t0
+    summary = summarize_results(all_res)
+    mean_kv_tokens = sum(kv_lens) / max(1, len(kv_lens))
+    summary["mean_n_latent_forward"] = sum(lat_counts) / max(1, len(lat_counts))
+    summary["mean_kv_tokens"] = mean_kv_tokens
+    summary["mean_kv_kb"] = compute_kv_cache_kb(model.llm, mean_kv_tokens)
+    summary["wall_clock_sec"] = elapsed
+    summary["ms_per_sample"] = (elapsed / max(1, len(examples))) * 1000.0
+    summary["n_evaluated"] = len(examples)
+    return summary
+
+
+def _build_aligned_probe_batch(
+    model: Phase2CoLaR,
+    examples: Sequence[GSM8KExample],
+    max_cot_len: int,
+    device: torch.device,
+) -> Tuple[torch.Tensor, torch.Tensor, int]:
+    """Compress each example's CoT steps and align probe target token IDs 1-to-1 with chunks[1:]."""
+    tok = model.tokenizer
+    pad_id = tok.pad_token_id if tok.pad_token_id is not None else 0
+    emb_layer = model.get_input_embeddings()
+    sep_stub = emb_layer(torch.tensor([[model.thinking_separator_id]], device=device))
+
+    steps_strs = ["\n".join(s.strip() for s in ex.steps if s.strip()) for ex in examples]
+    steps_embeds, steps_mask, _, _ = model.compress_steps_batch(
+        steps_strs, answer_sep_embed=sep_stub.expand(len(steps_strs), 1, -1)
+    )
+    hidden_size = steps_embeds.shape[-1]
+    gold_rows = []
+    max_real = max(1, steps_embeds.shape[1] - 1)
+    for b in range(len(steps_strs)):
+        v_idx = (steps_mask[b] == 1).nonzero(as_tuple=True)[0]
+        r_idx = v_idx[1:] if v_idx.numel() > 1 else v_idx[:0]
+        pad_r = max_real - r_idx.numel()
+        g_b = torch.cat(
+            [steps_embeds[b, r_idx], torch.zeros((pad_r, hidden_size), device=device, dtype=steps_embeds.dtype)],
+            dim=0,
+        )
+        gold_rows.append(g_b)
+    gold_comp = torch.stack(gold_rows, dim=0)
+
+    tgt_seqs = []
+    for s_str in steps_strs:
+        ch = build_step_chunks(
+            s_str,
+            tok,
+            model.thinking_separator_id,
+            use_c1=model.use_c1,
+            c=model.c,
+            c_prime=model.c_prime,
+            merge_whole_steps=True,
+            identical_tokens=model.identical_tokens,
+            chunk_strategy=model.chunk_strategy,
+            c_expr=model.c_expr,
+            c_res=model.c_res,
+            max_cot_len=model.max_cot_len,
+        )
+        t_ids = [tid for chunk in ch[1:] for tid in chunk][:max_cot_len]
+        if not t_ids:
+            t_ids = [pad_id]
+        tgt_seqs.append(t_ids)
+
+    max_l = max(len(t) for t in tgt_seqs)
+    labels = torch.tensor(
+        [t + [-100] * (max_l - len(t)) for t in tgt_seqs],
+        device=device,
+        dtype=torch.long,
+    )
+    return gold_comp, labels, max_l
+
+
+def train_probe_for_scheme(
+    model: Phase2CoLaR,
+    train_examples: Sequence[GSM8KExample],
+    probe_ckpt_path: Path,
+    probe_steps: int = 4000,
+    batch_size: int = 16,
+    lr: float = 3e-4,
+    max_cot_len: int = 192,
+) -> CoLaRProbeDecoder:
+    """Train (or load) a 1b CoLaRProbeDecoder matching `model`'s exact chunking rule."""
+    device = next(model.llm.parameters()).device
+    tok = model.tokenizer
+    hidden_size = model.llm.config.hidden_size
+    emb_weight = model.get_input_embeddings().weight
+    vocab_size = getattr(model.get_input_embeddings(), "num_embeddings", None) or len(tok)
+    probe = CoLaRProbeDecoder(
+        vocab_size=vocab_size,
+        hidden_size=hidden_size,
+        d_probe=min(512, hidden_size * 2),
+        max_tokens=max_cot_len + 32,
+        n_layers=4,
+        frozen_embed_weight=emb_weight,
+    ).to(device)
+
+    if probe_ckpt_path.exists():
+        probe.load_state_dict(torch.load(probe_ckpt_path, map_location=device, weights_only=True))
+        return probe
+
+    probe_ckpt_path.parent.mkdir(parents=True, exist_ok=True)
+    ds = ProbeTraceDataset(list(train_examples), tok, max_cot_len=max_cot_len)
+    loader = DataLoader(ds, batch_size=batch_size, shuffle=True, collate_fn=make_probe_collate(tok.pad_token_id), drop_last=True)
+    opt = torch.optim.AdamW(probe.parameters(), lr=lr, weight_decay=0.01)
+
+    step = 0
+    probe.train()
+    while step < probe_steps:
+        for batch in loader:
+            with torch.no_grad():
+                gold_comp, labels, out_len = _build_aligned_probe_batch(
+                    model, batch["examples"], max_cot_len=max_cot_len, device=device
+                )
+
+            logits = probe(gold_comp, out_len=out_len)
+            loss = F.cross_entropy(logits.reshape(-1, logits.shape[-1]), labels.reshape(-1), ignore_index=-100)
+            opt.zero_grad(set_to_none=True)
+            loss.backward()
+            torch.nn.utils.clip_grad_norm_(probe.parameters(), 1.0)
+            opt.step()
+            step += 1
+            if step == 1 or step % 1000 == 0:
+                print(f"  [{probe_ckpt_path.stem}] step {step:4d}/{probe_steps} | loss={float(loss.detach()):.4f}", flush=True)
+            if step >= probe_steps:
+                break
+
+    torch.save(probe.state_dict(), probe_ckpt_path)
+    return probe
+
+
+@torch.no_grad()
+def evaluate_colar_probe_on_model(
+    model: Phase2CoLaR,
+    probe: CoLaRProbeDecoder,
+    examples: Sequence[GSM8KExample],
+    batch_size: int = 16,
+    max_cot_len: int = 192,
+) -> Dict[str, object]:
+    """Run 1b probe decomposition: reconstruction ceiling, teacher-forced, free-running."""
+    model.eval()
+    probe.eval()
+    device = next(model.llm.parameters()).device
+    tok = model.tokenizer
+    ds = ProbeTraceDataset(list(examples), tok, max_cot_len=max_cot_len)
+    loader = DataLoader(ds, batch_size=batch_size, shuffle=False, collate_fn=make_probe_collate(tok.pad_token_id))
+
+    recon_res, tf_res, fr_res = [], [], []
+    recon_dec, tf_dec, fr_dec = [], [], []
+    for batch in loader:
+        exs = batch["examples"]
+        questions = [ex.question.strip() for ex in exs]
+        steps_strs = ["\n".join(s.strip() for s in ex.steps if s.strip()) for ex in exs]
+        answers = [str(ex.answer).strip() for ex in exs]
+
+        gold_comp, tf_comp, _ = model.teacher_forced_latents(questions, steps_strs, answers)
+        _, aligned_labels, _ = _build_aligned_probe_batch(
+            model, exs, max_cot_len=max_cot_len, device=device
+        )
+        out_len = aligned_labels.shape[1]
+        _, n_lat, fr_comp, _ = model.latent_generate(
+            questions=questions,
+            max_n_latent_forward=min(64, gold_comp.shape[1] + 8),
+            max_new_tokens=1,
+            latent_temperature=0.0,
+            greedy_eol=True,
+            return_latent_info=True,
+        )
+
+        recon_ids = probe(gold_comp, out_len=out_len).argmax(dim=-1).cpu()
+        tf_ids = probe(tf_comp, out_len=out_len).argmax(dim=-1).cpu()
+
+        for b_idx, (r_row, t_row, ex) in enumerate(zip(recon_ids, tf_ids, exs)):
+            r_txt = tok.decode(r_row, skip_special_tokens=True)
+            t_txt = tok.decode(t_row, skip_special_tokens=True)
+            n_valid = min(int(n_lat[b_idx].item()), fr_comp.shape[1])
+            if n_valid > 0:
+                f_row = probe(fr_comp[b_idx : b_idx + 1, :n_valid, :], out_len=out_len).argmax(dim=-1).cpu()[0]
+                f_txt = tok.decode(f_row, skip_special_tokens=True)
+            else:
+                f_txt = ""
+            recon_res.append(score_prediction(r_txt, ex.steps, ex.answer))
+            tf_res.append(score_prediction(t_txt, ex.steps, ex.answer))
+            fr_res.append(score_prediction(f_txt, ex.steps, ex.answer))
+            recon_dec.append(compute_step_decodability(r_txt, ex.steps))
+            tf_dec.append(compute_step_decodability(t_txt, ex.steps))
+            fr_dec.append(compute_step_decodability(f_txt, ex.steps))
+
+    recon_sum = summarize_results(recon_res)
+    tf_sum = summarize_results(tf_res)
+    fr_sum = summarize_results(fr_res)
+    c_step = recon_sum["step_exact_accuracy"]
+    fr_step = fr_sum["step_exact_accuracy"]
+    return {
+        "reconstruction_ceiling": recon_sum,
+        "teacher_forced": tf_sum,
+        "free_running": fr_sum,
+        "reconstruction_decodability": summarize_decodability(recon_dec),
+        "teacher_forced_decodability": summarize_decodability(tf_dec),
+        "free_running_decodability": summarize_decodability(fr_dec),
+        "error_decomposition": {
+            "reconstruction_drop": max(0.0, 1.0 - c_step),
+            "generation_drop": max(0.0, c_step - fr_step),
+            "total_step_drop": max(0.0, 1.0 - fr_step),
+        },
+    }
+
+
+@torch.no_grad()
+def benchmark_bs1_latency(
+    model: torch.nn.Module,
+    examples: Sequence[GSM8KExample],
+    is_mtp: bool = False,
+) -> Dict[str, float]:
+    """Measure synchronized single-sample (`bs=1`) wall-clock latency, VRAM, and KV footprint."""
+    model.eval()
+    device = next(model.llm.parameters()).device
+    for ex in examples[:2]:
+        if is_mtp:
+            model.mtp_generate([ex.question], max_n_mtp_forward=64, max_new_tokens=24)
+        else:
+            model.latent_generate([ex.question], max_n_latent_forward=64, max_new_tokens=24, return_latent_info=True)
+
+    if device.type == "cuda":
+        torch.cuda.reset_peak_memory_stats(device)
+        torch.cuda.synchronize(device)
+
+    steps_tot, kv_tot = 0, 0
+    t0 = time.perf_counter()
+    for ex in examples:
+        if is_mtp:
+            _, n_fwd, kv_cot = model.mtp_generate([ex.question], max_n_mtp_forward=64, max_new_tokens=24)
+        else:
+            _, n_fwd, _, kv_cot = model.latent_generate([ex.question], max_n_latent_forward=64, max_new_tokens=24, return_latent_info=True)
+        steps_tot += int(n_fwd[0, 0].item())
+        kv_tot += int(kv_cot[0].item())
+
+    if device.type == "cuda":
+        torch.cuda.synchronize(device)
+    elapsed = time.perf_counter() - t0
+    peak_mb = torch.cuda.max_memory_allocated(device) / (1024 * 1024) if device.type == "cuda" else 0.0
+    mean_kv = kv_tot / max(1, len(examples))
+    return {
+        "n_samples": len(examples),
+        "wall_clock_sec": elapsed,
+        "ms_per_sample": (elapsed / max(1, len(examples))) * 1000.0,
+        "mean_steps": steps_tot / max(1, len(examples)),
+        "mean_kv_tokens": mean_kv,
+        "mean_kv_kb": compute_kv_cache_kb(model.llm, mean_kv),
+        "peak_vram_mb": peak_mb,
+    }
+
+
+def _load_dir_cfg(run_dir: Path) -> Optional[Dict[str, object]]:
+    for name in ("colar_final.pt", "mtp_final.pt", "ckpt_step_3014.pt", "ckpt_step_1507.pt"):
+        p = run_dir / name
+        if p.exists():
+            payload = torch.load(p, map_location="cpu", weights_only=False)
+            if "cfg" in payload:
+                return dict(payload["cfg"])
+    return None
+
+
+def aggregate_plan_report(outputs_root: Path) -> str:
+    """Aggregate 3-seed mean ± std tables across all full_p2a_* and p2c_token_mtp_* runs."""
+    grouped: Dict[Tuple[str, int], List[Dict[str, object]]] = defaultdict(list)
+    for d in sorted(outputs_root.iterdir()):
+        if not d.is_dir() or not (d.name.startswith("full_p2a_") or d.name.startswith("p2c_token_mtp_")):
+            continue
+        mg = d / "metrics_gsm8k.json"
+        if not mg.exists():
+            continue
+        cfg = _load_dir_cfg(d) or {}
+        sys_name = str(cfg.get("system") or (f"token_mtp" if d.name.startswith("p2c_") else d.name))
+        c_val = int(cfg.get("c", 5))
+        g = json.loads(mg.read_text())
+        mo = d / "metrics_ood.json"
+        o = json.loads(mo.read_text()) if mo.exists() else {}
+        pr = d / "probe_decomposition.json"
+        p_dec = json.loads(pr.read_text()) if pr.exists() else {}
+        se = d / "sample_efficiency.json"
+        s_eff = json.loads(se.read_text()) if se.exists() else {}
+
+        grouped[(sys_name, c_val)].append({
+            "dir": d.name,
+            "seed": cfg.get("seed", 0),
+            "acc": g["answer_accuracy"] * 100.0,
+            "n_lat": g.get("mean_n_latent_forward", 0.0),
+            "svamp": o["svamp"]["answer_accuracy"] * 100.0 if "svamp" in o else None,
+            "gsm_hard": o["gsm_hard"]["answer_accuracy"] * 100.0 if "gsm_hard" in o else None,
+            "multiarith": o["multiarith"]["answer_accuracy"] * 100.0 if "multiarith" in o else None,
+            "kv_kb": s_eff.get("final_kv_kb", g.get("mean_kv_kb")),
+            "recon_step": p_dec.get("reconstruction_ceiling", {}).get("step_exact_accuracy"),
+            "tf_step": p_dec.get("teacher_forced", {}).get("step_exact_accuracy"),
+            "fr_step": p_dec.get("free_running", {}).get("step_exact_accuracy"),
+        })
+
+    lines = [
+        "=========================================================================================",
+        " Phase 2 Aggregated Plan Summary (Training-Seed Mean ± Std, Official GSM8K n=1,319)",
+        "=========================================================================================",
+    ]
+    summary_json: Dict[str, object] = {}
+    for (sys_name, c_val), rows in sorted(grouped.items(), key=lambda x: (x[0][1], x[0][0])):
+        accs = [r["acc"] for r in rows]
+        lats = [r["n_lat"] for r in rows]
+        mean_a = statistics.mean(accs)
+        std_a = statistics.pstdev(accs) if len(accs) > 1 else 0.0
+        mean_l = statistics.mean(lats)
+        svamp_vals = [r["svamp"] for r in rows if r["svamp"] is not None]
+        ma_vals = [r["multiarith"] for r in rows if r["multiarith"] is not None]
+        svamp_str = f"{statistics.mean(svamp_vals):5.2f}%" if svamp_vals else "  N/A "
+        ma_str = f"{statistics.mean(ma_vals):5.2f}%" if ma_vals else "  N/A "
+        seed_tag = f"n={len(rows)} seeds" if len(rows) > 1 else "single-seed"
+        extra = ""
+        if rows[0]["recon_step"] is not None:
+            extra += f" | Probe(Ceil/TF/FR)={rows[0]['recon_step']*100:.1f}/{rows[0]['tf_step']*100:.1f}/{rows[0]['fr_step']*100:.1f}%"
+        if rows[0]["kv_kb"] is not None:
+            extra += f" | KV={rows[0]['kv_kb']:.0f}KB"
+        lines.append(
+            f"{sys_name:<18s} c={c_val} ({seed_tag:<11s}) | GSM8K={mean_a:5.2f} ± {std_a:4.2f}% "
+            f"| #L={mean_l:5.2f} | SVAMP={svamp_str} "
+            f"| MA={ma_str}{extra}"
+        )
+        summary_json[f"{sys_name}_c{c_val}"] = {
+            "n_seeds": len(rows),
+            "gsm8k_mean": mean_a,
+            "gsm8k_std": std_a,
+            "mean_n_latent": mean_l,
+            "runs": rows,
+        }
+
+    report = "\n".join(lines) + "\n"
+    (outputs_root / "phase2_plan_audit_summary.txt").write_text(report)
+    (outputs_root / "phase2_plan_audit_summary.json").write_text(json.dumps(summary_json, indent=2))
+    return report
+
+
+def parse_args():
+    p = argparse.ArgumentParser(description="Run Snapshot, 1b Probe, KV-Efficiency, and Summary Aggregation")
+    p.add_argument("--model-name", default="/mnt/beegfs/bulk/mirror/jsz45/colar/models/llms/Llama-3.2-1B-Instruct")
+    p.add_argument("--outputs-root", default="outputs")
+    p.add_argument("--probe-steps", type=int, default=4000)
+    p.add_argument("--eval-batch-size", type=int, default=32)
+    p.add_argument("--n-eff-samples", type=int, default=100)
+    p.add_argument("--skip-existing", action="store_true")
+    p.add_argument("--skip-snapshots", action="store_true")
+    p.add_argument("--skip-probe", action="store_true")
+    p.add_argument("--skip-efficiency", action="store_true")
+    p.add_argument("--run-dirs", nargs="*", default=None, help="Explicit CoLaR run directories to evaluate instead of full_p2a_*")
+    return p.parse_args()
+
+
+def main():
+    from dlm.train.train_phase2_colar import build_colar_model
+    from dlm.train.train_phase2_token_mtp import build_token_mtp_model
+
+    args = parse_args()
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    use_bf16 = device.type == "cuda" and torch.cuda.get_device_capability(device)[0] >= 8 and torch.cuda.is_bf16_supported()
+    base_dtype = (torch.bfloat16 if use_bf16 else torch.float16) if device.type == "cuda" else torch.float32
+    root = Path(args.outputs_root)
+    splits = load_gsm8k_aug_splits(mode="cot", seed=0)
+
+    if args.run_dirs:
+        colar_dirs = [Path(d) for d in args.run_dirs if (Path(d) / "colar_final.pt").exists()]
+        mtp_dirs = []
+    else:
+        colar_dirs = sorted(p for p in root.glob("full_p2a_*") if p.is_dir() and (p / "colar_final.pt").exists())
+        mtp_dirs = sorted(p for p in root.glob("p2c_token_mtp_*") if p.is_dir() and (p / "mtp_final.pt").exists())
+
+    # Cache exact tokens_seen by (scheme_type, system_flags, c, cp)
+    tokens_cache: Dict[Tuple, int] = {}
+    efficiency_rows: Dict[str, object] = {}
+
+    # 1. Process Phase 2a CoLaR directories
+    for d in colar_dirs:
+        cfg = _load_dir_cfg(d)
+        if cfg is None:
+            continue
+        need_snap = (not args.skip_snapshots) and not (args.skip_existing and (d / "sample_efficiency.json").exists())
+        need_probe = (not args.skip_probe) and not (args.skip_existing and (d / "probe_decomposition.json").exists())
+        seed_zero = int(cfg.get("seed", 0)) == 0
+        need_eff = (not args.skip_efficiency) and seed_zero and (int(cfg.get("c", 5)) in (2, 3, 5))
+
+        if not (need_snap or need_probe or need_eff):
+            continue
+
+        print(f"\n[suite] Loading Phase2CoLaR for {d.name} ...")
+        mods = [m.strip() for m in str(cfg.get("target_modules", "q_proj,v_proj")).split(",") if m.strip()]
+        model = build_colar_model(
+            model_name=args.model_name,
+            system=cfg["system"],
+            c=int(cfg["c"]),
+            c_prime=int(cfg["c_prime"]),
+            K=int(cfg["K"]),
+            refine_steps=int(cfg["refine_steps"]),
+            lora_r=int(cfg.get("lora_r", 128)),
+            lora_alpha=int(cfg.get("lora_alpha", 32)),
+            base_dtype=base_dtype,
+            device=device,
+            gradient_checkpointing=False,
+            target_modules=mods,
+            identical_tokens=bool(cfg.get("identical_tokens", False)),
+            chunk_strategy=cfg.get("chunk_strategy"),
+            c_expr=int(cfg.get("c_expr", 12)),
+            c_res=int(cfg.get("c_res", 4)),
+            max_cot_len=int(cfg.get("max_cot_len", 160)),
+        )
+
+        tok_key = (
+            "colar",
+            model.use_c1,
+            model.c,
+            model.c_prime,
+            model.chunk_strategy,
+            model.c_expr,
+            model.c_res,
+        )
+        if tok_key not in tokens_cache:
+            tokens_cache[tok_key] = estimate_colar_tokens_seen(splits["train"], model, epochs=int(cfg.get("epochs", 3)))
+        tok_3ep = tokens_cache[tok_key]
+
+        if need_snap:
+            snaps = []
+            for step_idx in (1507, 3014, 4521):
+                ckpt_p = d / ("colar_final.pt" if step_idx == 4521 else f"ckpt_step_{step_idx}.pt")
+                if not ckpt_p.exists():
+                    continue
+                payload = torch.load(ckpt_p, map_location="cpu", weights_only=False)
+                model.load_state_dict(payload["state_dict"], strict=False)
+                res = eval_colar_with_kv(model, splits["test"], batch_size=args.eval_batch_size)
+                snaps.append({
+                    "step": step_idx,
+                    "tokens_seen": int(round(tok_3ep * (step_idx / 4521.0))),
+                    "answer_accuracy": res["answer_accuracy"],
+                    "mean_n_latent_forward": res["mean_n_latent_forward"],
+                    "mean_kv_tokens": res["mean_kv_tokens"],
+                    "mean_kv_kb": res["mean_kv_kb"],
+                    "wall_clock_sec": res["wall_clock_sec"],
+                })
+                print(f"  [{d.name}] step={step_idx} | acc={res['answer_accuracy']*100:.2f}% | KV={res['mean_kv_kb']:.1f}KB")
+            eff_out = {"tokens_seen_total": tok_3ep, "snapshots": snaps}
+            if snaps:
+                eff_out["final_kv_tokens"] = snaps[-1]["mean_kv_tokens"]
+                eff_out["final_kv_kb"] = snaps[-1]["mean_kv_kb"]
+            (d / "sample_efficiency.json").write_text(json.dumps(eff_out, indent=2))
+
+        final_payload = torch.load(d / "colar_final.pt", map_location="cpu", weights_only=False)
+        model.load_state_dict(final_payload["state_dict"], strict=False)
+
+        if need_probe:
+            if model.chunk_strategy == "compute_aware":
+                scheme = f"ca_b{model.c_expr}_{model.c_res}"
+            else:
+                scheme = f"{'c1' if model.use_c1 else 'fixed'}_c{model.c}_cp{model.c_prime}"
+            probe_path = root / "phase2_probes_v2" / f"probe_{scheme}.pt"
+            probe = train_probe_for_scheme(model, splits["train"], probe_path, probe_steps=args.probe_steps)
+            probe_res = evaluate_colar_probe_on_model(model, probe, splits["test"], batch_size=32)
+            (d / "probe_decomposition.json").write_text(json.dumps(probe_res, indent=2))
+            dec = probe_res["error_decomposition"]
+            fdec = probe_res["free_running_decodability"]
+            print(
+                f"  [{d.name}] Probe Ceil={probe_res['reconstruction_ceiling']['step_exact_accuracy']*100:.2f}% "
+                f"| TF={probe_res['teacher_forced']['step_exact_accuracy']*100:.2f}% "
+                f"| FR={probe_res['free_running']['step_exact_accuracy']*100:.2f}% "
+                f"| StepFullDecod={fdec['full_step_decodability']*100:.2f}% "
+                f"| ProbAllSteps={fdec.get('problem_full_step_decodability', 0.0)*100:.2f}% "
+                f"| ValidStep={fdec['valid_step_rate']*100:.2f}% "
+                f"(ReconDrop={dec['reconstruction_drop']*100:.2f}%, GenDrop={dec['generation_drop']*100:.2f}%)"
+            )
+
+        if need_eff:
+            eff_key = f"{cfg['system']}_c{cfg['c']}"
+            efficiency_rows[eff_key] = benchmark_bs1_latency(model, splits["test"][: args.n_eff_samples], is_mtp=False)
+
+        del model
+        gc.collect()
+        if device.type == "cuda":
+            torch.cuda.empty_cache()
+
+    # 2. Process Phase 2c Token-MTP directories
+    for d in mtp_dirs:
+        cfg = _load_dir_cfg(d)
+        if cfg is None:
+            continue
+        need_snap = (not args.skip_snapshots) and not (args.skip_existing and (d / "sample_efficiency.json").exists())
+        seed_zero = int(cfg.get("seed", 0)) == 0
+        need_eff = (not args.skip_efficiency) and seed_zero
+        if not (need_snap or need_eff):
+            continue
+
+        print(f"\n[suite] Loading Phase2TokenMTP for {d.name} ...")
+        mods = [m.strip() for m in str(cfg.get("target_modules", "q_proj,v_proj")).split(",") if m.strip()]
+        model = build_token_mtp_model(
+            model_name=args.model_name,
+            c=int(cfg["c"]),
+            mtp_hidden=int(cfg.get("mtp_hidden", 1024)),
+            lora_r=int(cfg.get("lora_r", 128)),
+            lora_alpha=int(cfg.get("lora_alpha", 32)),
+            base_dtype=base_dtype,
+            device=device,
+            gradient_checkpointing=False,
+            target_modules=mods,
+        )
+        from dlm.train.train_phase2_token_mtp import evaluate_phase2_token_mtp
+
+        tok_key = ("mtp", int(cfg["c"]))
+        if tok_key not in tokens_cache:
+            tokens_cache[tok_key] = estimate_mtp_tokens_seen(splits["train"], model, epochs=int(cfg.get("epochs", 3)))
+        tok_3ep = tokens_cache[tok_key]
+
+        if need_snap:
+            snaps = []
+            for step_idx in (1507, 3014, 4521):
+                ckpt_p = d / ("mtp_final.pt" if step_idx == 4521 else f"ckpt_step_{step_idx}.pt")
+                if not ckpt_p.exists():
+                    continue
+                payload = torch.load(ckpt_p, map_location="cpu", weights_only=False)
+                model.load_state_dict(payload["state_dict"], strict=False)
+                res = evaluate_phase2_token_mtp(model, splits["test"], batch_size=args.eval_batch_size)
+                snaps.append({
+                    "step": step_idx,
+                    "tokens_seen": int(round(tok_3ep * (step_idx / 4521.0))),
+                    "answer_accuracy": res["answer_accuracy"],
+                    "mean_n_latent_forward": res["mean_n_latent_forward"],
+                    "mean_kv_tokens": res["mean_kv_tokens"],
+                    "mean_kv_kb": res["mean_kv_kb"],
+                    "wall_clock_sec": res["wall_clock_sec"],
+                })
+            eff_out = {"tokens_seen_total": tok_3ep, "snapshots": snaps}
+            if snaps:
+                eff_out["final_kv_tokens"] = snaps[-1]["mean_kv_tokens"]
+                eff_out["final_kv_kb"] = snaps[-1]["mean_kv_kb"]
+            (d / "sample_efficiency.json").write_text(json.dumps(eff_out, indent=2))
+
+        if need_eff:
+            final_payload = torch.load(d / "mtp_final.pt", map_location="cpu", weights_only=False)
+            model.load_state_dict(final_payload["state_dict"], strict=False)
+            efficiency_rows[f"token_mtp_c{cfg['c']}"] = benchmark_bs1_latency(
+                model, splits["test"][: args.n_eff_samples], is_mtp=True
+            )
+
+        del model
+        gc.collect()
+        if device.type == "cuda":
+            torch.cuda.empty_cache()
+
+    if efficiency_rows:
+        (root / "efficiency_profile_p2.json").write_text(json.dumps(efficiency_rows, indent=2))
+        eff_lines = [
+            "=====================================================================================",
+            f" Phase 2 Efficiency Telemetry (bs=1, N={args.n_eff_samples} GSM8K Test Examples)",
+            "=====================================================================================",
+            f"{'System':<24} | {'Steps (#L)':<10} | {'Latency (ms)':<12} | {'KV (tok)':<10} | {'KV (KB)':<10} | {'VRAM (MB)'}",
+            "-" * 85,
+        ]
+        for k, row in sorted(efficiency_rows.items()):
+            eff_lines.append(
+                f"{k:<24} | {row['mean_steps']:<10.2f} | {row['ms_per_sample']:<12.1f} | "
+                f"{row['mean_kv_tokens']:<10.1f} | {row['mean_kv_kb']:<10.1f} | {row['peak_vram_mb']:.1f}"
+            )
+        eff_lines.append("=====================================================================================")
+        (root / "efficiency_profile_p2.txt").write_text("\n".join(eff_lines) + "\n")
+        print("\n" + "\n".join(eff_lines))
+
+    report = aggregate_plan_report(root)
+    print("\n" + report)
+
+
+if __name__ == "__main__":
+    main()

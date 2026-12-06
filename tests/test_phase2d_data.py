@@ -44,3 +44,46 @@ def test_prosqa_shortcut_audit():
     assert res["random_chance_floor"] == 0.5
     assert res["first_candidate_acc"] == 0.5
     assert res["second_candidate_acc"] == 0.5
+
+
+def test_prosqa_full_sentence_audit_and_logic_chunking():
+    from dlm.data.chunking import build_codec_chunks
+
+    class _CharTok:
+        def __init__(self):
+            self.vocab = {}
+        def encode(self, text: str, add_special_tokens: bool = False):
+            return [self.vocab.setdefault(c, len(self.vocab) + 1) for c in text]
+        def decode(self, ids, skip_special_tokens: bool = True) -> str:
+            inv = {v: k for k, v in self.vocab.items()}
+            return "".join(inv[i] for i in ids)
+
+    records = [
+        {
+            "question": "Every gerpus is a terpus. Sally is a gerpus. Is Sally a hilpus or sterpus?",
+            "steps": ["Sally is a gerpus.", "Every gerpus is a terpus.", "Every terpus is a sterpus."],
+            "answer": "Sally is a sterpus.",
+        },
+        {
+            "question": "Every fumpus is a wumpus. Alex is a fumpus. Is Alex a wumpus or zumpus?",
+            "steps": ["Alex is a fumpus.", "Every fumpus is a wumpus."],
+            "answer": "Alex is a wumpus.",
+        },
+    ]
+    examples = [parse_prosqa_record(r) for r in records]
+    assert all(ex is not None for ex in examples)
+    assert examples[0].candidates == ["hilpus", "sterpus"]
+    res = audit_prosqa_shortcuts(examples)
+    assert res["random_chance_floor"] == 0.5
+    assert res["first_candidate_acc"] == 0.5
+    assert res["second_candidate_acc"] == 0.5
+
+    tok = _CharTok()
+    chunks = build_codec_chunks(examples[0].steps, tok, strategy="compute_aware", R=5, c_expr=12, c_res=4, max_cot_len=160)
+    flat = [tid for ch in chunks for tid in ch]
+    assert tok.decode(flat) == " ".join(examples[0].steps)
+    decoded_chunks = [tok.decode(ch) for ch in chunks]
+    assert "Sally is a " in decoded_chunks and "gerp" in decoded_chunks
+    r_exact = score_prediction(" ".join(examples[0].steps), examples[0].steps, examples[0].answer)
+    r_bad = score_prediction("Sally is a wrong.", examples[0].steps, examples[0].answer)
+    assert r_exact.step_exact_acc == 1.0 and r_bad.step_exact_acc < 1.0

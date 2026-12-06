@@ -1,8 +1,9 @@
-"""Phase 1b: LoRA LLM Latent Codec and Autoregressive Flow-Matching Generator."""
+"""Phase 1b & Track M: LoRA LLM Latent Codec and Autoregressive Flow-Matching Generator."""
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
-from typing import Optional, Tuple
+from typing import Dict, List, Optional, Tuple
 
 import torch
 import torch.nn as nn
@@ -21,6 +22,15 @@ class LLMCodecConfig:
     free_bits: float = 0.25
     lora_r: int = 128
     lora_alpha: int = 32
+    chunk_local: bool = False
+    causal_with_question: bool = False
+    residual_colar: bool = False
+    lambda_res: float = 0.0
+    embeds_std: float = 0.018
+    chunk_strategy: str = "fixed"
+    c_expr: int = 12
+    c_res: int = 4
+    chunk_local_decode: bool = False
 
 
 class LLMLatentCodec(nn.Module):
@@ -33,20 +43,206 @@ class LLMLatentCodec(nn.Module):
         self.cfg = cfg
 
         hidden_size = encoder.config.hidden_size
-        self.to_mu = nn.Linear(hidden_size, cfg.d_z)
-        self.to_logvar = nn.Linear(hidden_size, cfg.d_z)
-        nn.init.constant_(self.to_logvar.bias, -4.0)
+        self.use_chunk_local_decode = bool(
+            cfg.chunk_local_decode or cfg.residual_colar or cfg.chunk_strategy == "compute_aware"
+        )
+        if cfg.residual_colar:
+            cfg.chunk_local = True
+            cfg.d_z = hidden_size
+            self.to_residual = nn.Linear(hidden_size, hidden_size)
+            nn.init.normal_(self.to_residual.weight, std=(cfg.embeds_std * 0.01) / math.sqrt(hidden_size))
+            nn.init.zeros_(self.to_residual.bias)
+            self.latent_in: nn.Module = nn.Identity()
+            z_mean_init = torch.zeros(hidden_size)
+            z_std_init = torch.full((hidden_size,), cfg.embeds_std)
+        else:
+            self.to_mu = nn.Linear(hidden_size, cfg.d_z)
+            self.to_logvar = nn.Linear(hidden_size, cfg.d_z)
+            nn.init.constant_(self.to_logvar.bias, -4.0)
+            self.latent_in = nn.Linear(cfg.d_z, hidden_size)
+            z_mean_init = torch.zeros(cfg.d_z)
+            z_std_init = torch.ones(cfg.d_z)
 
-        self.latent_in = nn.Linear(cfg.d_z, hidden_size)
-        max_chunks = (cfg.max_cot_len + cfg.R - 1) // cfg.R + 4
+        max_chunks = (cfg.max_cot_len + max(1, cfg.R) - 1) // max(1, cfg.R) + 4
         self.chunk_pos = nn.Embedding(max_chunks, hidden_size)
-        self.offset_pos = nn.Embedding(cfg.R, hidden_size)
+        n_offsets = max(cfg.R, cfg.c_expr, cfg.c_res) + 2 if self.use_chunk_local_decode else cfg.R
+        self.offset_pos = nn.Embedding(n_offsets, hidden_size)
 
-        self.register_buffer("z_mean", torch.zeros(cfg.d_z))
-        self.register_buffer("z_std", torch.ones(cfg.d_z))
+        self.register_buffer("z_mean", z_mean_init)
+        self.register_buffer("z_std", z_std_init)
+
+    def _encode_active_chunks(
+        self, chunk_ids: torch.Tensor, chunk_mask: torch.Tensor
+    ) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+        """Encode flattened (N, L_c) chunks independently via deduplicated chunk-local forward.
+
+        Returns `(pooled_flat, base_pool_flat, active_mask)` in `(N, H)` float32 + `(N,)` bool.
+        """
+        hidden_size = self.encoder.config.hidden_size
+        n_total = chunk_ids.shape[0]
+        device = chunk_ids.device
+        pooled_flat = torch.zeros((n_total, hidden_size), device=device, dtype=torch.float32)
+        base_flat = torch.zeros((n_total, hidden_size), device=device, dtype=torch.float32)
+        active = chunk_mask.sum(dim=-1) > 0
+        if not active.any():
+            return pooled_flat, base_flat, active
+
+        act_ids = chunk_ids[active]
+        act_mask = chunk_mask[active]
+        pairs = torch.cat([act_ids, act_mask], dim=1)
+        uniq_pairs, inv = torch.unique(pairs, dim=0, return_inverse=True)
+        half = act_ids.shape[1]
+        u_ids = uniq_pairs[:, :half]
+        u_mask = uniq_pairs[:, half:]
+
+        out = self.encoder(
+            input_ids=u_ids,
+            attention_mask=u_mask,
+            output_hidden_states=True,
+        )
+        h_uniq = out.hidden_states[-1].float()
+        m_uniq = u_mask.unsqueeze(-1).float()
+        denom_uniq = u_mask.sum(dim=-1, keepdim=True).float().clamp(min=1.0)
+        pooled_uniq = (h_uniq * m_uniq).sum(dim=1) / denom_uniq
+        pooled_flat[active] = pooled_uniq[inv]
+
+        u_emb = self.encoder.get_input_embeddings()(u_ids).float()
+        base_uniq = (u_emb * m_uniq).sum(dim=1) / (denom_uniq.sqrt() + 1e-5)
+        base_flat[active] = base_uniq[inv]
+        return pooled_flat, base_flat, active
+
+    def encode_chunk_list(
+        self, chunks: List[List[int]], pad_id: int = 0
+    ) -> Tuple[torch.Tensor, torch.Tensor, Dict[str, torch.Tensor]]:
+        """Encode variable-length active chunks (M, L_c) independently -> `(z, mu, stats)`."""
+        device = next(self.encoder.parameters()).device
+        d_z = self.cfg.d_z
+        if not chunks:
+            empty = torch.zeros((0, d_z), device=device, dtype=torch.float32)
+            zero = torch.tensor(0.0, device=device)
+            return empty, empty, {"reg_loss": zero, "rel_res_rms": zero, "res_ratio": zero}
+
+        max_len = max(len(c) for c in chunks)
+        c_ids = torch.full((len(chunks), max_len), pad_id, device=device, dtype=torch.long)
+        c_mask = torch.zeros((len(chunks), max_len), device=device, dtype=torch.long)
+        for i, ch in enumerate(chunks):
+            if ch:
+                c_ids[i, : len(ch)] = torch.tensor(ch, device=device, dtype=torch.long)
+                c_mask[i, : len(ch)] = 1
+
+        pooled, base_emb, active = self._encode_active_chunks(c_ids, c_mask)
+        if self.cfg.residual_colar:
+            delta = self.to_residual(pooled.to(self.to_residual.weight.dtype)).float()
+            z = base_emb + delta
+            act_delta = delta[active] if active.any() else delta
+            act_base = base_emb[active] if active.any() else base_emb
+            norm_mse = (act_delta / self.cfg.embeds_std).pow(2).mean()
+            res_ratio = (
+                act_delta.norm(dim=-1) / act_base.norm(dim=-1).clamp(min=1e-6)
+            ).mean().detach()
+            stats = {
+                "reg_loss": self.cfg.lambda_res * norm_mse,
+                "norm_mse": norm_mse.detach(),
+                "res_ratio": res_ratio,
+            }
+            return z, z, stats
+
+        mu = self.to_mu(pooled.to(self.to_mu.weight.dtype)).float()
+        logvar = self.to_logvar(pooled.to(self.to_logvar.weight.dtype)).float().clamp(-8.0, 8.0)
+        std = torch.exp(0.5 * logvar)
+        z = mu + std * torch.randn_like(std) if self.training else mu
+        kl_elem = 0.5 * (mu.pow(2) + logvar.exp() - 1.0 - logvar)
+        kl_loss = torch.clamp(kl_elem, min=self.cfg.free_bits).mean()
+        zero = torch.tensor(0.0, device=device)
+        return z, mu, {"reg_loss": self.cfg.beta * kl_loss, "kl_loss": kl_loss.detach(), "res_ratio": zero}
+
+    @torch.no_grad()
+    def encode_chunk_list_standardized(
+        self, chunks: List[List[int]], pad_id: int = 0
+    ) -> torch.Tensor:
+        _, mu, _ = self.encode_chunk_list(chunks, pad_id=pad_id)
+        return (mu - self.z_mean.float()) / self.z_std.float()
+
+    def decode_chunk_logits(self, z_flat: torch.Tensor, out_len: int) -> torch.Tensor:
+        """Pure chunk-local decode: reconstruct `out_len` tokens from each chunk latent `z_flat` (M, d_z)."""
+        M = z_flat.shape[0]
+        device = z_flat.device
+        dec_dtype = self.decoder.get_input_embeddings().weight.dtype
+        if M == 0:
+            v = self.decoder.get_output_embeddings().weight.shape[0]
+            return torch.zeros((0, out_len, v), device=device, dtype=dec_dtype)
+
+        z_in = self._map_latent_in(z_flat)
+        z_emb = z_in.unsqueeze(1).to(dec_dtype)
+        idx = torch.arange(out_len, device=device)
+        queries = self.offset_pos(idx).unsqueeze(0).expand(M, -1, -1).to(dec_dtype)
+        seq_emb = torch.cat([z_emb, queries], dim=1)
+        seq_mask = torch.ones((M, 1 + out_len), device=device, dtype=torch.long)
+        pos_ids = torch.arange(1 + out_len, device=device, dtype=torch.long).unsqueeze(0).expand(M, -1)
+
+        out = self.decoder(
+            inputs_embeds=seq_emb,
+            attention_mask=seq_mask,
+            position_ids=pos_ids,
+            output_hidden_states=True,
+        )
+        h_target = out.hidden_states[-1][:, -out_len:, :]
+        return self.decoder.get_output_embeddings()(h_target)
+
+    @torch.no_grad()
+    def decode_chunk_ids_and_text(
+        self,
+        z_flat: torch.Tensor,
+        tokenizer,
+        max_decode_len: Optional[int] = None,
+    ) -> Tuple[List[List[int]], str]:
+        """Decode chunk latents `(M, d_z)` to chunk token IDs (truncated at eos) and joined text."""
+        if z_flat.shape[0] == 0:
+            return [], ""
+        out_len = max_decode_len or (max(self.cfg.R, self.cfg.c_expr, self.cfg.c_res) + 1)
+        logits = self.decode_chunk_logits(z_flat, out_len=out_len)
+        pred_ids = logits.argmax(dim=-1).cpu().tolist()
+        eos_id = tokenizer.eos_token_id
+        chunks_out: List[List[int]] = []
+        flat_out: List[int] = []
+        for row in pred_ids:
+            trimmed = []
+            for tid in row:
+                if eos_id is not None and tid == eos_id:
+                    break
+                trimmed.append(int(tid))
+            chunks_out.append(trimmed)
+            flat_out.extend(trimmed)
+        return chunks_out, tokenizer.decode(flat_out, skip_special_tokens=True)
+
+    def compute_chunk_local_loss(
+        self, chunks: List[List[int]], eos_id: int, pad_id: int = 0
+    ) -> Tuple[torch.Tensor, torch.Tensor, Dict[str, torch.Tensor]]:
+        """Train chunk-local encoder + decoder directly on a batch of active chunks."""
+        z, _, stats = self.encode_chunk_list(chunks, pad_id=pad_id)
+        if not chunks:
+            zero = torch.tensor(0.0, device=z.device, requires_grad=True)
+            return zero, zero.detach(), stats
+        out_len = max(len(c) for c in chunks) + 1
+        logits = self.decode_chunk_logits(z, out_len=out_len)
+        labels = torch.full((len(chunks), out_len), -100, device=z.device, dtype=torch.long)
+        for i, ch in enumerate(chunks):
+            seq = ch + [eos_id]
+            labels[i, : len(seq)] = torch.tensor(seq, device=z.device, dtype=torch.long)
+        recon_loss = F.cross_entropy(
+            logits.float().reshape(-1, logits.shape[-1]),
+            labels.reshape(-1),
+            ignore_index=-100,
+        )
+        total_loss = recon_loss + stats["reg_loss"]
+        return total_loss, recon_loss.detach(), stats
 
     def encode_posterior(
-        self, cot_ids: torch.Tensor, cot_mask: torch.Tensor
+        self,
+        cot_ids: torch.Tensor,
+        cot_mask: torch.Tensor,
+        q_ids: Optional[torch.Tensor] = None,
+        q_mask: Optional[torch.Tensor] = None,
     ) -> Tuple[torch.Tensor, torch.Tensor]:
         """Encode (B, L_cot) token IDs -> (mu, logvar) of shape (B, m, d_z)."""
         B, L = cot_ids.shape
@@ -57,27 +253,74 @@ class LLMLatentCodec(nn.Module):
             cot_ids = F.pad(cot_ids, (0, pad), value=pad_id)
             cot_mask = F.pad(cot_mask, (0, pad), value=0)
 
-        out = self.encoder(
-            input_ids=cot_ids,
-            attention_mask=cot_mask,
-            output_hidden_states=True,
-        )
-        h = out.hidden_states[-1]  # (B, m*R, H)
-        m = h.shape[1] // R
-        pooled = h.view(B, m, R, -1).mean(dim=2)  # (B, m, H)
+        m = cot_ids.shape[1] // R
+        if getattr(self.cfg, "chunk_local", False):
+            # Isolate each R-token chunk independently so encoder sees ONLY its own chunk.
+            chunk_ids = cot_ids.reshape(B * m, R)
+            chunk_mask = cot_mask.reshape(B * m, R)
+            pooled_flat, base_flat, _ = self._encode_active_chunks(chunk_ids, chunk_mask)
+            if getattr(self.cfg, "residual_colar", False):
+                delta_flat = self.to_residual(pooled_flat.to(self.to_residual.weight.dtype)).float()
+                z = (base_flat + delta_flat).view(B, m, -1)
+                return z, torch.full_like(z, -20.0)
+            pooled = pooled_flat.view(B, m, -1).to(self.to_mu.weight.dtype)
+        else:
+            if getattr(self.cfg, "causal_with_question", False) and q_ids is not None and q_mask is not None:
+                # Left-align question padding so active [q | cot] tokens are contiguous with causal masking.
+                pad_id = getattr(self.encoder.config, "pad_token_id", 0) or 0
+                L_q = q_ids.shape[1]
+                q_left_ids = torch.full((B, L_q), pad_id, device=cot_ids.device, dtype=q_ids.dtype)
+                q_left_mask = torch.zeros((B, L_q), device=cot_ids.device, dtype=q_mask.dtype)
+                for b in range(B):
+                    valid = q_mask[b].bool()
+                    n_v = int(valid.sum().item())
+                    if n_v > 0:
+                        q_left_ids[b, L_q - n_v :] = q_ids[b][valid]
+                        q_left_mask[b, L_q - n_v :] = 1
+                full_ids = torch.cat([q_left_ids, cot_ids], dim=1)
+                full_mask = torch.cat([q_left_mask, cot_mask], dim=1)
+                pos_ids = (full_mask.long().cumsum(-1) - 1).clamp(min=0)
+                out = self.encoder(
+                    input_ids=full_ids,
+                    attention_mask=full_mask,
+                    position_ids=pos_ids,
+                    output_hidden_states=True,
+                )
+                h = out.hidden_states[-1][:, L_q:, :]  # (B, m*R, H)
+            else:
+                out = self.encoder(
+                    input_ids=cot_ids,
+                    attention_mask=cot_mask,
+                    output_hidden_states=True,
+                )
+                h = out.hidden_states[-1]  # (B, m*R, H)
+            mask_view = cot_mask.view(B, m, R, 1).to(h.dtype)
+            counts = mask_view.sum(dim=2).clamp(min=1.0)
+            pooled = (h.view(B, m, R, -1) * mask_view).sum(dim=2) / counts  # (B, m, H)
+        if not torch.is_autocast_enabled():
+            pooled = pooled.to(self.to_mu.weight.dtype)
         mu = self.to_mu(pooled)
         logvar = self.to_logvar(pooled).clamp(-8.0, 8.0)
         return mu, logvar
 
     @torch.no_grad()
     def encode_standardized(
-        self, cot_ids: torch.Tensor, cot_mask: torch.Tensor
+        self,
+        cot_ids: torch.Tensor,
+        cot_mask: torch.Tensor,
+        q_ids: Optional[torch.Tensor] = None,
+        q_mask: Optional[torch.Tensor] = None,
     ) -> torch.Tensor:
-        mu, _ = self.encode_posterior(cot_ids, cot_mask)
+        mu, _ = self.encode_posterior(cot_ids, cot_mask, q_ids=q_ids, q_mask=q_mask)
         return (mu - self.z_mean) / self.z_std
 
     def unstandardize(self, z_norm: torch.Tensor) -> torch.Tensor:
         return z_norm * self.z_std + self.z_mean
+
+    def _map_latent_in(self, z: torch.Tensor) -> torch.Tensor:
+        if isinstance(self.latent_in, nn.Identity):
+            return z
+        return self.latent_in(z.to(self.latent_in.weight.dtype))
 
     def decode_logits(
         self,
@@ -90,7 +333,7 @@ class LLMLatentCodec(nn.Module):
         B, m, _ = z.shape
         device = z.device
         q_emb = self.decoder.get_input_embeddings()(q_ids)
-        z_emb = self.latent_in(z).to(q_emb.dtype)
+        z_emb = self._map_latent_in(z).to(q_emb.dtype)
 
         idx = torch.arange(out_len, device=device)
         q_queries = self.chunk_pos(idx // self.cfg.R) + self.offset_pos(idx % self.cfg.R)
@@ -119,7 +362,7 @@ class LLMLatentCodec(nn.Module):
         cot_mask: torch.Tensor,
         labels: torch.Tensor,
     ) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
-        mu, logvar = self.encode_posterior(cot_ids, cot_mask)
+        mu, logvar = self.encode_posterior(cot_ids, cot_mask, q_ids=q_ids, q_mask=q_mask)
         std = torch.exp(0.5 * logvar)
         z = mu + std * torch.randn_like(std) if self.training else mu
 
