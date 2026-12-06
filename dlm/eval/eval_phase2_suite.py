@@ -26,6 +26,8 @@ from torch.utils.data import DataLoader
 from tqdm import tqdm
 
 from dlm.data.gsm8k_aug import GSM8KExample, load_gsm8k_aug_splits
+from dlm.data.prontoqa_nl import load_prontoqa_nl_split
+from dlm.data.prosqa import load_prosqa_split
 from dlm.eval.colar_probe import CoLaRProbeDecoder, ProbeTraceDataset, make_probe_collate
 from dlm.eval.gsm8k_metrics import (
     compute_step_decodability,
@@ -449,8 +451,10 @@ def aggregate_plan_report(outputs_root: Path) -> str:
         std_a = statistics.pstdev(accs) if len(accs) > 1 else 0.0
         mean_l = statistics.mean(lats)
         svamp_vals = [r["svamp"] for r in rows if r["svamp"] is not None]
+        gh_vals = [r["gsm_hard"] for r in rows if r["gsm_hard"] is not None]
         ma_vals = [r["multiarith"] for r in rows if r["multiarith"] is not None]
         svamp_str = f"{statistics.mean(svamp_vals):5.2f}%" if svamp_vals else "  N/A "
+        gh_str = f"{statistics.mean(gh_vals):5.2f}%" if gh_vals else "  N/A "
         ma_str = f"{statistics.mean(ma_vals):5.2f}%" if ma_vals else "  N/A "
         seed_tag = f"n={len(rows)} seeds" if len(rows) > 1 else "single-seed"
         extra = ""
@@ -460,7 +464,7 @@ def aggregate_plan_report(outputs_root: Path) -> str:
             extra += f" | KV={rows[0]['kv_kb']:.0f}KB"
         lines.append(
             f"{sys_name:<18s} c={c_val} ({seed_tag:<11s}) | GSM8K={mean_a:5.2f} ± {std_a:4.2f}% "
-            f"| #L={mean_l:5.2f} | SVAMP={svamp_str} "
+            f"| #L={mean_l:5.2f} | SVAMP={svamp_str} | GSM-Hard={gh_str} "
             f"| MA={ma_str}{extra}"
         )
         summary_json[f"{sys_name}_c{c_val}"] = {
@@ -468,6 +472,9 @@ def aggregate_plan_report(outputs_root: Path) -> str:
             "gsm8k_mean": mean_a,
             "gsm8k_std": std_a,
             "mean_n_latent": mean_l,
+            "svamp_mean": statistics.mean(svamp_vals) if svamp_vals else None,
+            "gsm_hard_mean": statistics.mean(gh_vals) if gh_vals else None,
+            "multiarith_mean": statistics.mean(ma_vals) if ma_vals else None,
             "runs": rows,
         }
 
@@ -477,10 +484,30 @@ def aggregate_plan_report(outputs_root: Path) -> str:
     return report
 
 
+def load_splits_for_dataset(
+    dataset: str,
+    prontoqa_dir: str = "data/prontoqa",
+    prosqa_dir: str = "data/prosqa",
+):
+    ds = dataset.lower()
+    if ds == "prontoqa":
+        return {
+            "train": load_prontoqa_nl_split("train", local_path=f"{prontoqa_dir}/prontoqa_train.json"),
+            "test": load_prontoqa_nl_split("test", local_path=f"{prontoqa_dir}/prontoqa_test.json"),
+        }
+    if ds == "prosqa":
+        return {
+            "train": load_prosqa_split("train", local_path=f"{prosqa_dir}/prosqa_train.json"),
+            "test": load_prosqa_split("test", local_path=f"{prosqa_dir}/prosqa_test.json"),
+        }
+    return load_gsm8k_aug_splits(mode="cot", seed=0)
+
+
 def parse_args():
     p = argparse.ArgumentParser(description="Run Snapshot, 1b Probe, KV-Efficiency, and Summary Aggregation")
     p.add_argument("--model-name", default="/mnt/beegfs/bulk/mirror/jsz45/colar/models/llms/Llama-3.2-1B-Instruct")
     p.add_argument("--outputs-root", default="outputs")
+    p.add_argument("--dataset", choices=["gsm8k", "prontoqa", "prosqa"], default="gsm8k")
     p.add_argument("--probe-steps", type=int, default=4000)
     p.add_argument("--eval-batch-size", type=int, default=32)
     p.add_argument("--n-eff-samples", type=int, default=100)
@@ -501,7 +528,9 @@ def main():
     use_bf16 = device.type == "cuda" and torch.cuda.get_device_capability(device)[0] >= 8 and torch.cuda.is_bf16_supported()
     base_dtype = (torch.bfloat16 if use_bf16 else torch.float16) if device.type == "cuda" else torch.float32
     root = Path(args.outputs_root)
-    splits = load_gsm8k_aug_splits(mode="cot", seed=0)
+    splits_cache: Dict[str, Dict[str, Sequence]] = {}
+    splits = load_splits_for_dataset(args.dataset)
+    splits_cache[args.dataset] = splits
 
     if args.run_dirs:
         colar_dirs = [Path(d) for d in args.run_dirs if (Path(d) / "colar_final.pt").exists()]
@@ -510,7 +539,7 @@ def main():
         colar_dirs = sorted(p for p in root.glob("full_p2a_*") if p.is_dir() and (p / "colar_final.pt").exists())
         mtp_dirs = sorted(p for p in root.glob("p2c_token_mtp_*") if p.is_dir() and (p / "mtp_final.pt").exists())
 
-    # Cache exact tokens_seen by (scheme_type, system_flags, c, cp)
+    # Cache exact tokens_seen by (scheme_type, dataset, system_flags, c, cp)
     tokens_cache: Dict[Tuple, int] = {}
     efficiency_rows: Dict[str, object] = {}
 
@@ -519,15 +548,20 @@ def main():
         cfg = _load_dir_cfg(d)
         if cfg is None:
             continue
+        ds_name = str(cfg.get("dataset") or args.dataset or "gsm8k").lower()
+        if ds_name not in splits_cache:
+            splits_cache[ds_name] = load_splits_for_dataset(ds_name)
+        ds_splits = splits_cache[ds_name]
+
         need_snap = (not args.skip_snapshots) and not (args.skip_existing and (d / "sample_efficiency.json").exists())
         need_probe = (not args.skip_probe) and not (args.skip_existing and (d / "probe_decomposition.json").exists())
         seed_zero = int(cfg.get("seed", 0)) == 0
-        need_eff = (not args.skip_efficiency) and seed_zero and (int(cfg.get("c", 5)) in (2, 3, 5))
+        need_eff = (not args.skip_efficiency) and ds_name == "gsm8k" and seed_zero and (int(cfg.get("c", 5)) in (2, 3, 5))
 
         if not (need_snap or need_probe or need_eff):
             continue
 
-        print(f"\n[suite] Loading Phase2CoLaR for {d.name} ...")
+        print(f"\n[suite] Loading Phase2CoLaR for {d.name} (ds={ds_name}) ...")
         mods = [m.strip() for m in str(cfg.get("target_modules", "q_proj,v_proj")).split(",") if m.strip()]
         model = build_colar_model(
             model_name=args.model_name,
@@ -551,6 +585,7 @@ def main():
 
         tok_key = (
             "colar",
+            ds_name,
             model.use_c1,
             model.c,
             model.c_prime,
@@ -559,7 +594,7 @@ def main():
             model.c_res,
         )
         if tok_key not in tokens_cache:
-            tokens_cache[tok_key] = estimate_colar_tokens_seen(splits["train"], model, epochs=int(cfg.get("epochs", 3)))
+            tokens_cache[tok_key] = estimate_colar_tokens_seen(ds_splits["train"], model, epochs=int(cfg.get("epochs", 3)))
         tok_3ep = tokens_cache[tok_key]
 
         if need_snap:
@@ -570,7 +605,7 @@ def main():
                     continue
                 payload = torch.load(ckpt_p, map_location="cpu", weights_only=False)
                 model.load_state_dict(payload["state_dict"], strict=False)
-                res = eval_colar_with_kv(model, splits["test"], batch_size=args.eval_batch_size)
+                res = eval_colar_with_kv(model, ds_splits["test"], batch_size=args.eval_batch_size)
                 snaps.append({
                     "step": step_idx,
                     "tokens_seen": int(round(tok_3ep * (step_idx / 4521.0))),
@@ -595,9 +630,10 @@ def main():
                 scheme = f"ca_b{model.c_expr}_{model.c_res}"
             else:
                 scheme = f"{'c1' if model.use_c1 else 'fixed'}_c{model.c}_cp{model.c_prime}"
-            probe_path = root / "phase2_probes_v2" / f"probe_{scheme}.pt"
-            probe = train_probe_for_scheme(model, splits["train"], probe_path, probe_steps=args.probe_steps)
-            probe_res = evaluate_colar_probe_on_model(model, probe, splits["test"], batch_size=32)
+            probe_dir = root / ("phase2_probes_v2" if ds_name == "gsm8k" else f"phase2_probes_{ds_name}")
+            probe_path = probe_dir / f"probe_{scheme}.pt"
+            probe = train_probe_for_scheme(model, ds_splits["train"], probe_path, probe_steps=args.probe_steps)
+            probe_res = evaluate_colar_probe_on_model(model, probe, ds_splits["test"], batch_size=min(32, args.eval_batch_size))
             (d / "probe_decomposition.json").write_text(json.dumps(probe_res, indent=2))
             dec = probe_res["error_decomposition"]
             fdec = probe_res["free_running_decodability"]
@@ -613,7 +649,7 @@ def main():
 
         if need_eff:
             eff_key = f"{cfg['system']}_c{cfg['c']}"
-            efficiency_rows[eff_key] = benchmark_bs1_latency(model, splits["test"][: args.n_eff_samples], is_mtp=False)
+            efficiency_rows[eff_key] = benchmark_bs1_latency(model, ds_splits["test"][: args.n_eff_samples], is_mtp=False)
 
         del model
         gc.collect()

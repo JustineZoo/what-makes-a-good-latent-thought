@@ -175,9 +175,17 @@ def test_aggregate_plan_report(tmp_path):
         torch.save({"cfg": {"system": "colar_c1", "c": 5, "seed": s}}, d / "colar_final.pt")
         (d / "metrics_gsm8k.json").write_text(json.dumps({"answer_accuracy": acc, "mean_n_latent_forward": 6.0}))
         if s != 1:
-            (d / "metrics_ood.json").write_text(json.dumps({"svamp": {"answer_accuracy": 0.3}, "multiarith": {"answer_accuracy": 0.4}}))
+            (d / "metrics_ood.json").write_text(
+                json.dumps(
+                    {
+                        "svamp": {"answer_accuracy": 0.3},
+                        "gsm_hard": {"answer_accuracy": 0.1},
+                        "multiarith": {"answer_accuracy": 0.4},
+                    }
+                )
+            )
     rep = aggregate_plan_report(tmp_path)
-    assert "colar_c1" in rep and "15.00" in rep and "30.00%" in rep
+    assert "colar_c1" in rep and "15.00" in rep and "30.00%" in rep and "GSM-Hard=10.00%" in rep
     assert (tmp_path / "phase2_plan_audit_summary.json").exists()
 
 

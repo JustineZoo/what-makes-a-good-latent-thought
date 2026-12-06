@@ -158,6 +158,7 @@ class CODI(nn.Module):
         prefix_pos: torch.Tensor,
         dtype: torch.dtype,
         use_cache: bool,
+        latents_out: Optional[List[torch.Tensor]] = None,
     ) -> Tuple[Optional[object], Optional[torch.Tensor], torch.Tensor, torch.Tensor]:
         """Run `<bot>` + `n_latents` recurrent thoughts via KV cache or full-sequence fallback."""
         B = prefix_embeds.shape[0]
@@ -178,6 +179,8 @@ class CODI(nn.Module):
             z = self.prj(out.hidden_states[-1][:, -1:, :].float()).to(dtype)
 
             for _ in range(self.n_latents):
+                if latents_out is not None:
+                    latents_out.append(z)
                 cur_mask = torch.cat([cur_mask, one_mask], dim=1)
                 cur_pos = cur_pos + 1
                 out = self.llm(
@@ -205,6 +208,8 @@ class CODI(nn.Module):
         )
         z = self.prj(out.hidden_states[-1][:, -1:, :].float()).to(dtype)
         for _ in range(self.n_latents):
+            if latents_out is not None:
+                latents_out.append(z)
             cur_embeds = torch.cat([cur_embeds, z], dim=1)
             cur_mask = torch.cat([cur_mask, one_mask], dim=1)
             cur_pos_full = torch.cat([cur_pos_full, cur_pos_full[:, -1:] + 1], dim=1)
@@ -217,6 +222,36 @@ class CODI(nn.Module):
             )
             z = self.prj(out.hidden_states[-1][:, -1:, :].float()).to(dtype)
         return None, cur_embeds, cur_mask, cur_pos_full
+
+    @torch.no_grad()
+    def extract_student_latents(self, questions: List[str]) -> torch.Tensor:
+        """Roll out `[Q, <bot>]` and return the `n_latents` student thought embeddings `(B, K, H)`."""
+        B = len(questions)
+        emb_layer = self.get_input_embeddings()
+        device = emb_layer.weight.device
+        dtype = emb_layer.weight.dtype
+
+        q_ids_list = [
+            list(self.tokenizer.encode(self.question_template.format(q.strip()), add_special_tokens=False))
+            for q in questions
+        ]
+        q_ids, q_mask = self._left_pad_questions(q_ids_list, device=device)
+        q_embeds = emb_layer(q_ids)
+        bot = self.bot_embed.to(dtype).expand(B, 1, -1)
+        prefix_embeds = torch.cat([q_embeds, bot], dim=1)
+        prefix_mask = torch.cat([q_mask, torch.ones((B, 1), device=device, dtype=torch.long)], dim=1)
+        prefix_pos = get_position_ids_from_attention_mask(prefix_mask)
+
+        latents_out: List[torch.Tensor] = []
+        was_cache = getattr(self.llm.config, "use_cache", False)
+        self.llm.config.use_cache = True
+        try:
+            self._run_student_thoughts(
+                prefix_embeds, prefix_mask, prefix_pos, dtype=dtype, use_cache=True, latents_out=latents_out
+            )
+        finally:
+            self.llm.config.use_cache = was_cache
+        return torch.cat(latents_out, dim=1) if latents_out else q_embeds[:, :0, :]
 
     def forward(
         self,

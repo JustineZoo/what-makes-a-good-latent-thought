@@ -30,12 +30,12 @@ class _Tok:
                 out.append(self.vocab[piece])
         return out
 
-    def batch_decode(self, ids, skip_special_tokens=True):
+    def decode(self, ids, skip_special_tokens=True):
         inv = {v: k for k, v in self.vocab.items()}
-        rows = []
-        for r in ids.tolist():
-            rows.append("".join(inv.get(t, "?") for t in r if not (skip_special_tokens and t in (0, 1))))
-        return rows
+        return "".join(inv.get(int(t), "?") for t in ids if not (skip_special_tokens and int(t) in (0, 1)))
+
+    def batch_decode(self, ids, skip_special_tokens=True):
+        return [self.decode(r, skip_special_tokens=skip_special_tokens) for r in ids]
 
 
 class _MiniLlama(nn.Module):
@@ -159,3 +159,33 @@ def test_codi_forward_backward_cache_equivalence_and_generate():
     assert _compute_lr(0, 100, 8e-4, 0.03, True) < 8e-4
     assert abs(_compute_lr(2, 100, 8e-4, 0.03, True) - 8e-4) < 1e-8
     assert _compute_lr(100, 100, 8e-4, 0.03, True) < 1e-8
+
+
+def test_codi_extract_latents_and_unified_probe(tmp_path):
+    from dlm.data.gsm8k_aug import GSM8KExample
+    from dlm.eval.eval_codi_probe import evaluate_codi_probe, train_codi_probe
+
+    torch.manual_seed(0)
+    tok = _Tok()
+    exs = [
+        GSM8KExample(question="What is 2+3?", steps=["<<2+3=5>>"], answer="5", prompt="Q1", target="T1"),
+        GSM8KExample(question="What is 4+5?", steps=["<<4+5=9>>"], answer="9", prompt="Q2", target="T2"),
+    ]
+    for ex in exs:
+        tok.encode(f"Question: {ex.question} Solution: The answer is: {ex.answer}")
+        for s in ex.steps:
+            tok.encode(s)
+
+    model = CODI(llm=_MiniLlama(vocab_size=256, hidden_size=32), tokenizer=tok, n_latents=6, kd_weight=20.0).eval()
+    latents = model.extract_student_latents([ex.question for ex in exs])
+    assert latents.shape == (2, 6, 32)
+
+    probe_path = tmp_path / "codi_probe_4l.pt"
+    probe = train_codi_probe(model, exs, probe_path, probe_steps=2, batch_size=2, max_cot_len=32)
+    assert probe_path.exists()
+    res = evaluate_codi_probe(model, probe, exs, batch_size=2, max_cot_len=32)
+    assert res["n_latents"] == 6
+    assert "free_running" in res and "free_running_decodability" in res
+    assert "problem_full_step_decodability" in res["free_running_decodability"]
+    assert "full_step_decodability" in res["free_running_decodability"]
+    assert "valid_step_rate" in res["free_running_decodability"]
