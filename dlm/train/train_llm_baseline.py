@@ -289,7 +289,9 @@ def main(argv=None):
     (out_dir / "summary.txt").write_text(summary_txt)
     legacy_name = f"phase1a_{args.mode}_s{args.seed}"
     if out_dir.name == legacy_name:
-        Path(f"outputs/{legacy_name}.txt").write_text(summary_txt)
+        legacy_p = Path(f"outputs/{legacy_name}.txt")
+        legacy_p.parent.mkdir(parents=True, exist_ok=True)
+        legacy_p.write_text(summary_txt)
 
 
 if __name__ == "__main__":

@@ -188,12 +188,21 @@ def teacher_forced_colar_embeds(
     return tf * gold_comp_mask.unsqueeze(-1).to(tf.dtype)
 
 
-def slice_fr_latents(fr_raw: torch.Tensor, n_lat: torch.Tensor, max_latents: int) -> torch.Tensor:
-    """Slice batched free-running CoLaR latents cleanly per example up to `n_lat[b]`."""
-    bsz, _, hidden = fr_raw.shape
+def slice_fr_latents(
+    fr_raw: torch.Tensor, mask_or_counts: torch.Tensor, max_latents: int
+) -> torch.Tensor:
+    """Zero post-EOL CoLaR latents via a `(B, L_lat)` mask or `(B,)` counts, then pad/slice to `max_latents`."""
+    bsz, l_lat, hidden = fr_raw.shape
     out = torch.zeros((bsz, max_latents, hidden), device=fr_raw.device, dtype=fr_raw.dtype)
+    if mask_or_counts.ndim == 2 and mask_or_counts.shape == (bsz, l_lat):
+        masked = fr_raw * mask_or_counts.unsqueeze(-1).to(fr_raw.dtype)
+        copy_n = min(max_latents, l_lat)
+        if copy_n > 0:
+            out[:, :copy_n] = masked[:, :copy_n]
+        return out
+    counts = mask_or_counts.reshape(bsz)
     for b in range(bsz):
-        k = min(max_latents, int(n_lat[b].item()), fr_raw.shape[1])
+        k = min(max_latents, int(counts[b].item()), l_lat)
         if k > 0:
             out[b, :k] = fr_raw[b, :k]
     return out
@@ -229,7 +238,7 @@ def evaluate_factor_c(
             tf_comp = teacher_forced_colar_embeds(colar_model, questions, gold_comp, gold_mask, c=c)
 
             gen_out = colar_model.latent_generate(questions=questions, rl_mode=True)
-            fr_comp = slice_fr_latents(gen_out[2], gen_out[1], gold_comp.shape[1])
+            fr_comp = slice_fr_latents(gen_out[2], gen_out[3], gold_comp.shape[1])
 
             recon_ids = probe(gold_comp, out_len=out_len).argmax(dim=-1).cpu()
             tf_ids = probe(tf_comp, out_len=out_len).argmax(dim=-1).cpu()

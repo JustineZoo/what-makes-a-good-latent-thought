@@ -15,7 +15,10 @@ source ~/.venvs/dlm/bin/activate
 cd $HOME/what-makes-a-good-latent-thought
 mkdir -p logs outputs
 
+export PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True
 export PYTHONUNBUFFERED=1
+export HF_HUB_OFFLINE=1
+export HF_DATASETS_OFFLINE=1
 
 python -m scripts.run_unified_colar_probe \
   --factors 1 2 3 5 \

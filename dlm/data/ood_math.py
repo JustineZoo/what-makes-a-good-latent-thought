@@ -21,7 +21,9 @@ def _clean_numeric_answer(raw: object) -> str:
         val = float(s)
         if val.is_integer():
             return str(int(val))
-        return f"{val:.6g}"
+        if 1e-4 <= abs(val) < 1e15:
+            return f"{val:.6f}".rstrip("0").rstrip(".")
+        return f"{val:.12g}"
     except ValueError:
         return s
 

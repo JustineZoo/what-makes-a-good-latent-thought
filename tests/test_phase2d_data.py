@@ -15,9 +15,13 @@ def test_ood_math_loaders_and_scoring(tmp_path: Path):
     assert score_prediction("#### 8", svamp[0].steps, svamp[0].answer).answer_correct
 
     hard_f = tmp_path / "gsm_hard.jsonl"
-    hard_f.write_text(json.dumps({"input": "Compute 1234 * 2.", "target": 2468.0}) + "\n")
+    hard_f.write_text(
+        json.dumps({"input": "Compute 1234 * 2.", "target": 2468.0}) + "\n"
+        + json.dumps({"input": "Big float.", "target": 14053029.666666666}) + "\n"
+    )
     hard = load_ood_math_split("gsm_hard", local_path=str(hard_f))
-    assert len(hard) == 1 and hard[0].answer == "2468"
+    assert len(hard) == 2 and hard[0].answer == "2468"
+    assert score_prediction("#### 14053029.666666666", [], hard[1].answer).answer_correct
 
     ma_f = tmp_path / "multiarith.json"
     ma_f.write_text(json.dumps([{"question": "2 + 2?", "final_ans": "4"}]))

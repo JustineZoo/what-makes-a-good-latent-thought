@@ -16,6 +16,7 @@ source ~/.venvs/dlm/bin/activate
 cd $HOME/what-makes-a-good-latent-thought
 mkdir -p logs outputs
 
+export PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True
 export TORCH_DISABLE_NATIVE_JIT=1
 export PYTHONUNBUFFERED=1
 

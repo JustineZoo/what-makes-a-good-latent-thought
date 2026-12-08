@@ -39,6 +39,27 @@ if [ "$MAX_RUN_MIN" != "0" ]; then
   RESUME_ARGS+=(--max-run-minutes "$MAX_RUN_MIN")
 fi
 
+if [ ! -f "outputs/m2_colar_7mod_c4_s0/metrics_gsm8k.json" ]; then
+    echo "[M2->M3 gate] Missing CoLaR c=4 3-seed baseline. Aborting."
+    exit 1
+fi
+
+# Early skip if summary.txt already exists (and RESUME=1)
+case "$TASK" in
+  rb_s1)   _CHECK_DIR="outputs/m3_${DATASET}_rb_codec_${EPOCHS}ep_s${SEED}" ;;
+  rb_s2)   _CHECK_DIR="outputs/m3_${DATASET}_rb_gen_${EPOCHS}ep_s${SEED}" ;;
+  rap_s1)  _CHECK_DIR="outputs/m3_${DATASET}_rap_codec_${EPOCHS}ep_s${SEED}" ;;
+  rap_s2)  _CHECK_DIR="outputs/m3_${DATASET}_rap_gen_${EPOCHS}ep_s${SEED}" ;;
+  colar7)  _CHECK_DIR="outputs/m3_${DATASET}_colar7_${EPOCHS}ep_s${SEED}" ;;
+  colar_ca) _CHECK_DIR="outputs/m3_${DATASET}_colar_ca_b12_4_${EPOCHS}ep_s${SEED}" ;;
+  codi)    _CHECK_DIR="outputs/m3_${DATASET}_codi_k6_${EPOCHS}ep_s${SEED}" ;;
+  *)       _CHECK_DIR="" ;;
+esac
+if [ "$RESUME" = "1" ] && [ -n "$_CHECK_DIR" ] && [ -f "${_CHECK_DIR}/summary.txt" ]; then
+  echo "[skip] ${_CHECK_DIR}/summary.txt already exists."
+  exit 0
+fi
+
 # M2 Step-1 -> M3 gate guard (~>= +8.0 pts; default MIN_MARGIN=0.075 allows +7.96 vs c=4 / +10.03 vs c=5)
 MIN_MARGIN="${MIN_MARGIN:-0.075}"
 python - <<PY
@@ -59,7 +80,10 @@ for s in (0, 1, 2):
     if cp4.exists():
         c4_accs.append(float(json.loads(cp4.read_text())["answer_accuracy"]))
 
-strongest = max(statistics.mean(c5_accs), statistics.mean(c4_accs) if c4_accs else 0.0)
+if not c4_accs:
+    print("[M2->M3 gate] Missing CoLaR c=4 baselines. Aborting.")
+    sys.exit(1)
+strongest = max(statistics.mean(c5_accs), statistics.mean(c4_accs))
 margin = statistics.mean(rb_accs) - strongest
 print(f"[M2->M3 gate] Margin = {margin*100:+.2f} pts (threshold +{min_margin*100:.2f} pts)")
 if margin < min_margin:

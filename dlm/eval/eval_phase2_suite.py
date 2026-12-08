@@ -592,6 +592,8 @@ def main():
             model.chunk_strategy,
             model.c_expr,
             model.c_res,
+            getattr(model, "identical_tokens", False),
+            int(cfg.get("epochs", 3)),
         )
         if tok_key not in tokens_cache:
             tokens_cache[tok_key] = estimate_colar_tokens_seen(ds_splits["train"], model, epochs=int(cfg.get("epochs", 3)))

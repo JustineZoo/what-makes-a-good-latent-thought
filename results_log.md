@@ -1,6 +1,11 @@
 # Results Log
 
 ## Changelog
+- **2026-12-08 (Pass 2 full audit & re-eval cleanup, `93 passed` on `aida`):**
+  - **Code & `.sbatch` fixes:** Fixed `dlm/data/ood_math.py` `_clean_numeric_answer` (`:.6g` scientific truncation broke `97/1,319` `GSM-Hard` targets beyond `rel_tol=1e-6` → `:.6f` / `:.12g`; regression test in `tests/test_phase2d_data.py`). Fixed Track-A external `CoLaR` probe `gen_out[3]` active-latent binary mask handling via `slice_fr_latents` + masked `tf_comp` (`dlm/eval/colar_probe.py`, `scripts/run_unified_colar_probe.py`, `dlm/eval/step_boundary_probe.py`; regression test in `tests/test_step_boundary_probe.py`). Added `identical_tokens` and `epochs` to `tok_key` cache in `dlm/eval/eval_phase2_suite.py`, `.parent.mkdir(parents=True, exist_ok=True)` in `dlm/train/train_llm_baseline.py`, fixed 3-tuple return annotation in `dlm/models/phase2_colar.py`, and hardened `.sbatch` offline flags (`HF_HUB_OFFLINE=1`, `HF_DATASETS_OFFLINE=1`), V100 `--gres` in `run_step_boundary_probe.sbatch`, and abort guards in `run_m3_prosqa_gated.sbatch`.
+  - **Re-eval `1106521` (`p2c_token_mtp_c5_s0..s2`, legacy `3 ep`, `2-mod`, `ExitCode 0:0`, `14m 45s`):** Re-evaluating saved checkpoints with fixed batched `position_ids` + `ood_math.py` gives **`24.94 ± 1.00%`** GSM8K Test (`23.81, 25.32, 25.70`; `#L=6.16 ± 0.08`, `KV=103.6 ± 0.3 tok / 3316.0 ± 10.6 KB`), **`SVAMP 44.11 ± 2.14%`** (`45.00, 45.67, 41.67`), **`GSM-Hard 5.31 ± 0.57%`** (`4.78, 5.23, 5.91`), **`MultiArith 84.44 ± 0.56%`** (`84.44, 85.00, 83.89`).
+  - **Re-eval `1106523` (`track_a_unified_probe`, `gen_out[3]` active-latent mask, `ExitCode 0:0`, `9m 34s`):** Updated Table 1 below (`FR` `46.83, 42.17, 37.73, 32.80%`; all within `<= 0.11` pp of prior values, confirming `FR/Recon = 0.43–0.48×`).
+  - **Re-eval `1106527` + `1106531` (`fix_gsm_hard_m3_colar`, `1106531 ExitCode 0:0`, `7m 48s`):** Re-scored all 8 completed M3 GSM8K runs on `GSM-Hard` (`n=1,319`) under fixed `ood_math.py`; every score held exact (`CoT 14.71%`, `Route B 10.16%`, `Token-MTP 9.10%`, `CoLaR+CA s0/s1 8.87% / 9.10% = 8.98%`, `CoLaR c=5 8.04%`, `CoLaR c=4 7.81%`, `No-CoT 6.29%`).
 - **2026-12-08 (early AM)**: **Full codebase + `.sbatch` audit fixes (`92 passed` on `aida`), re-evaluated `m3_mtp_c5_10ep_s0` (`40.79%`, `1106480`, `0:0`), plus M3 GSM8K `Route B 10-ep s0` (`41.70%`, `1104714`) & `1105334` `bs=1` telemetry!**
   - **Code audit fixes (`phase2_token_mtp.py`, `colar_probe.py`, `run_unified_colar_probe.py`, `step_boundary_probe.py`, `eval_phase2_suite.py`, `backfill_problem_decodability.py`, `refresh_affected_evals.py`, `.sbatch`):**
     - Fixed `Phase2TokenMTP.mtp_generate` missing `position_ids=get_position_ids_from_attention_mask(q_mask)` on left-padded batched prefill (`B > 1` RoPE collision; regression test added). Re-evaluating saved `outputs/m3_mtp_c5_10ep_s0/mtp_final.pt` (`1106480`, `4m 27s`, `ExitCode 0:0`) lifted **Token-MTP `c=5` (`10 ep, s0`)** from corrupted batched `24.87%` → **`40.79%` GSM8K Test** (`#L=5.71, KV=101.4 tok / 3245.1 KB`), **`56.67%` SVAMP**, **`9.10%` GSM-Hard**, **`96.11%` MultiArith**.
@@ -80,10 +85,10 @@ Architecture: 4-layer `CoLaRProbeDecoder` (`d_probe=512`, frozen tied LLM embedd
 
 | Compression $c$ | Recon Lower Bound | Teacher-Forced Step | Free-Running Step | Ratio (FR / Recon) | Drop (Recon / Gen) |
 | :-: | :-: | :-: | :-: | :-: | :-: |
-| 1 | 97.17% | 82.55% | 46.79% | 0.482 | 2.83% / 50.38% |
-| 2 | 90.70% | 74.86% | 42.23% | 0.466 | 9.30% / 48.47% |
-| 3 | 86.42% | 65.57% | 37.67% | 0.436 | 13.58% / 48.75% |
-| 5 | 75.53% | 51.78% | 32.88% | 0.435 | 24.47% / 42.65% |
+| 1 | 97.17% | 82.66% | 46.83% | 0.482 | 2.83% / 50.34% |
+| 2 | 90.70% | 74.83% | 42.17% | 0.465 | 9.30% / 48.53% |
+| 3 | 86.42% | 65.64% | 37.73% | 0.437 | 13.58% / 48.69% |
+| 5 | 75.53% | 51.68% | 32.80% | 0.434 | 24.47% / 42.73% |
 
 *(Resolves Gate A `59.0%` vs Gate B `73.9%` at $c=5$: the weaker 3-layer untied-head Gate A probe underestimated the lower bound.)*
 
@@ -184,4 +189,4 @@ All spreads are training-seed standard deviations (`±`). `colar` uses `--identi
 - **M1 pipeline fix (`R=1`):** Over the same chunk-local codec (`99.95%` test step recon), Flow-AR improves only modestly over the causal codec (`4.70% -> 8.79%` Ans, `14.66% -> 21.54%` FR Step) despite `99.70%` `z_0` accuracy and `78.70%` TF Ans, whereas switching to the CoLaR-recipe generator (`local_colar_gen_r1_s0`) reaches **`47.46%` Test E2E / `53.60%` Val E2E / `49.80%` FR Step** (`+42.8` pts over Phase 1b, beating 50-epoch CoLaR `c=1` `45.12%`). The optional `causal_with_question` codec (`causal_q_colar_gen_r1_s0`) finishes almost identical to strict `chunk_local` on E2E (**`47.84%` Test / `53.60%` Val**) with slightly higher TF/FR Step (`88.73% / 51.29%`) at higher latency (`168.5` vs `119.3 ms/ex`). Thus both non-future-leaking latents and CoLaR's CE+stopping generator objective matter, with the generator recipe driving most of the Stage-2 rollout fix.
 - **C3a gain mechanism (synthetic BBH R32K8):** C3a's Depth-8 gain (`61.22%` at `T=1`) comes from its `x0`-denoising / DiT `adaLN` parameterization, not extra head capacity (`2.62%`) or a 2nd causal backbone pass (`1.94%`).
 - **C1 at `c=2, 3` with identical token content:** Once `\n`-merge differences are removed, C1 matches baseline CoLaR within noise at `c=3` (`19.61 ± 1.02%` vs `19.23 ± 0.31%`, `#L = 9.42` vs `9.26`) and gains only `+1.34` pts at `c=2` (`28.61 ± 0.66%` vs `27.27 ± 0.66%`) at slightly higher latent count (`13.23` vs `12.53`).
-- **Probe lower bound at $c=5$:** Under one unified 4-layer tied-embedding probe, CoLaR $c=5$ retains `>= 75.53%` step-exact information (matching Gate B's `73.9%`), and `FR / Recon` stays `~0.44–0.48` across $c \in \{1,2,3,5\}$.
+- **Probe lower bound at $c=5$:** Under one unified 4-layer tied-embedding probe, CoLaR $c=5$ retains `>= 75.53%` step-exact information (matching Gate B's `73.9%`), and `FR / Recon` stays `~0.43–0.48` across $c \in \{1,2,3,5\}$.

@@ -43,3 +43,18 @@ def test_score_steps_split_vs_whole_tallies():
     assert res["unsplit_total"] == 1 and res["unsplit_correct"] == 1
     assert res["split_total"] == 1 and res["split_correct"] == 0
     assert res["unsplit_acc"] == 1.0 and res["split_acc"] == 0.0
+
+
+def test_slice_fr_latents_masks_post_eol_vectors():
+    import pytest
+    torch = pytest.importorskip("torch")
+    from dlm.eval.colar_probe import slice_fr_latents
+
+    fr_raw = torch.ones((2, 4, 3))
+    fr_raw[0, 2:] = 9.0
+    fr_raw[1, 1:] = 9.0
+    fr_mask = torch.tensor([[1, 1, 0, 0], [1, 0, 0, 0]], dtype=torch.long)
+    sliced = slice_fr_latents(fr_raw, fr_mask, max_latents=5)
+    assert sliced.shape == (2, 5, 3)
+    assert torch.all(sliced[0, :2] == 1.0) and torch.all(sliced[0, 2:] == 0.0)
+    assert torch.all(sliced[1, :1] == 1.0) and torch.all(sliced[1, 1:] == 0.0)

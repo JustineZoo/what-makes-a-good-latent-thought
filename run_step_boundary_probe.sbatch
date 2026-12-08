@@ -4,7 +4,7 @@
 #SBATCH --error=logs/%x_%j.err
 #SBATCH -A allaccess
 #SBATCH -p full
-#SBATCH --gres=gpu:1
+#SBATCH --gres=gpu:v100:1
 #SBATCH -c 4
 #SBATCH --mem=32G
 #SBATCH --time=02:00:00
@@ -17,6 +17,8 @@ mkdir -p logs outputs
 
 export PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True
 export PYTHONUNBUFFERED=1
+export HF_HUB_OFFLINE=1
+export HF_DATASETS_OFFLINE=1
 
 python -m dlm.eval.step_boundary_probe \
   --probe-dir "outputs/phase1b_step_boundary_probes" \

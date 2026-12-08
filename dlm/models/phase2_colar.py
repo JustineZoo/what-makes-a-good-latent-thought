@@ -771,10 +771,10 @@ class Phase2CoLaR(nn.Module):
         questions: List[str],
         steps_list: List[str],
         answers: List[str],
-    ) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+    ) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
         """Compute gold compressed step embeddings and teacher-forced predictions.
 
-        Returns right-aligned-after-sep `(gold_comp, tf_comp, comp_mask, steps_ids)`
+        Returns right-aligned-after-sep `(gold_comp, tf_comp, comp_mask)`
         excluding Chunk 0 ('###'), so every index aligns with latent rollouts.
         """
         device = next(self.llm.parameters()).device

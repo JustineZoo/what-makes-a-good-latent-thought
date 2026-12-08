@@ -79,7 +79,7 @@ def evaluate_factor_c_unified(
             tf_comp = teacher_forced_colar_embeds(colar_model, questions, gold_comp, gold_mask, c=c)
 
             gen_out = colar_model.latent_generate(questions=questions, rl_mode=True)
-            fr_comp = slice_fr_latents(gen_out[2], gen_out[1], gold_comp.shape[1])
+            fr_comp = slice_fr_latents(gen_out[2], gen_out[3], gold_comp.shape[1])
 
             recon_ids = probe(gold_comp, out_len=out_len).argmax(dim=-1).cpu()
             tf_ids = probe(tf_comp, out_len=out_len).argmax(dim=-1).cpu()
