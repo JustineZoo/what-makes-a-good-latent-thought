@@ -18,6 +18,7 @@ from dlm.eval.colar_probe import (
     compress_embeddings_sqrt_mean,
     load_colar_model,
     make_probe_collate,
+    slice_fr_latents,
     teacher_forced_colar_embeds,
 )
 from dlm.eval.gsm8k_metrics import extract_steps, nums_equal
@@ -221,9 +222,8 @@ def main():
                 tok_emb = embed_layer(ids)
                 gold_comp, gold_mask, _ = compress_embeddings_sqrt_mean(tok_emb, mask, ids, c=c, pad_id=tok.pad_token_id)
                 tf_comp = teacher_forced_colar_embeds(colar_model, questions, gold_comp, gold_mask, c=c)
-                fr_comp = colar_model.latent_generate(questions=questions, rl_mode=True)[2]
-                m = gold_comp.shape[1]
-                fr_comp = F.pad(fr_comp, (0, 0, 0, m - fr_comp.shape[1])) if fr_comp.shape[1] < m else fr_comp[:, :m, :]
+                gen_out = colar_model.latent_generate(questions=questions, rl_mode=True)
+                fr_comp = slice_fr_latents(gen_out[2], gen_out[1], gold_comp.shape[1])
 
                 r_ids = probe(gold_comp, out_len=out_len).argmax(-1).cpu()
                 t_ids = probe(tf_comp, out_len=out_len).argmax(-1).cpu()

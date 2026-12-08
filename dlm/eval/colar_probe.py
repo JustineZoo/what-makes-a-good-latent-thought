@@ -184,7 +184,19 @@ def teacher_forced_colar_embeds(
     )
     h_for_latents = out.hidden_states[-1][:, q_len - 1 : q_len + m - 1, :]
     dist = colar_model.latent_policy.forward(h_for_latents, temperature=1.0)
-    return dist.mean * colar_model.embeds_std
+    tf = dist.mean * colar_model.embeds_std
+    return tf * gold_comp_mask.unsqueeze(-1).to(tf.dtype)
+
+
+def slice_fr_latents(fr_raw: torch.Tensor, n_lat: torch.Tensor, max_latents: int) -> torch.Tensor:
+    """Slice batched free-running CoLaR latents cleanly per example up to `n_lat[b]`."""
+    bsz, _, hidden = fr_raw.shape
+    out = torch.zeros((bsz, max_latents, hidden), device=fr_raw.device, dtype=fr_raw.dtype)
+    for b in range(bsz):
+        k = min(max_latents, int(n_lat[b].item()), fr_raw.shape[1])
+        if k > 0:
+            out[b, :k] = fr_raw[b, :k]
+    return out
 
 
 def evaluate_factor_c(
@@ -217,12 +229,7 @@ def evaluate_factor_c(
             tf_comp = teacher_forced_colar_embeds(colar_model, questions, gold_comp, gold_mask, c=c)
 
             gen_out = colar_model.latent_generate(questions=questions, rl_mode=True)
-            fr_comp = gen_out[2]
-            m = gold_comp.shape[1]
-            if fr_comp.shape[1] < m:
-                fr_comp = F.pad(fr_comp, (0, 0, 0, m - fr_comp.shape[1]))
-            else:
-                fr_comp = fr_comp[:, :m, :]
+            fr_comp = slice_fr_latents(gen_out[2], gen_out[1], gold_comp.shape[1])
 
             recon_ids = probe(gold_comp, out_len=out_len).argmax(dim=-1).cpu()
             tf_ids = probe(tf_comp, out_len=out_len).argmax(dim=-1).cpu()
@@ -349,7 +356,9 @@ def main(argv=None):
     summary = "\n".join(lines) + "\n"
     print("\n" + summary)
     (out_dir / "colar_probe_metrics.json").write_text(json.dumps(all_reports, indent=2))
-    Path("outputs/phase1c_colar_probe.txt").write_text(summary)
+    legacy_out = Path("outputs/phase1c_colar_probe.txt")
+    legacy_out.parent.mkdir(parents=True, exist_ok=True)
+    legacy_out.write_text(summary)
 
 
 if __name__ == "__main__":

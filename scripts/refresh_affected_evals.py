@@ -69,6 +69,7 @@ def refresh_stage1_codec(d: Path, device: torch.device, base_dtype, amp_dtype) -
     test_m = evaluate_chunk_local_ceiling(codec, tok, splits["test"], device, 16, amp_dtype)
     prev["dev_ceiling"] = dev_m
     prev["test_ceiling"] = test_m
+    prev["gate_passed"] = bool(dev_m["step_exact_accuracy"] >= float(prev.get("gate_threshold", 0.95)))
     metrics_p.write_text(json.dumps(prev, indent=2))
     dec = test_m["decodability"]
     print(

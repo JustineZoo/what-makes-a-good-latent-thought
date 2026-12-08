@@ -446,7 +446,9 @@ def main(argv=None):
     )
     print("\n" + summary)
     (out_dir / "summary.txt").write_text(summary)
-    Path(f"outputs/{out_dir.name}.txt").write_text(summary)
+    legacy_txt = Path(f"outputs/{out_dir.name}.txt")
+    legacy_txt.parent.mkdir(parents=True, exist_ok=True)
+    legacy_txt.write_text(summary)
 
 
 if __name__ == "__main__":

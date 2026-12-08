@@ -25,6 +25,7 @@ from dlm.eval.colar_probe import (
     compress_embeddings_sqrt_mean,
     load_colar_model,
     make_probe_collate,
+    slice_fr_latents,
     teacher_forced_colar_embeds,
 )
 from dlm.eval.gsm8k_metrics import score_prediction, summarize_results
@@ -78,12 +79,7 @@ def evaluate_factor_c_unified(
             tf_comp = teacher_forced_colar_embeds(colar_model, questions, gold_comp, gold_mask, c=c)
 
             gen_out = colar_model.latent_generate(questions=questions, rl_mode=True)
-            fr_comp = gen_out[2]
-            m = gold_comp.shape[1]
-            if fr_comp.shape[1] < m:
-                fr_comp = F.pad(fr_comp, (0, 0, 0, m - fr_comp.shape[1]))
-            else:
-                fr_comp = fr_comp[:, :m, :]
+            fr_comp = slice_fr_latents(gen_out[2], gen_out[1], gold_comp.shape[1])
 
             recon_ids = probe(gold_comp, out_len=out_len).argmax(dim=-1).cpu()
             tf_ids = probe(tf_comp, out_len=out_len).argmax(dim=-1).cpu()

@@ -1,6 +1,17 @@
 # Results Log
 
 ## Changelog
+- **2026-12-08 (early AM)**: **Full codebase + `.sbatch` audit fixes (`92 passed` on `aida`), re-evaluated `m3_mtp_c5_10ep_s0` (`40.79%`, `1106480`, `0:0`), plus M3 GSM8K `Route B 10-ep s0` (`41.70%`, `1104714`) & `1105334` `bs=1` telemetry!**
+  - **Code audit fixes (`phase2_token_mtp.py`, `colar_probe.py`, `run_unified_colar_probe.py`, `step_boundary_probe.py`, `eval_phase2_suite.py`, `backfill_problem_decodability.py`, `refresh_affected_evals.py`, `.sbatch`):**
+    - Fixed `Phase2TokenMTP.mtp_generate` missing `position_ids=get_position_ids_from_attention_mask(q_mask)` on left-padded batched prefill (`B > 1` RoPE collision; regression test added). Re-evaluating saved `outputs/m3_mtp_c5_10ep_s0/mtp_final.pt` (`1106480`, `4m 27s`, `ExitCode 0:0`) lifted **Token-MTP `c=5` (`10 ep, s0`)** from corrupted batched `24.87%` → **`40.79%` GSM8K Test** (`#L=5.71, KV=101.4 tok / 3245.1 KB`), **`56.67%` SVAMP**, **`9.10%` GSM-Hard**, **`96.11%` MultiArith**.
+    - Added per-example `n_lat` slicing (`slice_fr_latents`) and `tf_comp` masking in Track-A external official-`CoLaR` probes (`eval_phase2_suite.py` for M2/M3 already sliced cleanly), `identical_tokens` suffix in probe cache key, `max_n_latent_forward` forwarding in `backfill_problem_decodability.py`, and Stage-1 `gate_passed` refresh in `refresh_affected_evals.py`.
+  - **M3 GSM8K `10-epoch` (`Route B s0`, `CoLaR+CA s1`, `bs=1` `1105334`):**
+    - **`Route B s0` (`1104714`, `15,070` upd, `272.1M` tok):** Ep 10 Val `48.00%`, **GSM8K Test `41.70%`** (`#L=6.50, KV=82.2 tok / 2630.2 KB`), `TF=89.83%`, `FR=45.89%`, **`StepFullDecod=31.11%`**, **`ProbAllSteps=16.76%`**, **`ValidStep=70.11%`**, **`SVAMP=59.00%`**, **`GSM-Hard=10.16%`**, **`MultiArith=97.22%`**.
+    - **`CoLaR + CA s1` (`1105338`):** GSM8K Test **`39.58%`** (`#L=6.38`), `SVAMP=55.67%`, `GSM-Hard=9.10%`, `MultiArith=97.22%`.
+    - **Synchronized `bs=1` (`1105334`, `n=200`):** `Route B s0` `311.7 ms/ex` (`#L=6.35, 2627.7 KB`) vs `CoLaR+CA s0` `307.2 ms` (`2622.2 KB`), `CoLaR c=5` `302.9 ms` (`2610.7 KB`), `CoLaR c=4` `324.6 ms` (`2641.4 KB`), `Token-MTP c=5` **`370.0 ms` (`3229.4 KB`)**.
+  - **M3 Logic multi-seed updates (`1105351`, `1106171`, `1105319`):**
+    - **ProntoQA `Route B` (`3 seeds s0..s2`):** **`99.92 ± 0.07%`** (`100.00, 99.88, 99.88`), `#L=14.47`, `TF=99.88%`, `FR=99.83%`, **`StepFullDecod=99.83%`**, **`ProbAllSteps=98.58 ± 0.38%`** (`98.50, 98.25, 99.00`), **`ValidStep=99.99%`**; **`CoLaR+CA` (`3 seeds`)**: `99.88 ± 0.00%`; **`CODI k=6` (`1105028`+`1105301`+`1105319`, `s0`)**: **`49.50%`** (`#L=6.00`, `FR=0.37%`, **`ProbAllSteps=0.00%`**, `ValidStep=50.29%`).
+    - **ProsQA `Route B` (`2 seeds s0,s1`):** **`96.30 ± 1.27%`** (`97.20, 95.40`), **`ProbAllSteps=62.70%`**; **`CoLaR+CA` (`2 seeds s0,s2`):** **`95.20 ± 1.13%`** (`94.40, 96.00`).
 - **2026-12-06**: **Eval/probe bug-fix refresh (`1105300`, `1105304`, `1105305`, `ExitCode 0:0`) + M3 ProntoQA/ProsQA (`n=800`/`n=500`, `15 ep`, `s0`) & Shortcut Audits Completed!**
   - **Refreshed M2 Unified 4L Probe (`n_lat`-sliced `fr_comp`, `3 seeds`):**
     - **`CoLaR + compute_aware 12/4` mean-pool:** Ceil `85.14 ± 0.00%`, `TF=69.34 ± 2.30%`, `FR=36.79 ± 0.68%`, **`StepFullDecod=11.36 ± 0.45%`**, **`ProbAllSteps=0.03 ± 0.04%`**, **`ValidStep=22.77 ± 0.99%`** (`tokens_seen=81,609,971`; down from padded `1.01%` — **`Route B` `13.62 ± 0.57%` is `>400×` higher on whole-trace decodability**).
@@ -147,11 +158,23 @@ All spreads are training-seed standard deviations (`±`). `colar` uses `--identi
 | ProntoQA (`n=800`) | `CoLaR c=5` (`7-mod`) | `98.38%` | `100.00%` | `99.14%` | `89.33%` | `89.33%` / `11.75%` / `89.96%` | `16.96` | `7417.0 KB` (`231.8` tok) | `656.4 ms/ex` (`bs=1`) |
 | ProntoQA (`n=800`) | `CoLaR + compute_aware 12/4` | `99.88%` | `73.57%` | `78.97%` | `77.63%` | `77.62%` / `15.38%` / `94.94%` | `14.47` | `7337.0 KB` (`229.3` tok) | `584.6 ms/ex` (`bs=1`) |
 | ProntoQA (`n=800`) | `Route A′` (`chunk_local R=5`) | **`100.00%`** | `100.00%` | `99.99%` | `99.74%` | `99.74% / 97.25% / 99.99%` | `16.54` | `7403.3 KB` (`231.4` tok) | `164.7` / `633.9` ms/ex |
-| ProntoQA (`n=800`) | **Route B (`compute_aware 12/4`)** | **`100.00%`** | **`100.00%`** | **`99.86%`** | **`99.85%`** | **`99.85% / 98.50% / 99.99%`** | `14.48` | `7337.3 KB` (`229.3` tok) | `157.5` / `583.0` ms/ex |
+| ProntoQA (`n=800`) | `CODI` (`k=6`, `s0`) | `49.50%` | `—` | `—` | `0.37%` | `0.38%` / `0.00%` / `50.29%` | `6.00` | `6938.0 KB` | `—` |
+| ProntoQA (`n=800`) | **Route B (`compute_aware 12/4`, 3 seeds `s0..s2`)** | **`99.92 ± 0.07%`** (`100.00, 99.88, 99.88`) | **`100.00%`** | **`99.88%`** | **`99.83%`** | **`99.83% / 98.58 ± 0.38% / 99.99%`** | `14.47` | `7337.2 KB` | `157.5–238.4` / `583.0` (`s0`) |
 | ProsQA (`n=500`) | `CoLaR c=5` (`7-mod`) | `94.00%` | `97.54%` | `84.17%` | `58.95%` | `57.54%` / `1.60%` / `82.66%` | `7.30` | `11077.9 KB` (`346.2` tok) | `595.8 ms/ex` (`bs=1`) |
-| ProsQA (`n=500`) | `CoLaR + compute_aware 12/4` | `94.40%` | `98.45%` | `94.64%` | `67.22%` | `66.47%` / `2.80%` / `91.91%` | `8.64` | `11116.7 KB` (`347.4` tok) | `646.0 ms/ex` (`bs=1`) |
+| ProsQA (`n=500`) | `CoLaR + compute_aware 12/4` (`s0,s2`) | `95.20 ± 1.13%` (`94.40, 96.00`) | `98.45%` (`s0`) | `94.64%` (`s0`) | `67.22%` (`s0`) | `66.47%` / `2.80%` / `91.91%` (`s0`) | `8.54` | `11116.7 KB` (`s0`) | `646.0 ms/ex` (`bs=1, s0`) |
 | ProsQA (`n=500`) | `Route A′` (`chunk_local R=5`) | `95.60%` | `100.00%` | `87.82%` | `70.60%` | `70.02% / 60.20% / 99.60%` | `7.26` | `11077.3 KB` (`346.2` tok) | `178.0` / `600.7` ms/ex |
-| ProsQA (`n=500`) | **Route B (`compute_aware 12/4`)** | **`97.20%`** | **`100.00%`** | **`89.01%`** | **`73.08%`** | **`72.55% / 62.60% / 99.42%`** | `8.32` | `11111.1 KB` (`347.2` tok) | `195.9` / `609.4` ms/ex |
+| ProsQA (`n=500`) | **Route B (`compute_aware 12/4`, `s0,s1`)** | **`96.30 ± 1.27%`** (`97.20, 95.40`) | **`100.00%`** | **`88.87%`** | **`72.65%`** | **`72.26% / 62.70% / 99.66%`** | `8.01` | `11101.0 KB` | `195.9–278.7` / `609.4` (`s0`) |
+
+### 8. Track M — M3 GSM8K-Aug `10-Epoch` Scaling (Completed Cells, 7-mod LoRA)
+| System | Seeds | GSM8K Test | `#L` | Probe `TF / FR` | `StepFullDecod / ProbAllSteps / ValidStep` | `bs=1` Lat / KV | SVAMP | GSM-Hard | MultiArith |
+| :--- | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: |
+| `CoT SFT` | 1 (`s0`) | `56.86%` | — | — | — | `837.7 ms` / `2999.7 KB` | `65.33%` | `14.71%` | `98.89%` |
+| **`Route B` (`CA 12/4`)** | 1 (`s0`) | **`41.70%`** | `6.50` | **`89.83% / 45.89%`** | **`31.11% / 16.76% / 70.11%`** | **`311.7 ms` / `2627.7 KB`** | **`59.00%`** | **`10.16%`** | **`97.22%`** |
+| `Token-MTP c=5` (re-eval `1106480`) | 1 (`s0`) | `40.79%` | `5.71` | — | — | `370.0 ms` / `3229.4 KB` | `56.67%` | `9.10%` | `96.11%` |
+| `CoLaR + CA 12/4` | 2 (`s0,s1`) | `39.99 ± 0.59%` (`40.41, 39.58`) | `6.33` | `75.45% / 42.90%` (`s0`) | `14.08% / 0.00% / 27.30%` (`s0`) | `307.2 ms` / `2622.2 KB` (`s0`) | `54.34%` | `8.98%` | `95.28%` |
+| `CoLaR c=5` | 1 (`s0`) | `34.42%` | `5.88` | `54.04% / 36.08%` | `14.22% / 1.59% / 27.68%` | `302.9 ms` / `2610.7 KB` | `51.00%` | `8.04%` | `88.89%` |
+| `CoLaR c=4` | 1 (`s0`) | `33.97%` | `6.80` | `63.88% / 38.51%` | `13.22% / 2.20% / 29.46%` | `324.6 ms` / `2641.4 KB` | `50.00%` | `7.81%` | `92.78%` |
+| `No-CoT SFT` | 1 (`s0`) | `28.28%` | — | — | — | `125.1 ms` / `2177.9 KB` | `42.33%` | `6.29%` | `62.22%` |
 
 ---
 

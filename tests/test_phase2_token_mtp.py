@@ -68,6 +68,8 @@ class _MockMTPBackbone(nn.Module):
             head_dim=8,
             use_cache=False,
         )
+        self.last_seen_position_ids = None
+        self.seen_position_ids = []
         self.emb = nn.Embedding(vocab_size, hidden_size)
         self.q_proj = nn.Linear(hidden_size, hidden_size)
         self.k_proj = nn.Linear(hidden_size, hidden_size)
@@ -90,6 +92,8 @@ class _MockMTPBackbone(nn.Module):
         use_cache: bool = False,
         output_hidden_states: bool = False,
     ):
+        self.last_seen_position_ids = position_ids.detach().clone() if position_ids is not None else None
+        self.seen_position_ids.append(None if position_ids is None else position_ids.detach().clone())
         x_new = self.emb(input_ids)
         if past_key_values is not None:
             x_full = torch.cat([past_key_values[0], x_new], dim=1)
@@ -220,3 +224,24 @@ def test_token_mtp_overfit_and_eval_metrics():
     assert "answer_accuracy" in res
     assert res["mean_kv_tokens"] > 0
     assert res["mean_kv_kb"] == pytest.approx(compute_kv_cache_kb(model.llm, res["mean_kv_tokens"]))
+
+
+def test_token_mtp_prefill_passes_aligned_position_ids_when_left_padded():
+    torch.manual_seed(3)
+    model, _ = _build_mock_model(c=2)
+    model.eval()
+    qs = ["2+3?", "What is 10 + 20 + 30 + 40?"]
+    assert len(model._encode_prompt_ids(qs[0])) != len(model._encode_prompt_ids(qs[1]))
+
+    model.llm.seen_position_ids.clear()
+    model.mtp_generate(qs, max_n_mtp_forward=3, max_new_tokens=2)
+
+    prefill_pos = model.llm.seen_position_ids[0]
+    assert prefill_pos is not None, "prefill forward must receive explicit position_ids on left-padded batch"
+    _, q_mask = model._left_pad_ids([model._encode_prompt_ids(q) for q in qs], device=torch.device("cpu"))
+    pad_0 = int((q_mask[0] == 0).sum().item())
+    valid_0 = int(q_mask[0].sum().item())
+    assert prefill_pos[0, pad_0:].tolist() == list(range(valid_0))
+    if len(model.llm.seen_position_ids) > 1 and model.llm.seen_position_ids[1] is not None:
+        step1_pos = model.llm.seen_position_ids[1]
+        assert step1_pos[0, 0].item() == valid_0

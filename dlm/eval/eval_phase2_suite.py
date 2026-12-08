@@ -626,10 +626,11 @@ def main():
         model.load_state_dict(final_payload["state_dict"], strict=False)
 
         if need_probe:
+            id_tag = "_idtok" if getattr(model, "identical_tokens", False) else ""
             if model.chunk_strategy == "compute_aware":
-                scheme = f"ca_b{model.c_expr}_{model.c_res}"
+                scheme = f"ca_b{model.c_expr}_{model.c_res}{id_tag}"
             else:
-                scheme = f"{'c1' if model.use_c1 else 'fixed'}_c{model.c}_cp{model.c_prime}"
+                scheme = f"{'c1' if model.use_c1 else 'fixed'}_c{model.c}_cp{model.c_prime}{id_tag}"
             probe_dir = root / ("phase2_probes_v2" if ds_name == "gsm8k" else f"phase2_probes_{ds_name}")
             probe_path = probe_dir / f"probe_{scheme}.pt"
             probe = train_probe_for_scheme(model, ds_splits["train"], probe_path, probe_steps=args.probe_steps)

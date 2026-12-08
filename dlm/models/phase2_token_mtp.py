@@ -194,6 +194,7 @@ class Phase2TokenMTP(nn.Module):
 
         prompt_seqs = [self._encode_prompt_ids(q) for q in questions]
         q_ids, q_mask = self._left_pad_ids(prompt_seqs, device=device)
+        q_pos = get_position_ids_from_attention_mask(q_mask)
 
         was_use_cache = getattr(self.llm.config, "use_cache", False)
         self.llm.config.use_cache = True
@@ -201,13 +202,14 @@ class Phase2TokenMTP(nn.Module):
             out = self.llm(
                 input_ids=q_ids,
                 attention_mask=q_mask,
+                position_ids=q_pos,
                 use_cache=True,
                 output_hidden_states=True,
             )
             past_key_values = out.past_key_values
             h_last = out.hidden_states[-1][:, -1, :].float()
             all_attn_mask = q_mask
-            current_pos = get_position_ids_from_attention_mask(q_mask)[:, -1:]
+            current_pos = q_pos[:, -1:]
 
             is_done = torch.zeros(B, device=device, dtype=torch.bool)
             n_forward = torch.zeros((B, 1), device=device, dtype=torch.long)

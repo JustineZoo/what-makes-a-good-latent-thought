@@ -61,6 +61,7 @@ def main(run_dirs):
             model,
             splits["test"],
             batch_size=int(cfg.get("eval_batch_size", 32)),
+            max_n_latent_forward=int(cfg.get("max_n_latent_forward", 160)),
             eval_teacher_forced=False,
         )
         mp = d / "metrics_gsm8k.json"

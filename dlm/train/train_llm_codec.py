@@ -497,6 +497,7 @@ def main(argv=None):
     )
     print("\n" + summary)
     (out_dir / "summary.txt").write_text(summary)
+    Path("outputs").mkdir(parents=True, exist_ok=True)
     if use_chunk_local_decode:
         Path(f"outputs/{out_dir.name}.txt").write_text(summary)
     else:

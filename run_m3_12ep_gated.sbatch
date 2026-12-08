@@ -115,8 +115,10 @@ echo "================================================================="
 
 case "$METHOD" in
   route_b)
+    CODEC_DIR="outputs/m2_compute_aware_b12_4_s${SEED}"
+    python -c "import json,sys; m=json.load(open('${CODEC_DIR}/codec_metrics.json')); print('codec gate=',m.get('gate_passed'),'dev=',m.get('dev_ceiling',{}).get('step_exact_accuracy')); sys.exit(0 if m.get('gate_passed') else 1)"
     python -m dlm.train.train_colar_codec_gen \
-      --codec-ckpt "outputs/m2_compute_aware_b12_4_s${SEED}/codec_final.pt" \
+      --codec-ckpt "${CODEC_DIR}/codec_final.pt" \
       --model-name "$MODEL" \
       --target-modules "$TARGET_MODS" \
       --epochs "$EPOCHS" \

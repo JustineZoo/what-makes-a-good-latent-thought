@@ -9,7 +9,7 @@
 #SBATCH --cpus-per-task=2
 #SBATCH --gres=gpu:v100:1
 #SBATCH --mem=32G
-#SBATCH --time=0:45:00
+#SBATCH --time=2:00:00
 
 set -e
 module load cuda/12.6

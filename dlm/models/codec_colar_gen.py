@@ -445,7 +445,7 @@ class CodecTargetCoLaR(nn.Module):
                 if self.residual_colar:
                     lat_embed = (z_next * self.embeds_std).to(dtype)
                 else:
-                    lat_embed = self.codec_in_proj(z_next).to(dtype)
+                    lat_embed = self.codec_in_proj(z_next.to(self.codec_in_proj.weight.dtype)).to(dtype)
 
                 all_inputs_embeds.append(lat_embed)
                 all_z_latents.append(z_next)
