@@ -125,10 +125,12 @@ All spreads are training-seed standard deviations (`±`). `colar` uses `--identi
 
 | System | $c$ / $c'$ | Seeds | GSM8K E2E | `#L` | SVAMP | GSM-Hard | MultiArith |
 | :--- | :-: | :-: | :-: | :-: | :-: | :-: | :-: |
-| `colar` (`--identical-tokens`) | 2 | 3 (`s0,s1,s2`) | 27.27 ± 0.66% (`26.84, 28.20, 26.76`) | 12.53 | 44.78% | 6.42% | 91.11% |
-| `colar_c1` | 2 / 2 | 3 (`s0,s1,s2`) | 28.61 ± 0.66% (`29.49, 28.43, 27.90`) | 13.23 | 47.78% | 6.85% | 92.96% |
-| `colar` (`--identical-tokens`) | 3 | 3 (`s0,s1,s2`) | 19.23 ± 0.31% (`19.48, 18.80, 19.41`) | 9.26 | 35.78% | 4.57% | 79.07% |
-| `colar_c1` | 3 / 3 | 3 (`s0,s1,s2`) | 19.61 ± 1.02% (`20.85, 19.64, 18.35`) | 9.42 | 35.89% | 4.47% | 73.52% |
+| `colar` (`--identical-tokens`) | 2 | 3 (`s0,s1,s2`) | 27.27 ± 0.66% (`26.84, 28.20, 26.76`) | 12.53 | 44.78% | 6.42%$^§$ | 91.11% |
+| `colar_c1` | 2 / 2 | 3 (`s0,s1,s2`) | 28.61 ± 0.66% (`29.49, 28.43, 27.90`) | 13.23 | 47.78% | 6.85%$^§$ | 92.96% |
+| `colar` (`--identical-tokens`) | 3 | 3 (`s0,s1,s2`) | 19.23 ± 0.31% (`19.48, 18.80, 19.41`) | 9.26 | 35.78% | 4.57%$^§$ | 79.07% |
+| `colar_c1` | 3 / 3 | 3 (`s0,s1,s2`) | 19.61 ± 1.02% (`20.85, 19.64, 18.35`) | 9.42 | 35.89% | 4.47%$^§$ | 73.52% |
+
+*($^§$Legacy Nov 29 Track-A `GSM-Hard` under old `:.6g` `ood_math.py`; unaffected on `GSM8K`/`SVAMP`/`MultiArith`.)*
 
 ---
 
@@ -138,9 +140,9 @@ All spreads are training-seed standard deviations (`±`). `colar` uses `--identi
 | Phase 1b (causal codec + Flow-AR, `s0`) | — | 4.70% | 99.29% | 58.35% | 14.66% | — | — | — | — | — | — |
 | M1 Stage 1 (`local_codec_r1_s0`, chunk-local) | 100.00% (clean) | 100.00% (clean) | 99.85% dev / 99.95% test | — | — | — | — | — | — | — | — |
 | M1 Flow-AR (`local_flow_gen_r1_s0`, Flow head)$^*$ | — | 8.79% (`3.49%` @1x) | 99.95% | 63.04% (`78.70%` Ans) | 21.54% (`7.64%` @1x) | 52.84 | — (`161.2` ctx) | 408.2 | — | — | — |
-| **M1 Stage 2 (`local_colar_gen_r1_s0`, CoLaR head)** | **53.60%** | **47.46%** | 99.95% | **85.46%** | **49.80%** | 25.10 | 3225.4 KB (`100.8` tok) | 119.3 | **61.33%** | **10.69%** | **95.56%** |
+| **M1 Stage 2 (`local_colar_gen_r1_s0`, CoLaR head)** | **53.60%** | **47.46%** | 99.95% | **85.46%** | **49.80%** | 25.10 | 3225.4 KB (`100.8` tok) | 119.3 | **61.33%** | **10.69%**$^‡$ | **95.56%** |
 | M1 Stage 1 (`causal_q_codec_r1_s0`, causal+Q) | 100.00% | 100.00% | 100.00% dev / 99.97% test | — | — | — | — | — | — | — | — |
-| **M1 Stage 2 (`causal_q_colar_gen_r1_s0`, causal+Q)** | **53.60%** | **47.84%** | 99.97% | **88.73%** | **51.29%** | 25.81 | 3248.2 KB (`101.5` tok) | 168.5 | **59.00%** | **11.75%** | **96.11%** |
+| **M1 Stage 2 (`causal_q_colar_gen_r1_s0`, causal+Q)** | **53.60%** | **47.84%** | 99.97% | **88.73%** | **51.29%** | 25.81 | 3248.2 KB (`101.5` tok) | 168.5 | **59.00%** | **11.75%**$^‡$ | **96.11%** |
 | M2 Route A′ Stage 1 (`local_codec_r5_s0`, `R=5`) | 99.60% | 99.17% | 99.83% dev / 99.66% test | — | — | — | — | — | — | — | — |
 | M2 Route A Stage 1 (`m2_res_colar_r5_lam0.02_s0`, `λ=0.02`) | 93.00%$^\dagger$ | 91.51%$^\dagger$ | **99.90% dev / 99.92% test** (`99.86%` full-step) | — | — | 5.39 (gold) | — | — | — | — | — |
 | M2 Route A Stage 1 (`m2_res_colar_r5_lam0.1_s0`, `λ=0.10`) | 93.00%$^\dagger$ | 91.43%$^\dagger$ | **99.87% dev / 99.89% test** (`99.72%` full-step) | — | — | 5.39 (gold) | — | — | — | — | — |
@@ -152,17 +154,17 @@ All spreads are training-seed standard deviations (`±`). `colar` uses `--identi
 ### 6. Track M — M2 Matched-Latent Stage-2 Comparison (`c ≈ 5`, Gate B 3 ep, 7-module LoRA `q,k,v,o,gate,up,down`)
 | System | GSM8K Val E2E | GSM8K Test E2E | Recon Ceiling | TF Step | FR Step | Decodability (`StepFull / ProbAllSteps / Valid`) | `#L` | KV Cache | Eval Speed / `bs=1` Lat | SVAMP | GSM-Hard | MultiArith |
 | :--- | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: |
-| `CoLaR c=5` (`7-mod`, 3 seeds `s0..s2`) | `28.67%` | **`25.73 ± 0.44%`** (`25.47, 25.47, 26.23`) | `73.93 ± 0.00%` (4L probe) | `49.62 ± 0.80%` | `31.36 ± 0.41%` | `10.76 ± 0.18%` / **`0.99 ± 0.08%`** / `21.60 ± 0.44%` | `5.82` | `2602.8 KB` (`81.3` tok) | `303.7 ms/ex` (`bs=1`) | `45.89 ± 0.69%` | `5.59 ± 0.50%` | `82.41 ± 1.16%` |
-| `CoLaR c=4` (`7-mod`, 3 seeds `s0..s2`) | `30.80 ± 1.31%` | **`27.80 ± 0.57%`** (`27.14, 28.13, 28.13`) | `80.74 ± 0.00%` (4L probe) | `60.73 ± 1.36%` | `34.67 ± 0.17%` | `10.68 ± 0.25%` / **`1.49 ± 0.31%`** / `22.07 ± 0.45%` | `7.16 ± 0.28` | `2639.7 KB` (`82.5` tok, `s0`) | `334.9 ms/ex` (`bs=1, s0`) | `47.67 ± 3.28%` | `6.29 ± 0.08%` | `90.37 ± 0.85%` |
-| `CoLaR + compute_aware 12/4` (`7-mod` mean-pool, 3 seeds `s0..s2`) | `39.07 ± 0.61%` | **`33.28 ± 1.34%`** (`33.51, 31.84, 34.50`) | `85.14 ± 0.00%` (4L probe) | `69.34 ± 2.30%` | `36.79 ± 0.68%` | `11.36 ± 0.45%` / **`0.03 ± 0.04%`** / `22.77 ± 0.99%` | `6.18 ± 0.07` | `2615.8 KB` (`81.7` tok, `s0`) | `304.3 ms/ex` (`1g.10gb, s0`) | `53.67 ± 2.31%` | `7.40 ± 0.39%` | `92.41 ± 1.16%` |
+| `CoLaR c=5` (`7-mod`, 3 seeds `s0..s2`) | `28.67%` | **`25.73 ± 0.44%`** (`25.47, 25.47, 26.23`) | `73.93 ± 0.00%` (4L probe) | `49.62 ± 0.80%` | `31.36 ± 0.41%` | `10.76 ± 0.18%` / **`0.99 ± 0.08%`** / `21.60 ± 0.44%` | `5.82` | `2602.8 KB` (`81.3` tok) | `303.7 ms/ex` (`bs=1`) | `45.89 ± 0.69%` | `5.59 ± 0.50%`$^‡$ | `82.41 ± 1.16%` |
+| `CoLaR c=4` (`7-mod`, 3 seeds `s0..s2`) | `30.80 ± 1.31%` | **`27.80 ± 0.57%`** (`27.14, 28.13, 28.13`) | `80.74 ± 0.00%` (4L probe) | `60.73 ± 1.36%` | `34.67 ± 0.17%` | `10.68 ± 0.25%` / **`1.49 ± 0.31%`** / `22.07 ± 0.45%` | `7.16 ± 0.28` | `2639.7 KB` (`82.5` tok, `s0`) | `334.9 ms/ex` (`bs=1, s0`) | `47.67 ± 3.28%` | `6.29 ± 0.08%`$^‡$ | `90.37 ± 0.85%` |
+| `CoLaR + compute_aware 12/4` (`7-mod` mean-pool, 3 seeds `s0..s2`) | `39.07 ± 0.61%` | **`33.28 ± 1.34%`** (`33.51, 31.84, 34.50`) | `85.14 ± 0.00%` (4L probe) | `69.34 ± 2.30%` | `36.79 ± 0.68%` | `11.36 ± 0.45%` / **`0.03 ± 0.04%`** / `22.77 ± 0.99%` | `6.18 ± 0.07` | `2615.8 KB` (`81.7` tok, `s0`) | `304.3 ms/ex` (`1g.10gb, s0`) | `53.67 ± 2.31%` | `7.48 ± 0.46%` | `92.41 ± 1.16%` |
 | `CODI` (`k=6`, `7-mod`, `s0`) | `34.60%` | `33.81%` | `—` | `—` | `14.06%` | `0.40%` / **`0.00%`** / `11.87%` | `6.00` | `2486.3 KB` (`77.7` tok) | `330.1 ms/ex` (`bs=1`) | `43.00%` | `7.81%` | `58.89%` |
-| Route A′ (`chunk_local R=5`, `s0`) | `32.40%` | `29.04%` | `99.66%` | `58.43%` | `35.34%` | `20.74%` / **`6.90%`** / `45.03%` | `5.69` | `2604.2 KB` (`81.4` tok) | `109.1 ms/ex` (`bs=32`+TF) | `47.67%` | `6.97%` | `87.22%` |
-| Route A (`residual_colar λ=0.02`, `s0`) | `25.60%` | `23.65%` | `99.92%` | `56.96%` | `33.83%` | `12.24%` / `—` / `26.44%` | `5.61` | `2601.7 KB` (`81.3` tok) | `72.0 ms/ex` (`bs=32`+TF) | `39.00%` | `4.93%` | `81.67%` |
-| Route A (`residual_colar λ=0.10`, `s0`) | `24.20%` | `24.41%` | `99.89%` | `56.85%` | `32.25%` | `12.63%` / `—` / `27.37%` | `5.66` | `2603.4 KB` (`81.4` tok) | `76.3 ms/ex` (`bs=32`+TF) | `40.00%` | `5.31%` | `82.22%` |
-| Route A (`residual_colar λ=0.50`, `s0`) | `25.40%` | `22.52%` | `99.54%` | `52.98%` | `29.81%` | `9.34%` / `—` / `22.91%` | `5.64` | `2602.8 KB` (`81.3` tok) | `70.3 ms/ex` (`bs=32`+TF) | `41.67%` | `5.00%` | `85.00%` |
+| Route A′ (`chunk_local R=5`, `s0`) | `32.40%` | `29.04%` | `99.66%` | `58.43%` | `35.34%` | `20.74%` / **`6.90%`** / `45.03%` | `5.69` | `2604.2 KB` (`81.4` tok) | `109.1 ms/ex` (`bs=32`+TF) | `47.67%` | `7.13%` | `87.22%` |
+| Route A (`residual_colar λ=0.02`, `s0`) | `25.60%` | `23.65%` | `99.92%` | `56.96%` | `33.83%` | `12.24%` / `—` / `26.44%` | `5.61` | `2601.7 KB` (`81.3` tok) | `72.0 ms/ex` (`bs=32`+TF) | `39.00%` | `4.85%` | `81.67%` |
+| Route A (`residual_colar λ=0.10`, `s0`) | `24.20%` | `24.41%` | `99.89%` | `56.85%` | `32.25%` | `12.63%` / `—` / `27.37%` | `5.66` | `2603.4 KB` (`81.4` tok) | `76.3 ms/ex` (`bs=32`+TF) | `40.00%` | `5.31%`$^‡$ | `82.22%` |
+| Route A (`residual_colar λ=0.50`, `s0`) | `25.40%` | `22.52%` | `99.54%` | `52.98%` | `29.81%` | `9.34%` / `—` / `22.91%` | `5.64` | `2602.8 KB` (`81.3` tok) | `70.3 ms/ex` (`bs=32`+TF) | `41.67%` | `5.00%`$^‡$ | `85.00%` |
 | **Route B (`compute_aware 12/4`, 3 seeds `s0..s2`)** | **`42.27 ± 0.31%`** | **`35.76 ± 0.39%`** (`36.09, 35.33, 35.86`) | **`99.85%`** (`99.80–99.88%`) | **`87.93 ± 1.14%`** | **`43.69 ± 0.66%`** | **`27.92 ± 0.67%` / `13.62 ± 0.57%` / `58.71 ± 1.16%`** | `6.43 ± 0.08` | `2628.0 KB` (`82.1` tok) | `314.2 ms/ex` (`bs=1` avg) | **`53.89 ± 2.01%`** | **`8.09 ± 0.16%`** | **`92.41 ± 0.32%`** |
 
-*(FR errors on GSM8K Test: `local_colar_gen_r1_s0`: `{'none': 476, 'arithmetic_error': 299, 'wrong_operand': 509, 'malformed_step': 35}`; `causal_q_colar_gen_r1_s0`: `{'none': 486, 'arithmetic_error': 277, 'wrong_operand': 541, 'malformed_step': 15}`; `local_flow_gen_r1_s0`: `{'none': 108, 'arithmetic_error': 843, 'wrong_operand': 275, 'malformed_step': 93}`, `First-Err=0.40`, `z_0=99.70%`. $^*$Flow-AR rolls out fixed batch-padded `#L=52.84` without `###` stopping or PAD-tail slicing in `evaluate_generator`. $^\dagger$Stage-1 chunk-local codecs reconstruct `ex.steps` only without `#### ans`, so `Answer Acc` uses last-step fallback while `Step Exact` measures exact trace reconstruction; `res_ratio=0.177`.)*
+*(FR errors on GSM8K Test: `local_colar_gen_r1_s0`: `{'none': 476, 'arithmetic_error': 299, 'wrong_operand': 509, 'malformed_step': 35}`; `causal_q_colar_gen_r1_s0`: `{'none': 486, 'arithmetic_error': 277, 'wrong_operand': 541, 'malformed_step': 15}`; `local_flow_gen_r1_s0`: `{'none': 108, 'arithmetic_error': 843, 'wrong_operand': 275, 'malformed_step': 93}`, `First-Err=0.40`, `z_0=99.70%`. $^*$Flow-AR rolls out fixed batch-padded `#L=52.84` without `###` stopping or PAD-tail slicing in `evaluate_generator`. $^\dagger$Stage-1 chunk-local codecs reconstruct `ex.steps` only without `#### ans`, so `Answer Acc` uses last-step fallback while `Step Exact` measures exact trace reconstruction; `res_ratio=0.177`. $^‡$Pre-fix `:.6g` `GSM-Hard` score; post-fix re-score currently running in `1106855 / 1106857 / 1106862` — only `GSM-Hard` is affected.)*
 
 ---
 
