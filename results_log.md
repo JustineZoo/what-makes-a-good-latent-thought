@@ -1,6 +1,9 @@
 # Results Log
 
 ## Changelog
+- **2026-12-09 (AM2 — ProntoQA 3-seed `CoLaR c=5` & Stage-1 `Route A′` Logic Codecs Completed):**
+  - **`m3_pro_col7_s1/s2` + `post_pro_col7_s1/s2` (`1106888..1106891`, `ExitCode 0:0`):** Locks **ProntoQA `CoLaR c=5` (`15 ep`, `s0..s2`, `n=800`)** at **Test E2E `98.58 ± 0.47%`** (`98.38, 98.25, 99.13`), `#L=16.95 ± 0.05`, `Ceil=100.00%`, `TF=99.42 ± 0.35%`, `FR=88.07 ± 6.12%`, `StepFullDecod=88.07 ± 6.12%`, **`ProbAllSteps=12.17 ± 5.01%`** (`11.75, 7.38, 17.38`; `Route B` `98.58%` is `8.1×` higher), `ValidStep=90.03 ± 1.47%`, `KV=7416.5 KB` (`bs=1` `7407.6 KB`), `bs=1` Lat `703.7 ± 104.5 ms/ex` (`656.4, 823.5, 631.2`).
+  - **Stage-1 `Route A′` (`chunk_local R=5`) Codecs PASSED (`ExitCode 0:0`):** ProntoQA `s1` (`1106896`) & `s2` (`1106899`) both hit **`100.00%` Dev / `100.00%` Test Step Exact** (`#L=16.55`); ProsQA `s1` (`1106902`) hit **`100.00%` Dev / `100.00%` Test Step Exact** (`#L=6.91`); all three Stage-2 generators running.
 - **2026-12-09 (AM — `Route B` 10-ep `s2` `bs=1` efficiency, 3-seed `CoLaR+CA` 10-ep, & `CODI ProsQA` + Probe completed):**
   - **`m3_ca_s2_2` (`1105347`, `ExitCode 0:0`, `11h 46m`) + `m3_gsm_s2_post` (`1105357`, `ExitCode 0:0`, `10m 01s`):**
     - **`Route B` `s2` (`10 ep`) `bs=1` efficiency:** `310.42 ms/ex`, `2624.0 KB` (`#L=6.24` on `n=200`), locking **3-seed `Route B` (`10 ep`, `s0..s2`) `bs=1`** at **`311.82 ± 1.46 ms/ex`** (`311.71, 313.34, 310.42`) and **`2626.61 ± 2.28 KB`** (`2627.68, 2628.16, 2624.00`).
@@ -183,7 +186,7 @@ All spreads are training-seed standard deviations (`±`). `colar` uses `--identi
 
 | Dataset | System | Test E2E Ans | Recon Ceiling | TF Step | FR Step | Decodability (`StepFull / ProbAllSteps / Valid`) | `#L` | KV Cache | Speed (Batch / `bs=1`) |
 | :--- | :--- | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: |
-| ProntoQA (`n=800`) | `CoLaR c=5` (`7-mod`, `s0`) | `98.38%` | `100.00%` | `99.14%` | `89.33%` | `89.33%` / `11.75%` / `89.96%` | `16.96` | `7417.0 KB` (`231.8` tok) | `656.4 ms/ex` (`bs=1`) |
+| ProntoQA (`n=800`) | `CoLaR c=5` (`7-mod`, `3 seeds s0..s2`) | `98.58 ± 0.47%` (`98.38, 98.25, 99.13`) | `100.00%` | `99.42%` | `88.07%` | `88.07%` / `12.17 ± 5.01%` / `90.03%` | `16.95` | `7416.5 KB` (`231.8` tok) | `703.7 ms/ex` (`bs=1`) |
 | ProntoQA (`n=800`) | `CoLaR + CA 12/4` (`3 seeds s0..s2`) | `99.88 ± 0.00%` | `73.56%` | `77.86 ± 9.21%` | `76.31 ± 6.52%` | `76.31%` / `15.17 ± 8.19%` / `95.00%` | `14.48` | `7328.4 KB` (`229.0` tok) | `584.7 ms/ex` (`bs=1`) |
 | ProntoQA (`n=800`) | `Route A′` (`chunk_local R=5`, `s0`) | **`100.00%`** | `100.00%` | `99.99%` | `99.74%` | `99.74% / 97.25% / 99.99%` | `16.54` | `7403.3 KB` (`231.4` tok) | `164.7` / `633.9` ms/ex |
 | ProntoQA (`n=800`) | `CODI` (`k=6`, `s0`) | `49.50%` | `—` | `—` | `0.37%` | `0.38%` / `0.00%` / `50.29%` | `6.00` | `6938.0 KB` | `—` |
