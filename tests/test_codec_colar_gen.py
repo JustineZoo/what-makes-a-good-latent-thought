@@ -29,6 +29,7 @@ class _TinyCausalLM(nn.Module):
         self.v = nn.Linear(hidden_size, hidden_size, bias=False)
         self.proj = nn.Linear(hidden_size, hidden_size)
         self.lm_head = nn.Linear(hidden_size, vocab_size, bias=False)
+        self.seen_generate_masks = []
 
     def get_input_embeddings(self):
         return self.emb
@@ -77,12 +78,17 @@ class _TinyCausalLM(nn.Module):
 
     @torch.no_grad()
     def generate(self, inputs_embeds, attention_mask=None, max_new_tokens=4, **kwargs):
+        if attention_mask is not None:
+            self.seen_generate_masks.append(attention_mask.detach().cpu().clone())
         cur = inputs_embeds
+        cur_mask = attention_mask
         out = []
         for _ in range(max_new_tokens):
-            nxt = self.forward(inputs_embeds=cur).logits[:, -1, :].argmax(-1, keepdim=True)
+            nxt = self.forward(inputs_embeds=cur, attention_mask=cur_mask).logits[:, -1, :].argmax(-1, keepdim=True)
             out.append(nxt)
             cur = torch.cat([cur, self.emb(nxt)], dim=1)
+            if cur_mask is not None:
+                cur_mask = torch.cat([cur_mask, torch.ones((cur_mask.shape[0], 1), dtype=cur_mask.dtype, device=cur_mask.device)], dim=1)
         return torch.cat(out, dim=1)
 
 
@@ -534,5 +540,49 @@ def test_causal_with_question_respects_configurable_max_q_len():
     out = gen([long_q], ["<<1+1=2>>"], ["2"])
     assert torch.isfinite(out["total_loss"])
     assert seen_q_lens and seen_q_lens[0] > 128
+
+
+def test_codec_colar_gen_contiguous_mask_decode_eos_and_gate(tmp_path):
+    import pytest
+    from dlm.train.train_colar_codec_gen import _decode_until_eos
+
+    tok = _DummyTok(has_pad=True)
+    for ch in "Short? Longer query abcdefg":
+        tok.encode(ch)
+    # 1. EOS slicing stops decoding before trailing tokens
+    assert _decode_until_eos([tok.encode("1")[0], tok.encode("2")[0], tok.eos_token_id, tok.encode("Q")[0]], tok) == "12"
+
+    # 2. Compact mask & B>1 vs bs=1 equivalence even when sample 0 stops earlier than sample 1
+    llm = _TinyCausalLM(vocab_size=256, hidden_size=32)
+    codec = LLMLatentCodec(
+        _TinyCausalLM(vocab_size=256, hidden_size=32),
+        _TinyCausalLM(vocab_size=256, hidden_size=32),
+        LLMCodecConfig(model_name="tiny", R=2, d_z=16, max_cot_len=16, chunk_local=True),
+    ).eval()
+    gen = CodecTargetCoLaR(llm=llm, tokenizer=tok, codec=codec, codec_tokenizer=tok, max_cot_len=16, deterministic=True).eval()
+    qs = ["Short?", "Longer query abcdefg?"]
+    pred_b, nlat_b, z_b, kv_b = gen.latent_generate(qs, max_n_latent_forward=3, max_new_tokens=3, return_latent_info=True)
+    gen_mask = llm.seen_generate_masks[-1]
+    for row in gen_mask.tolist():
+        seen_one = False
+        for v in row:
+            if v == 1:
+                seen_one = True
+            else:
+                assert not seen_one
+    p0, n0, z0, kv0 = gen.latent_generate([qs[0]], max_n_latent_forward=3, max_new_tokens=3, return_latent_info=True)
+    p1, n1, z1, kv1 = gen.latent_generate([qs[1]], max_n_latent_forward=3, max_new_tokens=3, return_latent_info=True)
+    assert torch.equal(pred_b[0:1], p0) and torch.equal(pred_b[1:2], p1)
+    assert torch.equal(nlat_b[0:1], n0) and torch.equal(nlat_b[1:2], n1)
+    assert torch.equal(kv_b[0:1], kv0) and torch.equal(kv_b[1:2], kv1)
+    assert torch.allclose(z_b[0, : int(n0.item())], z0[0, : int(n0.item())], atol=1e-5)
+
+    # 3. Gate enforcement in load_frozen_codec (checked before loading HF/PEFT backbone)
+    from dlm.train.train_llm_generator import load_frozen_codec
+
+    bad_ckpt = tmp_path / "failed_codec.pt"
+    torch.save({"cfg": {"model_name": "tiny", "R": 2, "d_z": 16}, "state_dict": {}, "gate_passed": False}, bad_ckpt)
+    with pytest.raises(RuntimeError, match="gate_passed=False"):
+        load_frozen_codec(str(bad_ckpt), torch.device("cpu"), torch.float32)
 
 

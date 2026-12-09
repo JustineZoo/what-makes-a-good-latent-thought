@@ -91,6 +91,7 @@ class _MockCausalLM(nn.Module):
         self.v_proj = nn.Linear(hidden_size, hidden_size)
         self.out_proj = nn.Linear(hidden_size, hidden_size)
         self.lm_head = nn.Linear(hidden_size, vocab_size, bias=False)
+        self.seen_generate_masks = []
 
     def get_input_embeddings(self):
         return self.emb
@@ -107,19 +108,28 @@ class _MockCausalLM(nn.Module):
     ):
         B, L, H = inputs_embeds.shape
         q = self.q_proj(inputs_embeds)
-        k = self.k_proj(inputs_embeds)
-        v = self.v_proj(inputs_embeds)
+        k_cur = self.k_proj(inputs_embeds)
+        v_cur = self.v_proj(inputs_embeds)
+        if past_key_values is not None and isinstance(past_key_values, tuple) and len(past_key_values) == 2:
+            k = torch.cat([past_key_values[0], k_cur], dim=1)
+            v = torch.cat([past_key_values[1], v_cur], dim=1)
+        else:
+            k, v = k_cur, v_cur
+        Lk = k.shape[1]
         scores = torch.matmul(q, k.transpose(-1, -2)) / (H ** 0.5)
 
         if attention_mask is not None and attention_mask.dim() == 4:
             scores = scores + attention_mask.squeeze(1)
         else:
-            causal = torch.triu(torch.ones((L, L), device=inputs_embeds.device, dtype=torch.bool), diagonal=1)
-            scores = scores.masked_fill(causal.unsqueeze(0), -1e4)
-            if attention_mask is not None and attention_mask.dim() == 2:
-                pad_k = (attention_mask[:, -L:] == 0).unsqueeze(1).expand(B, L, L)
-                diag = torch.eye(L, device=inputs_embeds.device, dtype=torch.bool).unsqueeze(0)
-                scores = scores.masked_fill(pad_k & ~diag, -1e4)
+            if L > 1:
+                causal = torch.triu(torch.ones((L, Lk), device=inputs_embeds.device, dtype=torch.bool), diagonal=Lk - L + 1)
+                scores = scores.masked_fill(causal.unsqueeze(0), -1e4)
+            if attention_mask is not None and attention_mask.dim() == 2 and attention_mask.shape[1] == Lk:
+                pad_k = (attention_mask == 0).unsqueeze(1).expand(B, L, Lk)
+                if L == Lk:
+                    diag = torch.eye(L, device=inputs_embeds.device, dtype=torch.bool).unsqueeze(0)
+                    pad_k = pad_k & ~diag
+                scores = scores.masked_fill(pad_k, -1e4)
 
         attn = torch.softmax(scores, dim=-1)
         h = torch.tanh(self.out_proj(torch.matmul(attn, v)) + inputs_embeds)
@@ -134,7 +144,7 @@ class _MockCausalLM(nn.Module):
                 shift_labels.view(-1),
                 ignore_index=-100,
             )
-        new_cache = (torch.zeros(1),) if use_cache else None
+        new_cache = (k, v) if use_cache else None
         return SimpleNamespace(
             loss=loss,
             logits=logits,
@@ -144,13 +154,18 @@ class _MockCausalLM(nn.Module):
 
     @torch.no_grad()
     def generate(self, inputs_embeds: torch.Tensor, attention_mask: torch.Tensor = None, max_new_tokens: int = 8, **kwargs):
+        if attention_mask is not None:
+            self.seen_generate_masks.append(attention_mask.detach().cpu().clone())
         cur_emb = inputs_embeds
+        cur_mask = attention_mask
         gen = []
         for _ in range(max_new_tokens):
-            out = self.forward(cur_emb)
+            out = self.forward(cur_emb, attention_mask=cur_mask)
             nxt = out.logits[:, -1, :].argmax(dim=-1, keepdim=True)
             gen.append(nxt)
             cur_emb = torch.cat([cur_emb, self.emb(nxt)], dim=1)
+            if cur_mask is not None:
+                cur_mask = torch.cat([cur_mask, torch.ones((cur_mask.shape[0], 1), dtype=cur_mask.dtype, device=cur_mask.device)], dim=1)
         return torch.cat(gen, dim=1)
 
 
@@ -289,4 +304,36 @@ def test_colar_compute_aware_matches_route_b_boundaries_and_trains():
     out = model(["Tom has 5 apples."], ["\n".join(steps)], ["16"], rng=random.Random(0))
     assert torch.isfinite(out["total_loss"])
     out["total_loss"].backward()
+
+
+@pytest.mark.parametrize("system", ["colar_compute_aware", "colar_c1_c3a"])
+def test_phase2_colar_batched_vs_bs1_and_contiguous_mask(system: str):
+    torch.manual_seed(7)
+    tok = _WordLevelMockTokenizer()
+    for s in ["Question:", "Let's", "think", "step", "by", "step:", "(Thinking", "speed:", "3)", "Short", "Much", "longer", "multi", "word", "query?"]:
+        tok.encode(s)
+    llm = _MockCausalLM(vocab_size=256, hidden_size=32)
+    model = Phase2CoLaR(llm=llm, tokenizer=tok, system=system, c=3, c_prime=4, K=4, refine_steps=2, deterministic=True).eval()
+
+    qs = ["Short?", "Much longer multi word math query?"]
+    llm.seen_generate_masks.clear()
+    pred_b, nlat_b, lat_b, kv_b = model.latent_generate(qs, max_n_latent_forward=3, max_new_tokens=4, return_latent_info=True)
+
+    # Every row in the mask passed to llm.generate must be strictly left-padded [0..0, 1..1] with NO interior 0s.
+    gen_mask = llm.seen_generate_masks[-1]
+    for row in gen_mask.tolist():
+        seen_one = False
+        for v in row:
+            if v == 1:
+                seen_one = True
+            else:
+                assert not seen_one, f"Interior zero found in generate attention_mask: {row}"
+
+    p0, n0, l0, kv0 = model.latent_generate([qs[0]], max_n_latent_forward=3, max_new_tokens=4, return_latent_info=True)
+    p1, n1, l1, kv1 = model.latent_generate([qs[1]], max_n_latent_forward=3, max_new_tokens=4, return_latent_info=True)
+    assert torch.equal(pred_b[0:1], p0) and torch.equal(pred_b[1:2], p1)
+    assert torch.equal(nlat_b[0:1], n0) and torch.equal(nlat_b[1:2], n1)
+    assert torch.equal(kv_b[0:1], kv0) and torch.equal(kv_b[1:2], kv1)
+    assert torch.allclose(lat_b[0, : int(n0.item())], l0[0, : int(n0.item())], atol=1e-5)
+    assert torch.allclose(lat_b[1, : int(n1.item())], l1[0, : int(n1.item())], atol=1e-5)
 

@@ -478,10 +478,32 @@ class CodecTargetCoLaR(nn.Module):
                     break
 
             sep_ids = torch.full((B, 1), self.thinking_separator_id, device=device, dtype=torch.long)
-            all_inputs_embeds.append(emb_layer(sep_ids))
-            all_attention_mask = torch.cat([all_attention_mask, torch.ones((B, 1), device=device, dtype=torch.long)], dim=1)
+            sep_emb = emb_layer(sep_ids)
+            raw_embeds = torch.cat(all_inputs_embeds, dim=1)
+            H = raw_embeds.shape[-1]
 
-            full_embeds = torch.cat(all_inputs_embeds, dim=1)
+            compact_rows, compact_masks = [], []
+            for b in range(B):
+                active = raw_embeds[b][all_attention_mask[b] == 1]
+                compact_rows.append(torch.cat([active, sep_emb[b]], dim=0))
+            max_compact_len = max(r.shape[0] for r in compact_rows)
+            padded_rows = []
+            for r in compact_rows:
+                pad_n = max_compact_len - r.shape[0]
+                if pad_n > 0:
+                    padded_rows.append(torch.cat([torch.zeros((pad_n, H), device=device, dtype=dtype), r], dim=0))
+                    compact_masks.append(
+                        torch.cat(
+                            [torch.zeros(pad_n, device=device, dtype=torch.long), torch.ones(r.shape[0], device=device, dtype=torch.long)],
+                            dim=0,
+                        )
+                    )
+                else:
+                    padded_rows.append(r)
+                    compact_masks.append(torch.ones(r.shape[0], device=device, dtype=torch.long))
+            full_embeds = torch.stack(padded_rows, dim=0)
+            compact_mask = torch.stack(compact_masks, dim=0)
+
             gen_kwargs = {
                 "max_new_tokens": max_new_tokens,
                 "do_sample": do_sample_answer,
@@ -494,7 +516,7 @@ class CodecTargetCoLaR(nn.Module):
 
             pred_ids = self.llm.generate(
                 inputs_embeds=full_embeds,
-                attention_mask=all_attention_mask,
+                attention_mask=compact_mask,
                 **gen_kwargs,
             )
             if not return_latent_info:
@@ -505,7 +527,7 @@ class CodecTargetCoLaR(nn.Module):
                 if all_z_latents
                 else torch.zeros((B, 0, self.d_z), device=device, dtype=torch.float32)
             )
-            kv_cot_lens = all_attention_mask.sum(dim=1)
+            kv_cot_lens = compact_mask.sum(dim=1)
             return pred_ids, n_latent_forward, z_seq, kv_cot_lens
         finally:
             self.llm.config.use_cache = was_use_cache

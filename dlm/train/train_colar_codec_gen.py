@@ -10,9 +10,7 @@ from pathlib import Path
 from typing import Dict, List, Optional, Sequence
 
 import torch
-from peft import LoraConfig, TaskType, get_peft_model
 from torch.utils.data import DataLoader, Dataset
-from transformers import AutoModelForCausalLM, AutoTokenizer
 
 from dlm.data.gsm8k_aug import load_gsm8k_aug_splits
 from dlm.data.ood_math import load_ood_math_split
@@ -49,6 +47,17 @@ class CodecCoLaRDataset(Dataset):
             "answer": str(ex.answer).strip(),
             "example": ex,
         }
+
+
+def _decode_until_eos(token_ids: Sequence[int], tokenizer) -> str:
+    eos_id = getattr(tokenizer, "eos_token_id", None)
+    kept: List[int] = []
+    for tid in token_ids:
+        t = int(tid)
+        if eos_id is not None and t == eos_id:
+            break
+        kept.append(t)
+    return tokenizer.decode(kept, skip_special_tokens=True)
 
 
 @torch.no_grad()
@@ -157,8 +166,8 @@ def evaluate_codec_colar_gen(
                     z_b = model.codec.unstandardize(z_seq[b : b + 1, :n_b])
                     out_len_b = min(model.max_cot_len, n_b * model.R)
                     dec_logits = model.codec.decode_logits(z_b, qc_ids[b : b + 1], qc_mask[b : b + 1], out_len=out_len_b)
-                    dec_ids = dec_logits.argmax(dim=-1).cpu()[0]
-                    dec_strs[b] = model.codec_tokenizer.decode(dec_ids, skip_special_tokens=True)
+                    dec_ids = dec_logits.argmax(dim=-1).cpu()[0].tolist()
+                    dec_strs[b] = _decode_until_eos(dec_ids, model.codec_tokenizer)
 
             if eval_teacher_forced:
                 _, tf_z, tf_mask = model.teacher_forced_latents(
@@ -171,8 +180,8 @@ def evaluate_codec_colar_gen(
                     z_tf_b = model.codec.unstandardize(tf_z[b : b + 1, :n_gold])
                     out_len_b = min(model.max_cot_len, n_gold * model.R)
                     tf_logits = model.codec.decode_logits(z_tf_b, qc_ids[b : b + 1], qc_mask[b : b + 1], out_len=out_len_b)
-                    tf_ids = tf_logits.argmax(dim=-1).cpu()[0]
-                    tf_dec_strs[b] = model.codec_tokenizer.decode(tf_ids, skip_special_tokens=True)
+                    tf_ids = tf_logits.argmax(dim=-1).cpu()[0].tolist()
+                    tf_dec_strs[b] = _decode_until_eos(tf_ids, model.codec_tokenizer)
 
         for b, (ex, p_str, d_str) in enumerate(zip(batch["example"], pred_strs, dec_strs)):
             ans_extracted = extract_colar_pred_answer(p_str)
@@ -232,6 +241,7 @@ def build_argparser():
     p.add_argument("--no-grad-ckpt", action="store_true", help="Disable gradient checkpointing for faster A100 training")
     p.add_argument("--resume", action="store_true", help="Resume from resume_latest.pt if present")
     p.add_argument("--max-run-minutes", type=float, default=0.0, help="Gracefully checkpoint & exit 0 after N minutes")
+    p.add_argument("--allow-failed-gate", action="store_true", help="Allow loading a codec checkpoint with gate_passed=False")
     p.add_argument("--out-dir", required=True)
     return p
 
@@ -255,7 +265,16 @@ def main(argv=None):
         return
     wall_t0 = time.time()
 
-    codec = load_frozen_codec(args.codec_ckpt, device, base_dtype, model_name_override=args.model_name)
+    from peft import LoraConfig, TaskType, get_peft_model
+    from transformers import AutoModelForCausalLM, AutoTokenizer
+
+    codec = load_frozen_codec(
+        args.codec_ckpt,
+        device,
+        base_dtype,
+        model_name_override=args.model_name,
+        allow_failed_gate=args.allow_failed_gate,
+    )
     codec_tokenizer = AutoTokenizer.from_pretrained(args.model_name)
     if codec_tokenizer.pad_token is None:
         codec_tokenizer.pad_token = codec_tokenizer.eos_token
@@ -446,9 +465,10 @@ def main(argv=None):
     )
     print("\n" + summary)
     (out_dir / "summary.txt").write_text(summary)
-    legacy_txt = Path(f"outputs/{out_dir.name}.txt")
-    legacy_txt.parent.mkdir(parents=True, exist_ok=True)
-    legacy_txt.write_text(summary)
+    if out_dir.parent.name == "outputs":
+        legacy_txt = Path(f"outputs/{out_dir.name}.txt")
+        legacy_txt.parent.mkdir(parents=True, exist_ok=True)
+        legacy_txt.write_text(summary)
 
 
 if __name__ == "__main__":

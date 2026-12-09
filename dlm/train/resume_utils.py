@@ -39,6 +39,7 @@ def save_epoch_resume(
         "optimizer": optimizer.state_dict(),
         "scaler": scaler.state_dict() if scaler is not None else None,
         "torch_rng": torch.get_rng_state(),
+        "cuda_rng": torch.cuda.get_rng_state_all() if torch.cuda.is_available() else None,
         "py_rng": random.getstate(),
         "extra": extra or {},
     }
@@ -64,6 +65,12 @@ def load_epoch_resume(
         scaler.load_state_dict(saved_scaler)
     if ckpt.get("torch_rng") is not None:
         torch.set_rng_state(ckpt["torch_rng"])
+    if torch.cuda.is_available() and ckpt.get("cuda_rng") is not None:
+        cuda_states = ckpt["cuda_rng"]
+        if len(cuda_states) == torch.cuda.device_count():
+            torch.cuda.set_rng_state_all(cuda_states)
+        elif len(cuda_states) > 0:
+            torch.cuda.set_rng_state(cuda_states[0])
     if ckpt.get("py_rng") is not None:
         random.setstate(ckpt["py_rng"])
     start_epoch = int(ckpt["epoch"]) + 1

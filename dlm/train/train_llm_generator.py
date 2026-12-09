@@ -10,9 +10,7 @@ from pathlib import Path
 from typing import Dict, List
 
 import torch
-from peft import LoraConfig, TaskType, get_peft_model
 from torch.utils.data import DataLoader
-from transformers import AutoModelForCausalLM, AutoTokenizer
 
 from dlm.data.gsm8k_aug import GSM8KExample, load_gsm8k_aug_splits
 from dlm.eval.gsm8k_metrics import score_prediction, summarize_results
@@ -20,11 +18,25 @@ from dlm.models.llm_codec import LLMCodecConfig, LLMLatentCodec, LLMLatentGenera
 from dlm.train.train_llm_codec import CodecGSM8KDataset, make_codec_collate
 
 
-def load_frozen_codec(ckpt_path: str, device: torch.device, base_dtype, model_name_override: str = None) -> LLMLatentCodec:
+def load_frozen_codec(
+    ckpt_path: str,
+    device: torch.device,
+    base_dtype,
+    model_name_override: str = None,
+    allow_failed_gate: bool = False,
+) -> LLMLatentCodec:
     payload = torch.load(ckpt_path, map_location="cpu", weights_only=False)
+    if payload.get("gate_passed") is False and not allow_failed_gate:
+        raise RuntimeError(
+            f"Codec checkpoint {ckpt_path} failed reconstruction gate (gate_passed=False). "
+            "Pass allow_failed_gate=True / --allow-failed-gate to override."
+        )
     cfg = LLMCodecConfig(**payload["cfg"])
     if model_name_override:
         cfg.model_name = model_name_override
+    from peft import LoraConfig, TaskType, get_peft_model
+    from transformers import AutoModelForCausalLM
+
     mods = getattr(cfg, "target_modules", None) or ["q_proj", "k_proj", "v_proj", "o_proj", "gate_proj", "up_proj", "down_proj"]
     lora_cfg = LoraConfig(
         task_type=TaskType.CAUSAL_LM,
@@ -133,6 +145,7 @@ def build_argparser():
     p.add_argument("--max-cot-len", type=int, default=160)
     p.add_argument("--log-every", type=int, default=50)
     p.add_argument("--seed", type=int, default=0)
+    p.add_argument("--allow-failed-gate", action="store_true", help="Allow loading a codec checkpoint with gate_passed=False")
     p.add_argument("--out-dir", required=True)
     return p
 
@@ -152,7 +165,16 @@ def main(argv=None):
     out_dir = Path(args.out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
 
-    codec = load_frozen_codec(args.codec_ckpt, device, base_dtype, model_name_override=args.model_name)
+    from peft import LoraConfig, TaskType, get_peft_model
+    from transformers import AutoModelForCausalLM, AutoTokenizer
+
+    codec = load_frozen_codec(
+        args.codec_ckpt,
+        device,
+        base_dtype,
+        model_name_override=args.model_name,
+        allow_failed_gate=args.allow_failed_gate,
+    )
     R = codec.cfg.R
     tokenizer = AutoTokenizer.from_pretrained(codec.cfg.model_name)
     if tokenizer.pad_token is None:
@@ -193,7 +215,7 @@ def main(argv=None):
     optimizer = torch.optim.AdamW(gen.parameters(), lr=args.lr, weight_decay=0.01)
     scaler = torch.amp.GradScaler("cuda", enabled=(device.type == "cuda" and not use_bf16))
 
-    update_step, tokens_seen, run_loss = 0, 0, 0.0
+    update_step, log_window, tokens_seen, run_loss = 0, 0, 0, 0.0
     t0 = time.time()
     optimizer.zero_grad(set_to_none=True)
 
@@ -217,11 +239,12 @@ def main(argv=None):
                 scaler.update()
                 optimizer.zero_grad(set_to_none=True)
                 update_step += 1
+                log_window += 1
 
                 if update_step % args.log_every == 0 or update_step == 1:
-                    denom = min(args.log_every, update_step)
+                    denom = max(1, log_window)
                     print(f"  [gen R={R}] update {update_step:5d}/{total_updates} | tokens={tokens_seen:,} | flow_loss={run_loss/denom:.4f} | {(time.time()-t0)/60:.1f}m")
-                    run_loss = 0.0
+                    run_loss, log_window = 0.0, 0
 
                 if update_step == snap_1x:
                     torch.save({"R": R, "state_dict": gen.state_dict()}, out_dir / "gen_1x.pt")
@@ -244,9 +267,10 @@ def main(argv=None):
     )
     print("\n" + summary)
     (out_dir / "summary.txt").write_text(summary)
-    prefix = "local_flow_gen" if getattr(codec.cfg, "chunk_local", False) else "phase1b_gen"
-    Path("outputs").mkdir(parents=True, exist_ok=True)
-    Path(f"outputs/{prefix}_r{R}_s{args.seed}.txt").write_text(summary)
+    if out_dir.parent.name == "outputs":
+        prefix = "local_flow_gen" if getattr(codec.cfg, "chunk_local", False) else "phase1b_gen"
+        Path("outputs").mkdir(parents=True, exist_ok=True)
+        Path(f"outputs/{prefix}_r{R}_s{args.seed}.txt").write_text(summary)
 
 
 if __name__ == "__main__":

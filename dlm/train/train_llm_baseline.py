@@ -10,11 +10,11 @@ from pathlib import Path
 from typing import Dict, List
 
 import torch
-from peft import LoraConfig, TaskType, get_peft_model
 from torch.utils.data import DataLoader, Dataset
-from transformers import AutoModelForCausalLM, AutoTokenizer
 
 from dlm.data.gsm8k_aug import GSM8KExample, load_gsm8k_aug_splits
+from dlm.data.prontoqa_nl import load_prontoqa_nl_split
+from dlm.data.prosqa import load_prosqa_split
 from dlm.eval.gsm8k_metrics import score_prediction, summarize_results
 from dlm.train.resume_utils import (
     load_epoch_resume,
@@ -116,13 +116,20 @@ def build_argparser():
     p.add_argument("--micro-batch-size", type=int, default=4)
     p.add_argument("--lr", type=float, default=1e-4)
     p.add_argument("--weight-decay", type=float, default=0.01)
-    p.add_argument("--max-len", type=int, default=256)
+    p.add_argument("--max-len", type=int, default=512)
     p.add_argument("--eval-batch-size", type=int, default=32)
     p.add_argument("--log-every", type=int, default=50)
     p.add_argument("--seed", type=int, default=0)
     p.add_argument("--no-grad-ckpt", action="store_true", help="Disable gradient checkpointing (faster on A100)")
     p.add_argument("--resume", action="store_true", help="Resume from resume_latest.pt and skip if summary.txt exists")
     p.add_argument("--max-run-minutes", type=float, default=0.0, help="Gracefully checkpoint & exit 0 after N minutes")
+    p.add_argument("--dataset", choices=["gsm8k", "prosqa", "prontoqa"], default="gsm8k")
+    p.add_argument("--prosqa-train", default="data/prosqa/prosqa_train.json")
+    p.add_argument("--prosqa-val", default="data/prosqa/prosqa_valid.json")
+    p.add_argument("--prosqa-test", default="data/prosqa/prosqa_test.json")
+    p.add_argument("--prontoqa-train", default="data/prontoqa/prontoqa_train.json")
+    p.add_argument("--prontoqa-val", default="data/prontoqa/prontoqa_valid.json")
+    p.add_argument("--prontoqa-test", default="data/prontoqa/prontoqa_test.json")
     p.add_argument("--out-dir", required=True)
     return p
 
@@ -146,12 +153,32 @@ def main(argv=None):
         return
     wall_t0 = time.time()
 
+    from peft import LoraConfig, TaskType, get_peft_model
+    from transformers import AutoModelForCausalLM, AutoTokenizer
+
     print(f"[phase1a] model={args.model_name} mode={args.mode} device={device} amp={amp_dtype}")
     tokenizer = AutoTokenizer.from_pretrained(args.model_name)
     if tokenizer.pad_token is None:
         tokenizer.pad_token = tokenizer.eos_token
 
-    splits = load_gsm8k_aug_splits(mode=args.mode, seed=args.seed)
+    if args.dataset == "prosqa":
+        splits = {
+            "train": load_prosqa_split("train", local_path=args.prosqa_train),
+            "validation": load_prosqa_split("valid", local_path=args.prosqa_val),
+            "test": load_prosqa_split("test", local_path=args.prosqa_test),
+        }
+    elif args.dataset == "prontoqa":
+        splits = {
+            "train": load_prontoqa_nl_split("train", local_path=args.prontoqa_train),
+            "validation": load_prontoqa_nl_split("valid", local_path=args.prontoqa_val),
+            "test": load_prontoqa_nl_split("test", local_path=args.prontoqa_test),
+        }
+    else:
+        splits = load_gsm8k_aug_splits(mode=args.mode, seed=args.seed)
+    if args.dataset in ("prosqa", "prontoqa") and args.mode == "no_cot":
+        for sp_exs in splits.values():
+            for ex in sp_exs:
+                ex.target = f"#### {ex.answer}"
     train_ds = TokenizedGSM8KDataset(splits["train"], tokenizer, max_len=args.max_len)
     loader = DataLoader(
         train_ds,
@@ -196,6 +223,7 @@ def main(argv=None):
     scaler = torch.amp.GradScaler("cuda", enabled=(device.type == "cuda" and not use_bf16))
 
     update_step = 0
+    log_window = 0
     tokens_seen = 0
     running_loss = 0.0
     start_epoch = 1
@@ -223,10 +251,11 @@ def main(argv=None):
                 scaler.update()
                 optimizer.zero_grad(set_to_none=True)
                 update_step += 1
+                log_window += 1
 
                 if update_step % args.log_every == 0 or update_step == 1:
-                    avg_l = running_loss / min(args.log_every, update_step)
-                    running_loss = 0.0
+                    avg_l = running_loss / max(1, log_window)
+                    running_loss, log_window = 0.0, 0
                     elapsed = time.time() - t0
                     print(f"  update {update_step:5d}/{total_updates} | tokens={tokens_seen:,} | loss={avg_l:.4f} | {elapsed/60:.1f}m")
 
@@ -259,6 +288,7 @@ def main(argv=None):
 
     report = {
         "model_name": args.model_name,
+        "dataset": args.dataset,
         "mode": args.mode,
         "lora_r": args.lora_r,
         "lora_alpha": args.lora_alpha,

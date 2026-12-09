@@ -144,6 +144,15 @@ def build_step_chunks(
         raw_steps = [s.strip() for s in steps_str.split("\n") if s.strip()]
         step_encs = [tokenizer.encode(s, add_special_tokens=False) for s in raw_steps]
         step_encs = [enc for enc in step_encs if enc]
+        if max_cot_len and max_cot_len > 0:
+            budget = max_cot_len
+            capped_encs = []
+            for enc in step_encs:
+                if budget <= 0:
+                    break
+                capped_encs.append(enc[:budget])
+                budget -= len(enc[:budget])
+            step_encs = capped_encs
         if use_c1:
             chunks.extend(step_aligned_chunk_tokens(step_encs, c_prime=c_prime, merge_whole_steps=merge_whole_steps))
         else:
@@ -152,6 +161,8 @@ def build_step_chunks(
                 chunks.extend(fixed_chunk_tokens(flat_ids, c=c))
     else:
         ids = tokenizer.encode(steps_str, add_special_tokens=False)
+        if max_cot_len and max_cot_len > 0:
+            ids = ids[:max_cot_len]
         if ids:
             chunks.extend(fixed_chunk_tokens(ids, c=c))
     return chunks
@@ -666,8 +677,8 @@ class Phase2CoLaR(nn.Module):
                 is_done = torch.zeros((B, 1), device=device, dtype=torch.bool)
                 n_latent_forward = torch.zeros((B, 1), device=device, dtype=torch.long)
 
-                det_rng = torch.Generator(device=device).manual_seed(0)
-                noise_shape = (B, 1, self.K, H) if self.use_c2 else (B, 1, H)
+                det_rngs = [torch.Generator(device=device).manual_seed(0) for _ in range(B)]
+                row_shape = (1, self.K, H) if self.use_c2 else (1, H)
                 T = self.refine_steps
 
                 for _ in range(max_n_latent_forward):
@@ -677,9 +688,12 @@ class Phase2CoLaR(nn.Module):
                     pos_seq = get_position_ids_from_attention_mask(seq_mask)
 
                     if latent_temperature == 0.0:
-                        z_unit = torch.randn(noise_shape, generator=det_rng, device=device, dtype=torch.float32)
+                        z_unit = torch.stack(
+                            [torch.randn(row_shape, generator=det_rngs[b], device=device, dtype=torch.float32) for b in range(B)],
+                            dim=0,
+                        )
                     else:
-                        z_unit = torch.randn(noise_shape, device=device, dtype=torch.float32) * latent_temperature
+                        z_unit = torch.randn((B, *row_shape), device=device, dtype=torch.float32) * latent_temperature
 
                     x0_hat = torch.zeros_like(z_unit)
                     for step_i in range(T):
@@ -728,10 +742,32 @@ class Phase2CoLaR(nn.Module):
                 all_inputs_embeds = [prefix_embeds]
 
             sep_ids = torch.full((B, 1), self.thinking_separator_id, device=device, dtype=torch.long)
-            all_inputs_embeds.append(emb_layer(sep_ids))
-            all_attention_mask = torch.cat([all_attention_mask, torch.ones((B, 1), device=device, dtype=torch.long)], dim=1)
+            sep_emb = emb_layer(sep_ids)
+            raw_embeds = torch.cat(all_inputs_embeds, dim=1)
 
-            full_embeds = torch.cat(all_inputs_embeds, dim=1)
+            # Compact finished-sample interior zeros so generate() receives contiguous left-padded prompts.
+            compact_rows, compact_masks = [], []
+            for b in range(B):
+                active = raw_embeds[b][all_attention_mask[b] == 1]
+                compact_rows.append(torch.cat([active, sep_emb[b]], dim=0))
+            max_compact_len = max(r.shape[0] for r in compact_rows)
+            padded_rows = []
+            for r in compact_rows:
+                pad_n = max_compact_len - r.shape[0]
+                if pad_n > 0:
+                    padded_rows.append(torch.cat([torch.zeros((pad_n, H), device=device, dtype=dtype), r], dim=0))
+                    compact_masks.append(
+                        torch.cat(
+                            [torch.zeros(pad_n, device=device, dtype=torch.long), torch.ones(r.shape[0], device=device, dtype=torch.long)],
+                            dim=0,
+                        )
+                    )
+                else:
+                    padded_rows.append(r)
+                    compact_masks.append(torch.ones(r.shape[0], device=device, dtype=torch.long))
+            full_embeds = torch.stack(padded_rows, dim=0)
+            compact_mask = torch.stack(compact_masks, dim=0)
+
             gen_kwargs = {
                 "max_new_tokens": max_new_tokens,
                 "do_sample": do_sample_answer,
@@ -744,23 +780,18 @@ class Phase2CoLaR(nn.Module):
 
             pred_ids = self.llm.generate(
                 inputs_embeds=full_embeds,
-                attention_mask=all_attention_mask,
+                attention_mask=compact_mask,
                 **gen_kwargs,
             )
             if not return_latent_info:
                 return pred_ids, n_latent_forward
 
             q_len = q_embeds.shape[1]
-            if not self.use_c3a:
-                lat_embeds = (
-                    torch.cat(all_inputs_embeds[1:-1], dim=1)
-                    if len(all_inputs_embeds) > 2
-                    else q_embeds[:, :0, :]
-                )
-            else:
-                lat_embeds = prefix_embeds[:, q_len:, :]
+            lat_embeds = raw_embeds[:, q_len:, :]
+            lat_mask = all_attention_mask[:, q_len:].unsqueeze(-1).to(lat_embeds.dtype)
+            lat_embeds = lat_embeds * lat_mask
             # Active KV-cache tokens up through '###' (prompt + valid latents + final sep).
-            kv_cot_lens = all_attention_mask.sum(dim=1)
+            kv_cot_lens = compact_mask.sum(dim=1)
             return pred_ids, n_latent_forward, lat_embeds, kv_cot_lens
         finally:
             self.llm.config.use_cache = was_use_cache
@@ -814,9 +845,11 @@ class Phase2CoLaR(nn.Module):
             )
         else:
             B, _, H = steps_embeds.shape
-            shape = (B, L_s, self.K, H) if self.use_c2 else (B, L_s, H)
-            det_rng = torch.Generator(device=device).manual_seed(0)
-            z_unit = torch.randn(shape, generator=det_rng, device=device, dtype=torch.float32)
+            row_shape = (L_s, self.K, H) if self.use_c2 else (L_s, H)
+            z_unit = torch.stack(
+                [torch.randn(row_shape, generator=torch.Generator(device=device).manual_seed(0), device=device, dtype=torch.float32) for _ in range(B)],
+                dim=0,
+            )
             x0_hat = torch.zeros_like(z_unit)
             clean_qs_mask = torch.cat([q_mask, steps_mask], dim=1)
             clean_qs_pos = get_position_ids_from_attention_mask(clean_qs_mask)

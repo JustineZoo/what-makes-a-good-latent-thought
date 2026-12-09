@@ -224,7 +224,11 @@ def parse_args():
     p.add_argument("--c-expr", type=int, default=12)
     p.add_argument("--c-res", type=int, default=4)
     p.add_argument("--max-cot-len", type=int, default=160)
-    p.add_argument("--target-modules", default="q_proj,v_proj", help="Comma-separated LoRA target modules")
+    p.add_argument(
+        "--target-modules",
+        default="q_proj,k_proj,v_proj,o_proj,gate_proj,up_proj,down_proj",
+        help="Comma-separated LoRA target modules",
+    )
     p.add_argument("--dataset", choices=["gsm8k", "prosqa", "prontoqa"], default="gsm8k")
     p.add_argument("--prosqa-train", default="data/prosqa/prosqa_train.json")
     p.add_argument("--prosqa-val", default="data/prosqa/prosqa_valid.json")

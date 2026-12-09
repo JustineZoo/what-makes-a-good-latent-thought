@@ -74,11 +74,21 @@ def eval_baseline_dir(d: Path, splits_gsm8k, ood_splits, device: torch.device, d
             torch.cuda.synchronize(device)
         t0 = time.perf_counter()
         kv_tot = 0
+        pre_ans_kv_tot = 0
         for ex in test_200:
             enc = tok([ex.prompt], return_tensors="pt", add_special_tokens=True).to(device)
+            p_len = int(enc["input_ids"].shape[1])
             with torch.amp.autocast("cuda", dtype=dtype, enabled=(device.type == "cuda")):
                 gen_ids = model.generate(**enc, max_new_tokens=max_gen, do_sample=False, pad_token_id=tok.pad_token_id, eos_token_id=tok.eos_token_id)
             kv_tot += int(gen_ids.shape[1])
+            gen_txt = tok.decode(gen_ids[0, p_len:], skip_special_tokens=True)
+            if mode == "no_cot":
+                pre_txt = ""
+            elif "####" in gen_txt:
+                pre_txt = gen_txt.split("####")[0] + "####"
+            else:
+                pre_txt = gen_txt
+            pre_ans_kv_tot += p_len + len(tok.encode(pre_txt, add_special_tokens=False))
         if device.type == "cuda":
             torch.cuda.synchronize(device)
         elapsed = time.perf_counter() - t0
@@ -86,12 +96,15 @@ def eval_baseline_dir(d: Path, splits_gsm8k, ood_splits, device: torch.device, d
         tok.padding_side = orig_side
 
     mean_kv = kv_tot / max(1, len(test_200))
+    mean_pre_kv = pre_ans_kv_tot / max(1, len(test_200))
     eff = {
         "n_samples": len(test_200),
         "wall_clock_sec": elapsed,
         "ms_per_sample": (elapsed / max(1, len(test_200))) * 1000.0,
         "mean_kv_tokens": mean_kv,
         "mean_kv_kb": compute_kv_cache_kb(model, mean_kv),
+        "mean_pre_answer_kv_tokens": mean_pre_kv,
+        "mean_pre_answer_kv_kb": compute_kv_cache_kb(model, mean_pre_kv),
         "peak_vram_mb": torch.cuda.max_memory_allocated(device) / (1024 * 1024) if device.type == "cuda" else 0.0,
     }
     (d / "efficiency_bs1.json").write_text(json.dumps(eff, indent=2))
@@ -149,7 +162,8 @@ def eval_colar_dir(d: Path, splits_cache: Dict[str, dict], device: torch.device,
             mdata["mean_kv_kb"] = kv_res["mean_kv_kb"]
             mp.write_text(json.dumps(mdata, indent=2))
 
-    eff = benchmark_bs1_latency(model, ds_splits["test"][:200], is_mtp=False)
+    max_lat_fwd = int(cfg.get("max_n_latent_forward", 160 if codec.cfg.R == 1 else 64))
+    eff = benchmark_bs1_latency(model, ds_splits["test"][:200], is_mtp=False, max_n_latent_forward=max_lat_fwd)
     (d / "efficiency_bs1.json").write_text(json.dumps(eff, indent=2))
     print(f"[colar {d.name} ({ds_name})] bs1={eff['ms_per_sample']:.1f}ms | #L={eff['mean_steps']:.2f} | KV={eff['mean_kv_kb']:.1f}KB", flush=True)
     del model
@@ -185,7 +199,8 @@ def eval_codec_gen_dir(d: Path, splits_cache: Dict[str, dict], device: torch.dev
     model = CodecTargetCoLaR(llm=llm, tokenizer=tok, codec=codec, codec_tokenizer=ctok, max_cot_len=codec.cfg.max_cot_len).to(device)
     model.load_state_dict(ck["state_dict"], strict=False)
 
-    eff = benchmark_bs1_latency(model, ds_splits["test"][:200], is_mtp=False)
+    max_lat_fwd = int(cfg.get("max_n_latent_forward", 160 if codec.cfg.R == 1 else 64))
+    eff = benchmark_bs1_latency(model, ds_splits["test"][:200], is_mtp=False, max_n_latent_forward=max_lat_fwd)
     (d / "efficiency_bs1.json").write_text(json.dumps(eff, indent=2))
     print(f"[codec-gen {d.name} ({ds_name})] bs1={eff['ms_per_sample']:.1f}ms | #L={eff['mean_steps']:.2f} | KV={eff['mean_kv_kb']:.1f}KB", flush=True)
     del model, llm, base, codec

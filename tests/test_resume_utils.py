@@ -50,3 +50,13 @@ def test_load_epoch_resume_handles_disabled_to_enabled_scaler(tmp_path: Path) ->
     assert toks == 1234
     assert extra == {"epoch_history": [{"epoch": 2}]}
     assert not fake_enabled.loaded
+
+    saved_payload = torch.load(ckpt_path, map_location="cpu", weights_only=False)
+    assert "cuda_rng" in saved_payload
+
+    # Backward compatibility when loading older resume checkpoints without cuda_rng
+    del saved_payload["cuda_rng"]
+    legacy_path = tmp_path / "legacy_resume.pt"
+    torch.save(saved_payload, legacy_path)
+    s2, u2, t2, e2 = load_epoch_resume(legacy_path, model2, opt2, disabled_scaler)
+    assert (s2, u2, t2, e2) == (3, 150, 1234, {"epoch_history": [{"epoch": 2}]})

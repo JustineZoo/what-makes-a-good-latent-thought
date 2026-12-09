@@ -294,6 +294,7 @@ def evaluate_colar_probe_on_model(
     examples: Sequence[GSM8KExample],
     batch_size: int = 16,
     max_cot_len: int = 192,
+    max_n_latent_forward: int = 64,
 ) -> Dict[str, object]:
     """Run 1b probe decomposition: reconstruction ceiling, teacher-forced, free-running."""
     model.eval()
@@ -318,7 +319,7 @@ def evaluate_colar_probe_on_model(
         out_len = aligned_labels.shape[1]
         _, n_lat, fr_comp, _ = model.latent_generate(
             questions=questions,
-            max_n_latent_forward=min(64, gold_comp.shape[1] + 8),
+            max_n_latent_forward=max_n_latent_forward,
             max_new_tokens=1,
             latent_temperature=0.0,
             greedy_eol=True,
@@ -369,15 +370,16 @@ def benchmark_bs1_latency(
     model: torch.nn.Module,
     examples: Sequence[GSM8KExample],
     is_mtp: bool = False,
+    max_n_latent_forward: int = 64,
 ) -> Dict[str, float]:
     """Measure synchronized single-sample (`bs=1`) wall-clock latency, VRAM, and KV footprint."""
     model.eval()
     device = next(model.llm.parameters()).device
     for ex in examples[:2]:
         if is_mtp:
-            model.mtp_generate([ex.question], max_n_mtp_forward=64, max_new_tokens=24)
+            model.mtp_generate([ex.question], max_n_mtp_forward=max_n_latent_forward, max_new_tokens=24)
         else:
-            model.latent_generate([ex.question], max_n_latent_forward=64, max_new_tokens=24, return_latent_info=True)
+            model.latent_generate([ex.question], max_n_latent_forward=max_n_latent_forward, max_new_tokens=24, return_latent_info=True)
 
     if device.type == "cuda":
         torch.cuda.reset_peak_memory_stats(device)
@@ -387,9 +389,9 @@ def benchmark_bs1_latency(
     t0 = time.perf_counter()
     for ex in examples:
         if is_mtp:
-            _, n_fwd, kv_cot = model.mtp_generate([ex.question], max_n_mtp_forward=64, max_new_tokens=24)
+            _, n_fwd, kv_cot = model.mtp_generate([ex.question], max_n_mtp_forward=max_n_latent_forward, max_new_tokens=24)
         else:
-            _, n_fwd, _, kv_cot = model.latent_generate([ex.question], max_n_latent_forward=64, max_new_tokens=24, return_latent_info=True)
+            _, n_fwd, _, kv_cot = model.latent_generate([ex.question], max_n_latent_forward=max_n_latent_forward, max_new_tokens=24, return_latent_info=True)
         steps_tot += int(n_fwd[0, 0].item())
         kv_tot += int(kv_cot[0].item())
 

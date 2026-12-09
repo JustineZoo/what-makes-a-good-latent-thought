@@ -18,6 +18,7 @@ from torch.utils.data import DataLoader, Dataset
 
 from dlm.data.gsm8k_aug import load_gsm8k_aug_splits
 from dlm.data.ood_math import load_ood_math_split
+from dlm.data.prontoqa_nl import load_prontoqa_nl_split
 from dlm.data.prosqa import load_prosqa_split
 from dlm.eval.gsm8k_metrics import score_prediction, summarize_results
 from dlm.models.phase2_token_mtp import Phase2TokenMTP
@@ -196,7 +197,7 @@ def parse_args():
     p.add_argument("--mtp-hidden", type=int, default=1024)
     p.add_argument("--lora-r", type=int, default=128)
     p.add_argument("--lora-alpha", type=int, default=32)
-    p.add_argument("--target-modules", default="q_proj,v_proj")
+    p.add_argument("--target-modules", default="q_proj,k_proj,v_proj,o_proj,gate_proj,up_proj,down_proj")
     p.add_argument("--epochs", type=int, default=3)
     p.add_argument("--batch-size", type=int, default=256)
     p.add_argument("--micro-batch-size", type=int, default=4)
@@ -209,6 +210,13 @@ def parse_args():
     p.add_argument("--no-grad-ckpt", action="store_true", help="Disable gradient checkpointing (faster on A100)")
     p.add_argument("--resume", action="store_true", help="Resume from resume_latest.pt and skip if summary.txt exists")
     p.add_argument("--max-run-minutes", type=float, default=0.0, help="Gracefully checkpoint & exit 0 after N minutes")
+    p.add_argument("--dataset", choices=["gsm8k", "prosqa", "prontoqa"], default="gsm8k")
+    p.add_argument("--prosqa-train", default="data/prosqa/prosqa_train.json")
+    p.add_argument("--prosqa-val", default="data/prosqa/prosqa_valid.json")
+    p.add_argument("--prosqa-test", default="data/prosqa/prosqa_test.json")
+    p.add_argument("--prontoqa-train", default="data/prontoqa/prontoqa_train.json")
+    p.add_argument("--prontoqa-val", default="data/prontoqa/prontoqa_valid.json")
+    p.add_argument("--prontoqa-test", default="data/prontoqa/prontoqa_test.json")
     p.add_argument("--out-dir", default=None)
     return p.parse_args()
 
@@ -249,7 +257,20 @@ def main():
         target_modules=mods,
     )
 
-    splits = load_gsm8k_aug_splits(mode="cot", seed=args.seed)
+    if args.dataset == "prosqa":
+        splits = {
+            "train": load_prosqa_split("train", local_path=args.prosqa_train),
+            "validation": load_prosqa_split("valid", local_path=args.prosqa_val),
+            "test": load_prosqa_split("test", local_path=args.prosqa_test),
+        }
+    elif args.dataset == "prontoqa":
+        splits = {
+            "train": load_prontoqa_nl_split("train", local_path=args.prontoqa_train),
+            "validation": load_prontoqa_nl_split("valid", local_path=args.prontoqa_val),
+            "test": load_prontoqa_nl_split("test", local_path=args.prontoqa_test),
+        }
+    else:
+        splits = load_gsm8k_aug_splits(mode="cot", seed=args.seed)
 
     if args.eval_only_ckpt:
         payload = torch.load(args.eval_only_ckpt, map_location="cpu", weights_only=False)
@@ -400,6 +421,19 @@ def main():
             },
             out_dir / "mtp_final.pt",
         )
+
+    if args.dataset in ("prosqa", "prontoqa"):
+        ds_label = "ProsQA" if args.dataset == "prosqa" else "ProntoQA"
+        print(f"\n--- Running Official {ds_label} Test Evaluation ---")
+        logic_res = evaluate_phase2_token_mtp(model, splits["test"], batch_size=args.eval_batch_size)
+        (out_dir / f"metrics_{args.dataset}.json").write_text(json.dumps(logic_res, indent=2))
+        summary = (
+            f"Phase 2c System: token_mtp {ds_label} c={args.c} (Seed={args.seed})\n"
+            f"{ds_label} Test Ans Acc : {logic_res['answer_accuracy']*100:.2f}% (#L={logic_res['mean_n_latent_forward']:.2f}, KV={logic_res['mean_kv_tokens']:.1f} tok / {logic_res['mean_kv_kb']:.1f} KB)\n"
+        )
+        print("\n" + summary)
+        (out_dir / "summary.txt").write_text(summary)
+        return
 
     print("\n--- Running Official GSM8K-Aug Test Evaluation (n=1,319) ---")
     gsm8k_res = evaluate_phase2_token_mtp(model, splits["test"], batch_size=args.eval_batch_size)

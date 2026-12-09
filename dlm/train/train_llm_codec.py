@@ -11,9 +11,7 @@ from pathlib import Path
 from typing import Dict, List
 
 import torch
-from peft import LoraConfig, TaskType, get_peft_model
 from torch.utils.data import DataLoader, Dataset
-from transformers import AutoModelForCausalLM, AutoTokenizer
 
 from dlm.data.chunking import build_codec_chunks
 from dlm.data.gsm8k_aug import GSM8KExample, load_gsm8k_aug_splits
@@ -257,6 +255,7 @@ def build_argparser():
     p.add_argument("--beta", type=float, default=0.05)
     p.add_argument("--free-bits", type=float, default=0.25)
     p.add_argument("--gate-threshold", type=float, default=0.95)
+    p.add_argument("--allow-gate-fail", action="store_true", help="Exit 0 even if dev reconstruction gate (<threshold) fails")
     p.add_argument("--max-q-len", type=int, default=512)
     p.add_argument("--max-cot-len", type=int, default=160)
     p.add_argument("--log-every", type=int, default=50)
@@ -304,6 +303,9 @@ def main(argv=None):
 
     out_dir = Path(args.out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
+
+    from peft import LoraConfig, TaskType, get_peft_model
+    from transformers import AutoModelForCausalLM, AutoTokenizer
 
     tokenizer = AutoTokenizer.from_pretrained(args.model_name)
     if tokenizer.pad_token is None:
@@ -497,12 +499,15 @@ def main(argv=None):
     )
     print("\n" + summary)
     (out_dir / "summary.txt").write_text(summary)
-    Path("outputs").mkdir(parents=True, exist_ok=True)
-    if use_chunk_local_decode:
-        Path(f"outputs/{out_dir.name}.txt").write_text(summary)
-    else:
-        suffix = "_local" if args.chunk_local else ("_causal_q" if args.causal_with_question else "")
-        Path(f"outputs/phase1b_codec_r{args.R}{suffix}_s{args.seed}.txt").write_text(summary)
+    if out_dir.parent.name == "outputs":
+        Path("outputs").mkdir(parents=True, exist_ok=True)
+        if use_chunk_local_decode:
+            Path(f"outputs/{out_dir.name}.txt").write_text(summary)
+        else:
+            suffix = "_local" if args.chunk_local else ("_causal_q" if args.causal_with_question else "")
+            Path(f"outputs/phase1b_codec_r{args.R}{suffix}_s{args.seed}.txt").write_text(summary)
+    if not gate_passed and not args.allow_gate_fail:
+        raise SystemExit(2)
 
 
 if __name__ == "__main__":
