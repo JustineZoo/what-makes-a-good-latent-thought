@@ -11,7 +11,7 @@ from typing import Dict, List, Optional, Sequence, Tuple
 _STEP_RE = re.compile(r"(?:<<|«)\s*([^<>«»=]+?)\s*=\s*([^<>«»]+?)\s*(?:>>|»)")
 _TEXT_STEP_RE = re.compile(r"[^.?!\n]+[.?!]?")
 _LOGIC_TAIL_RE = re.compile(r"\b(?:is|are)\s+(not\s+)?(?:(?:a|an|the)\s+)?([^\s.?!]+)", re.I)
-_FINAL_HASH_RE = re.compile(r"####\s*([-+]?\$?\d[\d,]*(?:\.\d+)?)")
+_FINAL_HASH_RE = re.compile(r"####\s*((?:[-+]?\$|\$[-+]?)\d[\d,]*(?:\.\d+)?)")
 _FINAL_HASH_TEXT_RE = re.compile(r"####\s*([^\n\r]+)")
 _NUM_RE = re.compile(r"[-+]?\d[\d,]*(?:\.\d+)?")
 

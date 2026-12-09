@@ -35,6 +35,7 @@ class CodecTargetCoLaR(nn.Module):
         lp_intermediate_size: int = 2048,
         deterministic: bool = False,
         max_cot_len: int = 160,
+        max_q_len: int = 512,
     ):
         super().__init__()
         self.llm = llm
@@ -53,6 +54,7 @@ class CodecTargetCoLaR(nn.Module):
         self.embed_modeling_weight = embed_modeling_weight
         self.entropy_weight = entropy_weight
         self.max_cot_len = max_cot_len
+        self.max_q_len = max_q_len
 
         self.question_template = "Question: {} Let's think step by step:"
         self.speed_template = "(Thinking speed: {})"
@@ -213,8 +215,8 @@ class CodecTargetCoLaR(nn.Module):
                     )
                 finally:
                     self.codec_tokenizer.padding_side = orig_c_side
-                qc_ids = qc_enc["input_ids"][:, :128].to(device)
-                qc_mask = qc_enc["attention_mask"][:, :128].to(device)
+                qc_ids = qc_enc["input_ids"][:, : self.max_q_len].to(device)
+                qc_mask = qc_enc["attention_mask"][:, : self.max_q_len].to(device)
 
             with torch.no_grad():
                 z_cot_all = self.codec.encode_standardized(

@@ -1,8 +1,8 @@
 """Evaluate saved Stage-2 CodecTargetCoLaR checkpoints to backfill problem-level decodability."""
 
+import argparse
 import gc
 import json
-import sys
 from pathlib import Path
 
 import torch
@@ -16,10 +16,10 @@ from dlm.train.train_colar_codec_gen import evaluate_codec_colar_gen, load_froze
 DEFAULT_MODEL = "/mnt/beegfs/bulk/mirror/jsz45/colar/models/llms/Llama-3.2-1B-Instruct"
 
 
-def main(run_dirs):
+def main(run_dirs, model_name: str = DEFAULT_MODEL):
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     use_bf16 = device.type == "cuda" and torch.cuda.get_device_capability(device)[0] >= 8 and torch.cuda.is_bf16_supported()
-    dtype = torch.bfloat16 if use_bf16 else torch.float16
+    dtype = (torch.bfloat16 if use_bf16 else torch.float16) if device.type == "cuda" else torch.float32
     splits = load_gsm8k_aug_splits(mode="cot", seed=0)
 
     for rdir in run_dirs:
@@ -30,13 +30,13 @@ def main(run_dirs):
             continue
         ck = torch.load(ckpt_p, map_location="cpu", weights_only=False)
         cfg = ck["cfg"]
-        codec = load_frozen_codec(cfg["codec_ckpt"], device, dtype, model_name_override=DEFAULT_MODEL)
-        ctok = AutoTokenizer.from_pretrained(DEFAULT_MODEL)
+        codec = load_frozen_codec(cfg["codec_ckpt"], device, dtype, model_name_override=model_name)
+        ctok = AutoTokenizer.from_pretrained(model_name)
         if ctok.pad_token is None:
             ctok.pad_token = ctok.eos_token
-        tok = AutoTokenizer.from_pretrained(DEFAULT_MODEL)
+        tok = AutoTokenizer.from_pretrained(model_name)
         tok.add_special_tokens({"pad_token": "[PAD]"})
-        base = AutoModelForCausalLM.from_pretrained(DEFAULT_MODEL, dtype=dtype)
+        base = AutoModelForCausalLM.from_pretrained(model_name, dtype=dtype)
         base.resize_token_embeddings(len(tok))
         base.generation_config.pad_token_id = tok.pad_token_id
         base.generation_config.eos_token_id = tok.eos_token_id
@@ -83,4 +83,8 @@ def main(run_dirs):
 
 
 if __name__ == "__main__":
-    main(sys.argv[1:])
+    p = argparse.ArgumentParser(description="Backfill problem-level step decodability metrics")
+    p.add_argument("run_dirs", nargs="+")
+    p.add_argument("--model-name", default=DEFAULT_MODEL)
+    args = p.parse_args()
+    main(args.run_dirs, model_name=args.model_name)

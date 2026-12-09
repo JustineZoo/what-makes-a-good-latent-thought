@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import random
 from pathlib import Path
 from typing import Dict, List, Sequence, Tuple
@@ -133,11 +134,22 @@ def train_or_load_probe(
     batch_size: int,
     lr: float,
     device: torch.device,
+    unified_probe: bool = True,
 ) -> CoLaRProbeDecoder:
     tok = colar_model.tokenizer
     embed_layer = colar_model.embedding
     hidden_size = colar_model.llm.config.hidden_size
-    probe = CoLaRProbeDecoder(vocab_size=len(tok), hidden_size=hidden_size, d_probe=512, max_tokens=224).to(device)
+    if unified_probe:
+        probe = CoLaRProbeDecoder(
+            vocab_size=len(tok),
+            hidden_size=hidden_size,
+            d_probe=min(512, hidden_size * 2),
+            max_tokens=224,
+            n_layers=4,
+            frozen_embed_weight=embed_layer.weight,
+        ).to(device)
+    else:
+        probe = CoLaRProbeDecoder(vocab_size=len(tok), hidden_size=hidden_size, d_probe=512, max_tokens=224).to(device)
     if probe_path.exists():
         probe.load_state_dict(torch.load(probe_path, map_location=device, weights_only=True))
         return probe
@@ -165,7 +177,10 @@ def train_or_load_probe(
                 print(f"  [boundary_probe c={c}] step {step:4d}/{probe_steps} | loss={float(loss.detach()):.4f}")
             if step >= probe_steps:
                 break
-    torch.save(probe.state_dict(), probe_path)
+    probe_path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_p = probe_path.with_name(f"{probe_path.name}.tmp.{os.getpid()}")
+    torch.save(probe.state_dict(), tmp_p)
+    tmp_p.replace(probe_path)
     return probe
 
 
@@ -181,6 +196,7 @@ def parse_args():
     p.add_argument("--lr", type=float, default=3e-4)
     p.add_argument("--seed", type=int, default=0)
     p.add_argument("--out-prefix", default="outputs/phase1b_step_boundary_breakdown")
+    p.add_argument("--legacy-3l-untied", action="store_true", help="Use legacy 3L untied probe instead of unified 4L tied probe")
     return p.parse_args()
 
 
@@ -205,8 +221,17 @@ def main():
     ]
 
     for c in args.factors:
+        probe_suffix = "_3l_untied" if args.legacy_3l_untied else "_4l_tied"
         probe = train_or_load_probe(
-            colar_model, splits["train"], Path(args.probe_dir) / f"probe_c{c}.pt", c, args.probe_steps, args.batch_size, args.lr, device
+            colar_model,
+            splits["train"],
+            Path(args.probe_dir) / f"probe_c{c}{probe_suffix}.pt",
+            c,
+            args.probe_steps,
+            args.batch_size,
+            args.lr,
+            device,
+            unified_probe=not args.legacy_3l_untied,
         )
         probe.eval()
         colar_model.model_kwargs.latent_generation_config.compression_factor = c
@@ -253,8 +278,11 @@ def main():
     lines.append("=========================================================================================")
     text = "\n".join(lines) + "\n"
     print("\n" + text)
-    Path(f"{args.out_prefix}.json").write_text(json.dumps(reports, indent=2))
-    Path(f"{args.out_prefix}.txt").write_text(text)
+    out_json = Path(f"{args.out_prefix}.json")
+    out_txt = Path(f"{args.out_prefix}.txt")
+    out_json.parent.mkdir(parents=True, exist_ok=True)
+    out_json.write_text(json.dumps(reports, indent=2))
+    out_txt.write_text(text)
 
 
 if __name__ == "__main__":

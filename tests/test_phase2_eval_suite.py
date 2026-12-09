@@ -186,7 +186,31 @@ def test_aggregate_plan_report(tmp_path):
             )
     rep = aggregate_plan_report(tmp_path)
     assert "colar_c1" in rep and "15.00" in rep and "30.00%" in rep and "GSM-Hard=10.00%" in rep
+    assert "1.00%" in rep  # ddof=1 sample std across (14, 15, 16)
     assert (tmp_path / "phase2_plan_audit_summary.json").exists()
+
+
+def test_collect_snapshot_ckpts_and_skip_aggregate_on_run_dirs(tmp_path, monkeypatch):
+    from dlm.eval import eval_phase2_suite as suite
+
+    run_dir = tmp_path / "m3_colar7_10ep_s0"
+    run_dir.mkdir()
+    torch.save({"cfg": {"system": "colar", "c": 5, "seed": 0}, "step": 5023}, run_dir / "ckpt_step_5023.pt")
+    torch.save({"cfg": {"system": "colar", "c": 5, "seed": 0}, "step": 10046}, run_dir / "ckpt_step_10046.pt")
+    torch.save({"cfg": {"system": "colar", "c": 5, "seed": 0}, "step": 15070}, run_dir / "colar_final.pt")
+
+    snaps = suite._collect_snapshot_ckpts(run_dir, "colar_final.pt")
+    assert [s for s, _ in snaps] == [5023, 10046, 15070]
+    assert suite._load_dir_cfg(run_dir)["c"] == 5
+
+    agg_called = []
+    monkeypatch.setattr(suite, "aggregate_plan_report", lambda root: agg_called.append(root) or "")
+    monkeypatch.setattr(
+        "sys.argv",
+        ["eval_phase2_suite", "--outputs-root", str(tmp_path), "--run-dirs", str(run_dir), "--skip-snapshots", "--skip-probe", "--skip-efficiency"],
+    )
+    suite.main()
+    assert agg_called == []
 
 
 def test_probe_eval_slices_by_n_lat():

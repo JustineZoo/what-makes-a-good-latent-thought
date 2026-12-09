@@ -25,12 +25,13 @@ def load_frozen_codec(ckpt_path: str, device: torch.device, base_dtype, model_na
     cfg = LLMCodecConfig(**payload["cfg"])
     if model_name_override:
         cfg.model_name = model_name_override
+    mods = getattr(cfg, "target_modules", None) or ["q_proj", "k_proj", "v_proj", "o_proj", "gate_proj", "up_proj", "down_proj"]
     lora_cfg = LoraConfig(
         task_type=TaskType.CAUSAL_LM,
         r=cfg.lora_r,
         lora_alpha=cfg.lora_alpha,
         lora_dropout=0.05,
-        target_modules=["q_proj", "k_proj", "v_proj", "o_proj", "gate_proj", "up_proj", "down_proj"],
+        target_modules=mods,
     )
 
     def _base():
@@ -173,12 +174,13 @@ def main(argv=None):
 
     base_llm = AutoModelForCausalLM.from_pretrained(codec.cfg.model_name, dtype=base_dtype)
     base_llm.config.use_cache = False
+    gen_mods = getattr(codec.cfg, "target_modules", None) or ["q_proj", "k_proj", "v_proj", "o_proj", "gate_proj", "up_proj", "down_proj"]
     lora_cfg = LoraConfig(
         task_type=TaskType.CAUSAL_LM,
         r=codec.cfg.lora_r,
         lora_alpha=codec.cfg.lora_alpha,
         lora_dropout=0.05,
-        target_modules=["q_proj", "k_proj", "v_proj", "o_proj", "gate_proj", "up_proj", "down_proj"],
+        target_modules=gen_mods,
     )
     backbone = get_peft_model(base_llm, lora_cfg)
     for p in backbone.parameters():
@@ -243,6 +245,7 @@ def main(argv=None):
     print("\n" + summary)
     (out_dir / "summary.txt").write_text(summary)
     prefix = "local_flow_gen" if getattr(codec.cfg, "chunk_local", False) else "phase1b_gen"
+    Path("outputs").mkdir(parents=True, exist_ok=True)
     Path(f"outputs/{prefix}_r{R}_s{args.seed}.txt").write_text(summary)
 
 

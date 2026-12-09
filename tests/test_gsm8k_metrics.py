@@ -18,6 +18,9 @@ def test_safe_eval_and_parsing():
     assert len(steps) == 2
     assert steps[0] == ("600*30/100", "180", 180.0)
     assert extract_final_answer("<<600-240=360>>\n#### 360") == 360.0
+    assert extract_final_answer("#### $-12") == -12.0
+    assert extract_final_answer("#### -$12") == -12.0
+    assert extract_final_answer("#### $1,234.50") == 1234.5
 
 
 def test_error_taxonomy():

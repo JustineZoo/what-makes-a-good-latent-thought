@@ -277,12 +277,13 @@ def main():
         optimizer = torch.optim.AdamW(trainable, lr=args.lr, weight_decay=0.01)
         scaler = torch.amp.GradScaler("cuda", enabled=(device.type == "cuda" and not use_bf16))
 
-        update_step, run_loss, run_ans, run_mtp = 0, 0.0, 0.0, 0.0
+        update_step, log_window, run_loss, run_ans, run_mtp = 0, 0, 0.0, 0.0, 0.0
+        tokens_seen = 0
         epoch_history = []
         start_epoch = 1
         resume_path = out_dir / "resume_latest.pt"
         if args.resume:
-            start_epoch, update_step, _, extra = load_epoch_resume(resume_path, model, optimizer, scaler)
+            start_epoch, update_step, tokens_seen, extra = load_epoch_resume(resume_path, model, optimizer, scaler)
             epoch_history = list(extra.get("epoch_history", []))
         t0 = time.time()
         optimizer.zero_grad(set_to_none=True)
@@ -295,6 +296,7 @@ def main():
 
         for epoch in range(start_epoch, args.epochs + 1):
             for micro_idx, batch in enumerate(loader, start=1):
+                tokens_seen += len(batch["question"])
                 with torch.amp.autocast("cuda", dtype=amp_dtype, enabled=(device.type == "cuda")):
                     loss_dict = model(batch["question"], batch["steps"], batch["answer"])
                     loss = loss_dict["total_loss"] / grad_accum
@@ -319,16 +321,17 @@ def main():
                     scaler.update()
                     optimizer.zero_grad(set_to_none=True)
                     update_step += 1
+                    log_window += 1
 
                     if update_step % args.log_every == 0 or update_step == 1:
-                        denom = 1 if update_step == 1 else args.log_every
+                        denom = max(1, log_window)
                         print(
                             f"  [token_mtp c={args.c}] update {update_step:5d}/{total_updates} "
                             f"| loss={run_loss/denom:.4f} (ans={run_ans/denom:.4f}, mtp={run_mtp/denom:.4f}) "
                             f"| {(time.time()-t0)/60:.1f}m",
                             flush=True,
                         )
-                        run_loss, run_ans, run_mtp = 0.0, 0.0, 0.0
+                        run_loss, run_ans, run_mtp, log_window = 0.0, 0.0, 0.0, 0
 
                     if update_step in (snap_1, snap_2):
                         torch.save(
@@ -378,7 +381,7 @@ def main():
                     scaler,
                     epoch,
                     update_step,
-                    0,
+                    tokens_seen,
                     extra={"epoch_history": epoch_history},
                 )
                 if epoch < args.epochs and time_budget_exceeded(wall_t0, args.max_run_minutes):

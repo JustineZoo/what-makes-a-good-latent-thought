@@ -257,7 +257,7 @@ def build_argparser():
     p.add_argument("--beta", type=float, default=0.05)
     p.add_argument("--free-bits", type=float, default=0.25)
     p.add_argument("--gate-threshold", type=float, default=0.95)
-    p.add_argument("--max-q-len", type=int, default=128)
+    p.add_argument("--max-q-len", type=int, default=512)
     p.add_argument("--max-cot-len", type=int, default=160)
     p.add_argument("--log-every", type=int, default=50)
     p.add_argument("--seed", type=int, default=0)

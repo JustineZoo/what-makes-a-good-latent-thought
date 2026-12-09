@@ -9,6 +9,7 @@ from __future__ import annotations
 import argparse
 import gc
 import json
+import os
 from pathlib import Path
 from typing import Dict, Sequence
 
@@ -98,7 +99,10 @@ def train_codi_probe(
             if step >= probe_steps:
                 break
 
-    torch.save(probe.state_dict(), probe_ckpt_path)
+    probe_ckpt_path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_ckpt = probe_ckpt_path.with_name(f"{probe_ckpt_path.name}.tmp.{os.getpid()}")
+    torch.save(probe.state_dict(), tmp_ckpt)
+    tmp_ckpt.replace(probe_ckpt_path)
     return probe
 
 
@@ -216,7 +220,10 @@ def main():
             batch_size=args.batch_size,
             max_cot_len=args.max_cot_len,
         )
-        (d / "probe_decomposition.json").write_text(json.dumps(res, indent=2))
+        out_probe_json = d / "probe_decomposition.json"
+        tmp_json = out_probe_json.with_name(f"{out_probe_json.name}.tmp.{os.getpid()}")
+        tmp_json.write_text(json.dumps(res, indent=2))
+        tmp_json.replace(out_probe_json)
         fdec = res["free_running_decodability"]
         print(
             f"[codi-probe {d.name} ({ds_name})] FR={res['free_running']['step_exact_accuracy']*100:.2f}% "

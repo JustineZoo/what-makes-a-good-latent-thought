@@ -1,6 +1,7 @@
 """Track A: Data checks for GSM8K-Aug step counts, C1 chunking, token content, and LoRA targets."""
 from __future__ import annotations
 
+import argparse
 import json
 import statistics
 from pathlib import Path
@@ -14,8 +15,14 @@ from dlm.models.phase2_colar import build_step_chunks
 
 
 def main() -> None:
-    model_path = "/mnt/beegfs/bulk/mirror/jsz45/colar/models/llms/Llama-3.2-1B-Instruct"
-    if not Path(model_path).exists():
+    p = argparse.ArgumentParser(description="Track A data & LoRA target audits")
+    p.add_argument(
+        "--model-name",
+        default="/mnt/beegfs/bulk/mirror/jsz45/colar/models/llms/Llama-3.2-1B-Instruct",
+    )
+    args = p.parse_args()
+    model_path = args.model_name
+    if not Path(model_path).exists() and model_path.startswith("/mnt/"):
         model_path = "meta-llama/Llama-3.2-1B-Instruct"
 
     tok = AutoTokenizer.from_pretrained(model_path)

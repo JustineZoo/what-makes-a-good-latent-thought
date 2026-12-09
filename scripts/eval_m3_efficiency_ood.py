@@ -41,7 +41,7 @@ def _detect_dataset(dir_name: str, cfg: Dict[str, object]) -> str:
     return "gsm8k"
 
 
-def eval_baseline_dir(d: Path, splits_gsm8k, ood_splits, device: torch.device, dtype) -> None:
+def eval_baseline_dir(d: Path, splits_gsm8k, ood_splits, device: torch.device, dtype, model_name: str = DEFAULT_MODEL) -> None:
     ckpt_dir = d / "ckpt_final"
     if not ckpt_dir.exists():
         print(f"[skip] missing {ckpt_dir}")
@@ -50,10 +50,10 @@ def eval_baseline_dir(d: Path, splits_gsm8k, ood_splits, device: torch.device, d
     mode = "no_cot" if ("nocot" in d.name.lower() or "no_cot" in (summary_p.read_text() if summary_p.exists() else "")) else "cot"
     max_gen = 160 if mode == "cot" else 32
 
-    tok = AutoTokenizer.from_pretrained(DEFAULT_MODEL)
+    tok = AutoTokenizer.from_pretrained(model_name)
     if tok.pad_token is None:
         tok.pad_token = tok.eos_token
-    base = AutoModelForCausalLM.from_pretrained(DEFAULT_MODEL, dtype=dtype)
+    base = AutoModelForCausalLM.from_pretrained(model_name, dtype=dtype)
     model = PeftModel.from_pretrained(base, str(ckpt_dir)).to(device)
     model.eval()
 
@@ -106,7 +106,7 @@ def eval_baseline_dir(d: Path, splits_gsm8k, ood_splits, device: torch.device, d
     _cleanup(device)
 
 
-def eval_colar_dir(d: Path, splits_cache: Dict[str, dict], device: torch.device, dtype) -> None:
+def eval_colar_dir(d: Path, splits_cache: Dict[str, dict], device: torch.device, dtype, model_name: str = DEFAULT_MODEL) -> None:
     ckpt_p = d / "colar_final.pt"
     if not ckpt_p.exists():
         print(f"[skip] missing {ckpt_p}")
@@ -120,7 +120,7 @@ def eval_colar_dir(d: Path, splits_cache: Dict[str, dict], device: torch.device,
 
     mods = [m.strip() for m in str(cfg.get("target_modules", "q_proj,v_proj")).split(",") if m.strip()]
     model = build_colar_model(
-        model_name=DEFAULT_MODEL,
+        model_name=model_name,
         system=cfg["system"],
         c=int(cfg["c"]),
         c_prime=int(cfg["c_prime"]),
@@ -156,7 +156,7 @@ def eval_colar_dir(d: Path, splits_cache: Dict[str, dict], device: torch.device,
     _cleanup(device)
 
 
-def eval_codec_gen_dir(d: Path, splits_cache: Dict[str, dict], device: torch.device, dtype) -> None:
+def eval_codec_gen_dir(d: Path, splits_cache: Dict[str, dict], device: torch.device, dtype, model_name: str = DEFAULT_MODEL) -> None:
     ckpt_p = d / "colar_codec_gen_final.pt"
     if not ckpt_p.exists():
         print(f"[skip] missing {ckpt_p}")
@@ -168,13 +168,13 @@ def eval_codec_gen_dir(d: Path, splits_cache: Dict[str, dict], device: torch.dev
         splits_cache[ds_name] = load_splits_for_dataset(ds_name)
     ds_splits = splits_cache[ds_name]
 
-    codec = load_frozen_codec(cfg["codec_ckpt"], device, dtype, model_name_override=DEFAULT_MODEL)
-    ctok = AutoTokenizer.from_pretrained(DEFAULT_MODEL)
+    codec = load_frozen_codec(cfg["codec_ckpt"], device, dtype, model_name_override=model_name)
+    ctok = AutoTokenizer.from_pretrained(model_name)
     if ctok.pad_token is None:
         ctok.pad_token = ctok.eos_token
-    tok = AutoTokenizer.from_pretrained(DEFAULT_MODEL)
+    tok = AutoTokenizer.from_pretrained(model_name)
     tok.add_special_tokens({"pad_token": "[PAD]"})
-    base = AutoModelForCausalLM.from_pretrained(DEFAULT_MODEL, dtype=dtype)
+    base = AutoModelForCausalLM.from_pretrained(model_name, dtype=dtype)
     base.resize_token_embeddings(len(tok))
     base.config.use_cache = False
     base.generation_config.pad_token_id = tok.pad_token_id
@@ -192,7 +192,7 @@ def eval_codec_gen_dir(d: Path, splits_cache: Dict[str, dict], device: torch.dev
     _cleanup(device)
 
 
-def eval_mtp_dir(d: Path, splits_gsm8k, device: torch.device, dtype) -> None:
+def eval_mtp_dir(d: Path, splits_gsm8k, device: torch.device, dtype, model_name: str = DEFAULT_MODEL) -> None:
     ckpt_p = d / "mtp_final.pt"
     if not ckpt_p.exists():
         print(f"[skip] missing {ckpt_p}")
@@ -201,7 +201,7 @@ def eval_mtp_dir(d: Path, splits_gsm8k, device: torch.device, dtype) -> None:
     cfg = ck["cfg"]
     mods = [m.strip() for m in str(cfg.get("target_modules", "q_proj,v_proj")).split(",") if m.strip()]
     model = build_token_mtp_model(
-        model_name=DEFAULT_MODEL,
+        model_name=model_name,
         c=int(cfg["c"]),
         mtp_hidden=int(cfg.get("mtp_hidden", 1024)),
         lora_r=int(cfg.get("lora_r", 128)),
@@ -221,6 +221,7 @@ def eval_mtp_dir(d: Path, splits_gsm8k, device: torch.device, dtype) -> None:
 
 def main():
     p = argparse.ArgumentParser(description="Evaluate OOD math & bs=1 latency/KV telemetry")
+    p.add_argument("--model-name", default=DEFAULT_MODEL)
     p.add_argument("--baseline-dirs", nargs="*", default=[])
     p.add_argument("--colar-dirs", nargs="*", default=[])
     p.add_argument("--codec-gen-dirs", nargs="*", default=[])
@@ -237,13 +238,13 @@ def main():
     ood_splits = {ds: load_ood_math_split(ds) for ds in ("svamp", "gsm_hard", "multiarith")} if args.baseline_dirs else {}
 
     for d_s in args.baseline_dirs:
-        eval_baseline_dir(Path(d_s), splits_cache["gsm8k"], ood_splits, device, dtype)
+        eval_baseline_dir(Path(d_s), splits_cache["gsm8k"], ood_splits, device, dtype, model_name=args.model_name)
     for d_s in args.colar_dirs:
-        eval_colar_dir(Path(d_s), splits_cache, device, dtype)
+        eval_colar_dir(Path(d_s), splits_cache, device, dtype, model_name=args.model_name)
     for d_s in args.codec_gen_dirs:
-        eval_codec_gen_dir(Path(d_s), splits_cache, device, dtype)
+        eval_codec_gen_dir(Path(d_s), splits_cache, device, dtype, model_name=args.model_name)
     for d_s in args.mtp_dirs:
-        eval_mtp_dir(Path(d_s), splits_cache["gsm8k"], device, dtype)
+        eval_mtp_dir(Path(d_s), splits_cache["gsm8k"], device, dtype, model_name=args.model_name)
 
 
 if __name__ == "__main__":

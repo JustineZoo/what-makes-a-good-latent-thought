@@ -504,3 +504,35 @@ def test_refresh_codi_signature_matches_build_codi_model():
     assert "tokenizer" not in sig.parameters
 
 
+def test_causal_with_question_respects_configurable_max_q_len():
+    tok = _DummyTok(has_pad=True)
+    for ch in "Q? ### <<1+1=2>> 2 abcdefghij":
+        tok.encode(ch)
+    codec = LLMLatentCodec(
+        _TinyCausalLM(vocab_size=256, hidden_size=32),
+        _TinyCausalLM(vocab_size=256, hidden_size=32),
+        LLMCodecConfig(model_name="tiny", R=2, d_z=16, max_cot_len=16, chunk_local=False, causal_with_question=True),
+    ).eval()
+    seen_q_lens = []
+    orig_encode = codec.encode_standardized
+
+    def _spy_encode(cot_ids, cot_mask, q_ids=None, q_mask=None):
+        if q_ids is not None:
+            seen_q_lens.append(q_ids.shape[1])
+        return orig_encode(cot_ids, cot_mask, q_ids=q_ids, q_mask=q_mask)
+
+    codec.encode_standardized = _spy_encode
+    gen = CodecTargetCoLaR(
+        llm=_TinyCausalLM(vocab_size=256, hidden_size=32),
+        tokenizer=tok,
+        codec=codec,
+        codec_tokenizer=tok,
+        max_cot_len=16,
+        max_q_len=256,
+    )
+    long_q = " ".join(["abc"] * 45) + "?"
+    out = gen([long_q], ["<<1+1=2>>"], ["2"])
+    assert torch.isfinite(out["total_loss"])
+    assert seen_q_lens and seen_q_lens[0] > 128
+
+

@@ -51,14 +51,14 @@ def _cleanup(device: torch.device) -> None:
         torch.cuda.empty_cache()
 
 
-def refresh_stage1_codec(d: Path, device: torch.device, base_dtype, amp_dtype) -> None:
+def refresh_stage1_codec(d: Path, device: torch.device, base_dtype, amp_dtype, model_name: str = DEFAULT_MODEL) -> None:
     ckpt_p = d / "codec_final.pt"
     metrics_p = d / "codec_metrics.json"
     if not ckpt_p.exists():
         print(f"[skip] missing {ckpt_p}")
         return
-    codec = load_frozen_codec(str(ckpt_p), device, base_dtype, model_name_override=DEFAULT_MODEL)
-    tok = AutoTokenizer.from_pretrained(DEFAULT_MODEL)
+    codec = load_frozen_codec(str(ckpt_p), device, base_dtype, model_name_override=model_name)
+    tok = AutoTokenizer.from_pretrained(model_name)
     if tok.pad_token is None:
         tok.pad_token = tok.eos_token
     prev = json.loads(metrics_p.read_text()) if metrics_p.exists() else {}
@@ -82,7 +82,7 @@ def refresh_stage1_codec(d: Path, device: torch.device, base_dtype, amp_dtype) -
     _cleanup(device)
 
 
-def refresh_stage2_gen(d: Path, device: torch.device, base_dtype) -> None:
+def refresh_stage2_gen(d: Path, device: torch.device, base_dtype, model_name: str = DEFAULT_MODEL) -> None:
     ckpt_p = d / "colar_codec_gen_final.pt"
     if not ckpt_p.exists():
         print(f"[skip] missing {ckpt_p}")
@@ -94,14 +94,14 @@ def refresh_stage2_gen(d: Path, device: torch.device, base_dtype) -> None:
     metrics_p = d / f"metrics_{ds_name}.json"
     prev = json.loads(metrics_p.read_text()) if metrics_p.exists() else {}
 
-    codec = load_frozen_codec(cfg["codec_ckpt"], device, base_dtype, model_name_override=DEFAULT_MODEL)
-    ctok = AutoTokenizer.from_pretrained(DEFAULT_MODEL)
+    codec = load_frozen_codec(cfg["codec_ckpt"], device, base_dtype, model_name_override=model_name)
+    ctok = AutoTokenizer.from_pretrained(model_name)
     if ctok.pad_token is None:
         ctok.pad_token = ctok.eos_token
-    tok = AutoTokenizer.from_pretrained(DEFAULT_MODEL)
+    tok = AutoTokenizer.from_pretrained(model_name)
     tok.add_special_tokens({"pad_token": "[PAD]"})
 
-    base = AutoModelForCausalLM.from_pretrained(DEFAULT_MODEL, dtype=base_dtype)
+    base = AutoModelForCausalLM.from_pretrained(model_name, dtype=base_dtype)
     base.resize_token_embeddings(len(tok))
     base.config.use_cache = False
     base.generation_config.pad_token_id = tok.pad_token_id
@@ -161,7 +161,7 @@ def refresh_stage2_gen(d: Path, device: torch.device, base_dtype) -> None:
     _cleanup(device)
 
 
-def refresh_codi(d: Path, device: torch.device, base_dtype) -> None:
+def refresh_codi(d: Path, device: torch.device, base_dtype, model_name: str = DEFAULT_MODEL) -> None:
     ckpt_p = d / "codi_final.pt"
     if not ckpt_p.exists():
         print(f"[skip] missing {ckpt_p}")
@@ -176,7 +176,7 @@ def refresh_codi(d: Path, device: torch.device, base_dtype) -> None:
 
     mods = [m.strip() for m in str(cfg.get("target_modules", "q_proj,k_proj,v_proj,o_proj,gate_proj,up_proj,down_proj")).split(",") if m.strip()]
     model = build_codi_model(
-        model_name=DEFAULT_MODEL,
+        model_name=model_name,
         device=device,
         base_dtype=base_dtype,
         n_latents=int(cfg.get("n_latents", 6)),
@@ -205,6 +205,7 @@ def refresh_codi(d: Path, device: torch.device, base_dtype) -> None:
 
 def main():
     p = argparse.ArgumentParser(description="Refresh eval-only outputs affected by fixed bugs.")
+    p.add_argument("--model-name", default=DEFAULT_MODEL)
     p.add_argument("--stage1-dirs", nargs="*", default=[])
     p.add_argument("--stage2-dirs", nargs="*", default=[])
     p.add_argument("--codi-dirs", nargs="*", default=[])
@@ -216,11 +217,11 @@ def main():
     base_dtype = amp_dtype if device.type == "cuda" else torch.float32
 
     for path_s in args.stage1_dirs:
-        refresh_stage1_codec(Path(path_s), device, base_dtype, amp_dtype)
+        refresh_stage1_codec(Path(path_s), device, base_dtype, amp_dtype, model_name=args.model_name)
     for path_s in args.stage2_dirs:
-        refresh_stage2_gen(Path(path_s), device, base_dtype)
+        refresh_stage2_gen(Path(path_s), device, base_dtype, model_name=args.model_name)
     for path_s in args.codi_dirs:
-        refresh_codi(Path(path_s), device, base_dtype)
+        refresh_codi(Path(path_s), device, base_dtype, model_name=args.model_name)
 
 
 if __name__ == "__main__":

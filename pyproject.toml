@@ -17,12 +17,21 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-train = ["torch>=2.1"]           # models, generators, training loops (GPU nodes)
+train = ["torch>=2.1", "scipy>=1.10"]  # models, generators, training loops (GPU nodes)
+llm = [
+    "torch>=2.1",
+    "transformers>=4.45",
+    "peft>=0.13",
+    "datasets>=2.20",
+    "accelerate>=0.34",
+    "tqdm>=4.66",
+]
+plot = ["matplotlib>=3.7"]
 dev = ["pytest>=7.0"]
 hub = ["huggingface_hub>=0.26"]
 
 [tool.setuptools.packages.find]
-include = ["dlm*", "reproduce*"]
+include = ["dlm*", "reproduce*", "scripts*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

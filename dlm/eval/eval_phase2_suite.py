@@ -14,6 +14,7 @@ import argparse
 import gc
 import json
 import math
+import os
 import statistics
 import time
 from collections import defaultdict
@@ -214,6 +215,20 @@ def _build_aligned_probe_batch(
     return gold_comp, labels, max_l
 
 
+def _atomic_write_text(path: Path, text: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f"{path.name}.tmp.{os.getpid()}")
+    tmp.write_text(text)
+    tmp.replace(path)
+
+
+def _atomic_torch_save(obj: object, path: Path) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f"{path.name}.tmp.{os.getpid()}")
+    torch.save(obj, tmp)
+    tmp.replace(path)
+
+
 def train_probe_for_scheme(
     model: Phase2CoLaR,
     train_examples: Sequence[GSM8KExample],
@@ -268,7 +283,7 @@ def train_probe_for_scheme(
             if step >= probe_steps:
                 break
 
-    torch.save(probe.state_dict(), probe_ckpt_path)
+    _atomic_torch_save(probe.state_dict(), probe_ckpt_path)
     return probe
 
 
@@ -395,13 +410,34 @@ def benchmark_bs1_latency(
 
 
 def _load_dir_cfg(run_dir: Path) -> Optional[Dict[str, object]]:
-    for name in ("colar_final.pt", "mtp_final.pt", "ckpt_step_3014.pt", "ckpt_step_1507.pt"):
-        p = run_dir / name
+    candidates = [
+        run_dir / "colar_final.pt",
+        run_dir / "mtp_final.pt",
+        run_dir / "colar_codec_gen_final.pt",
+    ] + sorted(run_dir.glob("ckpt_step_*.pt"), reverse=True)
+    for p in candidates:
         if p.exists():
             payload = torch.load(p, map_location="cpu", weights_only=False)
             if "cfg" in payload:
                 return dict(payload["cfg"])
     return None
+
+
+def _collect_snapshot_ckpts(run_dir: Path, final_name: str) -> List[Tuple[int, Path]]:
+    snaps: List[Tuple[int, Path]] = []
+    for p in sorted(
+        run_dir.glob("ckpt_step_*.pt"),
+        key=lambda x: int(x.stem.split("_")[-1]) if x.stem.split("_")[-1].isdigit() else 0,
+    ):
+        stem_num = p.stem.split("_")[-1]
+        if stem_num.isdigit():
+            snaps.append((int(stem_num), p))
+    final_p = run_dir / final_name
+    if final_p.exists():
+        payload = torch.load(final_p, map_location="cpu", weights_only=False)
+        final_step = int(payload.get("step") or (4521 if any(s == 1507 for s, _ in snaps) else (snaps[-1][0] + 1 if snaps else 1)))
+        snaps.append((final_step, final_p))
+    return snaps
 
 
 def aggregate_plan_report(outputs_root: Path) -> str:
@@ -448,7 +484,7 @@ def aggregate_plan_report(outputs_root: Path) -> str:
         accs = [r["acc"] for r in rows]
         lats = [r["n_lat"] for r in rows]
         mean_a = statistics.mean(accs)
-        std_a = statistics.pstdev(accs) if len(accs) > 1 else 0.0
+        std_a = statistics.stdev(accs) if len(accs) > 1 else 0.0
         mean_l = statistics.mean(lats)
         svamp_vals = [r["svamp"] for r in rows if r["svamp"] is not None]
         gh_vals = [r["gsm_hard"] for r in rows if r["gsm_hard"] is not None]
@@ -479,8 +515,8 @@ def aggregate_plan_report(outputs_root: Path) -> str:
         }
 
     report = "\n".join(lines) + "\n"
-    (outputs_root / "phase2_plan_audit_summary.txt").write_text(report)
-    (outputs_root / "phase2_plan_audit_summary.json").write_text(json.dumps(summary_json, indent=2))
+    _atomic_write_text(outputs_root / "phase2_plan_audit_summary.txt", report)
+    _atomic_write_text(outputs_root / "phase2_plan_audit_summary.json", json.dumps(summary_json, indent=2))
     return report
 
 
@@ -515,6 +551,7 @@ def parse_args():
     p.add_argument("--skip-snapshots", action="store_true")
     p.add_argument("--skip-probe", action="store_true")
     p.add_argument("--skip-efficiency", action="store_true")
+    p.add_argument("--skip-aggregate", action="store_true", help="Do not rewrite outputs/phase2_plan_audit_summary.*")
     p.add_argument("--run-dirs", nargs="*", default=None, help="Explicit CoLaR run directories to evaluate instead of full_p2a_*")
     return p.parse_args()
 
@@ -529,8 +566,6 @@ def main():
     base_dtype = (torch.bfloat16 if use_bf16 else torch.float16) if device.type == "cuda" else torch.float32
     root = Path(args.outputs_root)
     splits_cache: Dict[str, Dict[str, Sequence]] = {}
-    splits = load_splits_for_dataset(args.dataset)
-    splits_cache[args.dataset] = splits
 
     if args.run_dirs:
         colar_dirs = [Path(d) for d in args.run_dirs if (Path(d) / "colar_final.pt").exists()]
@@ -549,10 +584,6 @@ def main():
         if cfg is None:
             continue
         ds_name = str(cfg.get("dataset") or args.dataset or "gsm8k").lower()
-        if ds_name not in splits_cache:
-            splits_cache[ds_name] = load_splits_for_dataset(ds_name)
-        ds_splits = splits_cache[ds_name]
-
         need_snap = (not args.skip_snapshots) and not (args.skip_existing and (d / "sample_efficiency.json").exists())
         need_probe = (not args.skip_probe) and not (args.skip_existing and (d / "probe_decomposition.json").exists())
         seed_zero = int(cfg.get("seed", 0)) == 0
@@ -560,6 +591,9 @@ def main():
 
         if not (need_snap or need_probe or need_eff):
             continue
+        if ds_name not in splits_cache:
+            splits_cache[ds_name] = load_splits_for_dataset(ds_name)
+        ds_splits = splits_cache[ds_name]
 
         print(f"\n[suite] Loading Phase2CoLaR for {d.name} (ds={ds_name}) ...")
         mods = [m.strip() for m in str(cfg.get("target_modules", "q_proj,v_proj")).split(",") if m.strip()]
@@ -601,16 +635,15 @@ def main():
 
         if need_snap:
             snaps = []
-            for step_idx in (1507, 3014, 4521):
-                ckpt_p = d / ("colar_final.pt" if step_idx == 4521 else f"ckpt_step_{step_idx}.pt")
-                if not ckpt_p.exists():
-                    continue
+            snap_ckpts = _collect_snapshot_ckpts(d, "colar_final.pt")
+            max_step = max((s for s, _ in snap_ckpts), default=4521)
+            for step_idx, ckpt_p in snap_ckpts:
                 payload = torch.load(ckpt_p, map_location="cpu", weights_only=False)
                 model.load_state_dict(payload["state_dict"], strict=False)
                 res = eval_colar_with_kv(model, ds_splits["test"], batch_size=args.eval_batch_size)
                 snaps.append({
                     "step": step_idx,
-                    "tokens_seen": int(round(tok_3ep * (step_idx / 4521.0))),
+                    "tokens_seen": int(round(tok_3ep * (step_idx / max(1, max_step)))),
                     "answer_accuracy": res["answer_accuracy"],
                     "mean_n_latent_forward": res["mean_n_latent_forward"],
                     "mean_kv_tokens": res["mean_kv_tokens"],
@@ -622,7 +655,7 @@ def main():
             if snaps:
                 eff_out["final_kv_tokens"] = snaps[-1]["mean_kv_tokens"]
                 eff_out["final_kv_kb"] = snaps[-1]["mean_kv_kb"]
-            (d / "sample_efficiency.json").write_text(json.dumps(eff_out, indent=2))
+            _atomic_write_text(d / "sample_efficiency.json", json.dumps(eff_out, indent=2))
 
         final_payload = torch.load(d / "colar_final.pt", map_location="cpu", weights_only=False)
         model.load_state_dict(final_payload["state_dict"], strict=False)
@@ -637,7 +670,7 @@ def main():
             probe_path = probe_dir / f"probe_{scheme}.pt"
             probe = train_probe_for_scheme(model, ds_splits["train"], probe_path, probe_steps=args.probe_steps)
             probe_res = evaluate_colar_probe_on_model(model, probe, ds_splits["test"], batch_size=min(32, args.eval_batch_size))
-            (d / "probe_decomposition.json").write_text(json.dumps(probe_res, indent=2))
+            _atomic_write_text(d / "probe_decomposition.json", json.dumps(probe_res, indent=2))
             dec = probe_res["error_decomposition"]
             fdec = probe_res["free_running_decodability"]
             print(
@@ -664,13 +697,17 @@ def main():
         cfg = _load_dir_cfg(d)
         if cfg is None:
             continue
+        ds_name = str(cfg.get("dataset") or args.dataset or "gsm8k").lower()
         need_snap = (not args.skip_snapshots) and not (args.skip_existing and (d / "sample_efficiency.json").exists())
         seed_zero = int(cfg.get("seed", 0)) == 0
-        need_eff = (not args.skip_efficiency) and seed_zero
+        need_eff = (not args.skip_efficiency) and ds_name == "gsm8k" and seed_zero
         if not (need_snap or need_eff):
             continue
+        if ds_name not in splits_cache:
+            splits_cache[ds_name] = load_splits_for_dataset(ds_name)
+        ds_splits = splits_cache[ds_name]
 
-        print(f"\n[suite] Loading Phase2TokenMTP for {d.name} ...")
+        print(f"\n[suite] Loading Phase2TokenMTP for {d.name} (ds={ds_name}) ...")
         mods = [m.strip() for m in str(cfg.get("target_modules", "q_proj,v_proj")).split(",") if m.strip()]
         model = build_token_mtp_model(
             model_name=args.model_name,
@@ -685,23 +722,22 @@ def main():
         )
         from dlm.train.train_phase2_token_mtp import evaluate_phase2_token_mtp
 
-        tok_key = ("mtp", int(cfg["c"]))
+        tok_key = ("mtp", ds_name, int(cfg["c"]), int(cfg.get("epochs", 3)))
         if tok_key not in tokens_cache:
-            tokens_cache[tok_key] = estimate_mtp_tokens_seen(splits["train"], model, epochs=int(cfg.get("epochs", 3)))
+            tokens_cache[tok_key] = estimate_mtp_tokens_seen(ds_splits["train"], model, epochs=int(cfg.get("epochs", 3)))
         tok_3ep = tokens_cache[tok_key]
 
         if need_snap:
             snaps = []
-            for step_idx in (1507, 3014, 4521):
-                ckpt_p = d / ("mtp_final.pt" if step_idx == 4521 else f"ckpt_step_{step_idx}.pt")
-                if not ckpt_p.exists():
-                    continue
+            snap_ckpts = _collect_snapshot_ckpts(d, "mtp_final.pt")
+            max_step = max((s for s, _ in snap_ckpts), default=4521)
+            for step_idx, ckpt_p in snap_ckpts:
                 payload = torch.load(ckpt_p, map_location="cpu", weights_only=False)
                 model.load_state_dict(payload["state_dict"], strict=False)
-                res = evaluate_phase2_token_mtp(model, splits["test"], batch_size=args.eval_batch_size)
+                res = evaluate_phase2_token_mtp(model, ds_splits["test"], batch_size=args.eval_batch_size)
                 snaps.append({
                     "step": step_idx,
-                    "tokens_seen": int(round(tok_3ep * (step_idx / 4521.0))),
+                    "tokens_seen": int(round(tok_3ep * (step_idx / max(1, max_step)))),
                     "answer_accuracy": res["answer_accuracy"],
                     "mean_n_latent_forward": res["mean_n_latent_forward"],
                     "mean_kv_tokens": res["mean_kv_tokens"],
@@ -712,13 +748,13 @@ def main():
             if snaps:
                 eff_out["final_kv_tokens"] = snaps[-1]["mean_kv_tokens"]
                 eff_out["final_kv_kb"] = snaps[-1]["mean_kv_kb"]
-            (d / "sample_efficiency.json").write_text(json.dumps(eff_out, indent=2))
+            _atomic_write_text(d / "sample_efficiency.json", json.dumps(eff_out, indent=2))
 
         if need_eff:
             final_payload = torch.load(d / "mtp_final.pt", map_location="cpu", weights_only=False)
             model.load_state_dict(final_payload["state_dict"], strict=False)
             efficiency_rows[f"token_mtp_c{cfg['c']}"] = benchmark_bs1_latency(
-                model, splits["test"][: args.n_eff_samples], is_mtp=True
+                model, ds_splits["test"][: args.n_eff_samples], is_mtp=True
             )
 
         del model
@@ -727,7 +763,7 @@ def main():
             torch.cuda.empty_cache()
 
     if efficiency_rows:
-        (root / "efficiency_profile_p2.json").write_text(json.dumps(efficiency_rows, indent=2))
+        _atomic_write_text(root / "efficiency_profile_p2.json", json.dumps(efficiency_rows, indent=2))
         eff_lines = [
             "=====================================================================================",
             f" Phase 2 Efficiency Telemetry (bs=1, N={args.n_eff_samples} GSM8K Test Examples)",
@@ -741,11 +777,12 @@ def main():
                 f"{row['mean_kv_tokens']:<10.1f} | {row['mean_kv_kb']:<10.1f} | {row['peak_vram_mb']:.1f}"
             )
         eff_lines.append("=====================================================================================")
-        (root / "efficiency_profile_p2.txt").write_text("\n".join(eff_lines) + "\n")
+        _atomic_write_text(root / "efficiency_profile_p2.txt", "\n".join(eff_lines) + "\n")
         print("\n" + "\n".join(eff_lines))
 
-    report = aggregate_plan_report(root)
-    print("\n" + report)
+    if not args.run_dirs and not args.skip_aggregate:
+        report = aggregate_plan_report(root)
+        print("\n" + report)
 
 
 if __name__ == "__main__":
