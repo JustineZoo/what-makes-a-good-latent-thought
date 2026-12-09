@@ -10,7 +10,7 @@ from typing import Dict, List, Sequence, Tuple
 
 import torch
 import torch.nn.functional as F
-from torch.utils.data import DataLoader
+from torch.utils.data import DataLoader, Dataset
 
 from dlm.data.gsm8k_aug import GSM8KExample, load_gsm8k_aug_splits
 from dlm.eval.colar_probe import (
@@ -25,13 +25,31 @@ from dlm.eval.colar_probe import (
 from dlm.eval.gsm8k_metrics import extract_steps, nums_equal
 
 
-def compute_step_token_spans(steps: Sequence[str], tokenizer) -> List[Tuple[int, int]]:
-    """Return [start_tok, end_tok) token spans matching `' '.join(steps)` tokenization."""
+class _NewlineTraceDataset(Dataset):
+    """Exact match to official CoLaR's `\"\\n\".join(ex.steps)` step tokenization."""
+
+    def __init__(self, examples: Sequence[GSM8KExample], tokenizer, max_cot_len: int = 192):
+        self.items = []
+        for ex in examples:
+            trace_str = "\n".join(s.strip() for s in ex.steps if s.strip())
+            t_ids = tokenizer.encode(trace_str, add_special_tokens=False)[:max_cot_len]
+            if t_ids:
+                self.items.append((t_ids, ex))
+
+    def __len__(self) -> int:
+        return len(self.items)
+
+    def __getitem__(self, idx: int):
+        return self.items[idx]
+
+
+def compute_step_token_spans(steps: Sequence[str], tokenizer, sep: str = " ") -> List[Tuple[int, int]]:
+    """Return [start_tok, end_tok) token spans matching `sep.join(steps)` tokenization."""
     clean = [s.strip() for s in steps if s and s.strip()]
     spans: List[Tuple[int, int]] = []
     prev_len = 0
     for idx in range(len(clean)):
-        prefix_ids = tokenizer.encode(" ".join(clean[: idx + 1]), add_special_tokens=False)
+        prefix_ids = tokenizer.encode(sep.join(clean[: idx + 1]), add_special_tokens=False)
         end_len = len(prefix_ids)
         spans.append((prev_len, end_len))
         prev_len = end_len
@@ -82,6 +100,7 @@ def score_steps_split_vs_whole(
     examples: Sequence[GSM8KExample],
     tokenizer,
     c: int,
+    sep: str = " ",
 ) -> Dict[str, object]:
     """Compute crossing fraction plus exact per-step accuracy for split vs. whole steps."""
     tot_chunks, cross_chunks = 0, 0
@@ -95,7 +114,7 @@ def score_steps_split_vs_whole(
     for pred_str, ex in zip(pred_texts, examples):
         gold_parsed = extract_steps(ex.steps)
         pred_parsed = extract_steps(pred_str)
-        spans = compute_step_token_spans(ex.steps, tokenizer)
+        spans = compute_step_token_spans(ex.steps, tokenizer, sep=sep)
         info = classify_steps_against_chunks(spans, c=c)
         tot_chunks += info["n_chunks"]
         cross_chunks += info["n_crossing_chunks"]
@@ -155,7 +174,7 @@ def train_or_load_probe(
         return probe
 
     probe_path.parent.mkdir(parents=True, exist_ok=True)
-    ds = ProbeTraceDataset(list(train_examples), tok, max_cot_len=192)
+    ds = _NewlineTraceDataset(list(train_examples), tok, max_cot_len=192) if unified_probe else ProbeTraceDataset(list(train_examples), tok, max_cot_len=192)
     loader = DataLoader(ds, batch_size=batch_size, shuffle=True, collate_fn=make_probe_collate(tok.pad_token_id), drop_last=True)
     opt = torch.optim.AdamW(probe.parameters(), lr=lr, weight_decay=0.01)
     step = 0
@@ -221,21 +240,27 @@ def main():
     ]
 
     for c in args.factors:
-        probe_suffix = "_3l_untied" if args.legacy_3l_untied else "_4l_tied"
+        unified = not args.legacy_3l_untied
+        probe_suffix = "_4l_tied" if unified else "_3l_untied"
+        probe_path = Path(args.probe_dir) / f"probe_c{c}{probe_suffix}.pt"
+        if unified and not probe_path.exists():
+            alt_unified = Path("outputs/track_a_unified_probe") / f"probe_c{c}.pt"
+            if alt_unified.exists():
+                probe_path = alt_unified
         probe = train_or_load_probe(
             colar_model,
             splits["train"],
-            Path(args.probe_dir) / f"probe_c{c}{probe_suffix}.pt",
+            probe_path,
             c,
             args.probe_steps,
             args.batch_size,
             args.lr,
             device,
-            unified_probe=not args.legacy_3l_untied,
+            unified_probe=unified,
         )
         probe.eval()
         colar_model.model_kwargs.latent_generation_config.compression_factor = c
-        ds = ProbeTraceDataset(splits["test"], tok, max_cot_len=192)
+        ds = _NewlineTraceDataset(splits["test"], tok, max_cot_len=192) if unified else ProbeTraceDataset(splits["test"], tok, max_cot_len=192)
         loader = DataLoader(ds, batch_size=args.batch_size, shuffle=False, collate_fn=make_probe_collate(tok.pad_token_id))
 
         recon_strs, tf_strs, fr_strs, all_exs = [], [], [], []
@@ -259,9 +284,10 @@ def main():
             fr_strs.extend(tok.decode(x, skip_special_tokens=True) for x in f_ids)
             all_exs.extend(batch["examples"])
 
-        res_recon = score_steps_split_vs_whole(recon_strs, all_exs, tok, c)
-        res_tf = score_steps_split_vs_whole(tf_strs, all_exs, tok, c)
-        res_fr = score_steps_split_vs_whole(fr_strs, all_exs, tok, c)
+        sep = "\n" if unified else " "
+        res_recon = score_steps_split_vs_whole(recon_strs, all_exs, tok, c, sep=sep)
+        res_tf = score_steps_split_vs_whole(tf_strs, all_exs, tok, c, sep=sep)
+        res_fr = score_steps_split_vs_whole(fr_strs, all_exs, tok, c, sep=sep)
         reports[f"c={c}"] = {"recon": res_recon, "teacher_forced": res_tf, "free_running": res_fr}
 
         def _fmt(v):

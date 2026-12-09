@@ -4,13 +4,13 @@ from __future__ import annotations
 import argparse
 import gc
 import json
+import os
 from pathlib import Path
 from typing import Dict, List
 
 import torch
-from peft import LoraConfig, TaskType, get_peft_model
-from transformers import AutoModelForCausalLM, AutoTokenizer
 
+from dlm.data.gsm8k_aug import load_gsm8k_aug_splits
 from dlm.data.prontoqa_nl import load_prontoqa_nl_split
 from dlm.data.prosqa import load_prosqa_split
 from dlm.models.codec_colar_gen import CodecTargetCoLaR
@@ -33,16 +33,25 @@ def _detect_dataset(dir_name: str, cfg: Dict[str, object]) -> str:
     return "gsm8k"
 
 
-def _load_logic_splits(dataset: str, cfg: Dict[str, object]):
+def _load_splits(dataset: str, cfg: Dict[str, object]):
     if dataset == "prontoqa":
         return {
             "validation": load_prontoqa_nl_split("valid", local_path=str(cfg.get("prontoqa_val", "data/prontoqa/prontoqa_valid.json"))),
             "test": load_prontoqa_nl_split("test", local_path=str(cfg.get("prontoqa_test", "data/prontoqa/prontoqa_test.json"))),
         }
-    return {
-        "validation": load_prosqa_split("valid", local_path=str(cfg.get("prosqa_val", "data/prosqa/prosqa_valid.json"))),
-        "test": load_prosqa_split("test", local_path=str(cfg.get("prosqa_test", "data/prosqa/prosqa_test.json"))),
-    }
+    if dataset == "prosqa":
+        return {
+            "validation": load_prosqa_split("valid", local_path=str(cfg.get("prosqa_val", "data/prosqa/prosqa_valid.json"))),
+            "test": load_prosqa_split("test", local_path=str(cfg.get("prosqa_test", "data/prosqa/prosqa_test.json"))),
+        }
+    return load_gsm8k_aug_splits(mode="cot", seed=int(cfg.get("seed", 0)))
+
+
+def _atomic_write_text(path: Path, text: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f"{path.name}.tmp.{os.getpid()}")
+    tmp.write_text(text)
+    tmp.replace(path)
 
 
 def _cleanup(device: torch.device) -> None:
@@ -52,6 +61,8 @@ def _cleanup(device: torch.device) -> None:
 
 
 def refresh_stage1_codec(d: Path, device: torch.device, base_dtype, amp_dtype, model_name: str = DEFAULT_MODEL) -> None:
+    from transformers import AutoTokenizer
+
     ckpt_p = d / "codec_final.pt"
     metrics_p = d / "codec_metrics.json"
     if not ckpt_p.exists():
@@ -63,14 +74,14 @@ def refresh_stage1_codec(d: Path, device: torch.device, base_dtype, amp_dtype, m
         tok.pad_token = tok.eos_token
     prev = json.loads(metrics_p.read_text()) if metrics_p.exists() else {}
     ds_name = _detect_dataset(d.name, prev)
-    splits = _load_logic_splits(ds_name, prev)
+    splits = _load_splits(ds_name, prev)
 
     dev_m = evaluate_chunk_local_ceiling(codec, tok, splits["validation"], device, 16, amp_dtype)
     test_m = evaluate_chunk_local_ceiling(codec, tok, splits["test"], device, 16, amp_dtype)
     prev["dev_ceiling"] = dev_m
     prev["test_ceiling"] = test_m
     prev["gate_passed"] = bool(dev_m["step_exact_accuracy"] >= float(prev.get("gate_threshold", 0.95)))
-    metrics_p.write_text(json.dumps(prev, indent=2))
+    _atomic_write_text(metrics_p, json.dumps(prev, indent=2))
     dec = test_m["decodability"]
     print(
         f"[stage1 {d.name}] Dev StepExact={dev_m['step_exact_accuracy']*100:.2f}% | "
@@ -83,6 +94,9 @@ def refresh_stage1_codec(d: Path, device: torch.device, base_dtype, amp_dtype, m
 
 
 def refresh_stage2_gen(d: Path, device: torch.device, base_dtype, model_name: str = DEFAULT_MODEL) -> None:
+    from peft import LoraConfig, TaskType, get_peft_model
+    from transformers import AutoModelForCausalLM, AutoTokenizer
+
     ckpt_p = d / "colar_codec_gen_final.pt"
     if not ckpt_p.exists():
         print(f"[skip] missing {ckpt_p}")
@@ -90,7 +104,7 @@ def refresh_stage2_gen(d: Path, device: torch.device, base_dtype, model_name: st
     ck = torch.load(ckpt_p, map_location="cpu", weights_only=False)
     cfg = ck["cfg"]
     ds_name = _detect_dataset(d.name, cfg)
-    splits = _load_logic_splits(ds_name, cfg)
+    splits = _load_splits(ds_name, cfg)
     metrics_p = d / f"metrics_{ds_name}.json"
     prev = json.loads(metrics_p.read_text()) if metrics_p.exists() else {}
 
@@ -107,7 +121,8 @@ def refresh_stage2_gen(d: Path, device: torch.device, base_dtype, model_name: st
     base.generation_config.pad_token_id = tok.pad_token_id
     base.generation_config.eos_token_id = tok.eos_token_id
 
-    mods = [m.strip() for m in cfg["target_modules"].split(",") if m.strip()]
+    mods_str = str(cfg.get("target_modules", "q_proj,k_proj,v_proj,o_proj,gate_proj,up_proj,down_proj"))
+    mods = [m.strip() for m in mods_str.split(",") if m.strip()]
     lcfg = LoraConfig(
         task_type=TaskType.CAUSAL_LM,
         r=int(cfg["lora_r"]),
@@ -122,40 +137,44 @@ def refresh_stage2_gen(d: Path, device: torch.device, base_dtype, model_name: st
         codec=codec,
         codec_tokenizer=ctok,
         max_cot_len=codec.cfg.max_cot_len,
+        max_q_len=int(cfg.get("max_q_len", 512)),
     ).to(device)
     model.load_state_dict(ck["state_dict"], strict=False)
 
+    max_lat_fwd = int(cfg.get("max_n_latent_forward", 160 if codec.cfg.R == 1 else 64))
     res = evaluate_codec_colar_gen(
         model,
         splits["test"],
         batch_size=int(cfg.get("eval_batch_size", 16)),
-        max_n_latent_forward=int(cfg.get("max_n_latent_forward", 64)),
+        max_n_latent_forward=max_lat_fwd,
         eval_teacher_forced=True,
     )
     for k in ("updates", "batch_size", "tokens_seen"):
         if k in prev:
             res[k] = prev[k]
-    metrics_p.write_text(json.dumps(res, indent=2))
+    _atomic_write_text(metrics_p, json.dumps(res, indent=2))
 
     tf_step = res["teacher_forced_trace"]["step_exact_accuracy"] * 100.0
     fr_trace = res["codec_decoded_trace"]
     dec_m = res.get("decodability", {})
     c_strat = getattr(codec.cfg, "chunk_strategy", "fixed")
+    causal_q = getattr(codec.cfg, "causal_with_question", False)
     scope = (
         f"compute_aware({getattr(codec.cfg, 'c_expr', 12)},{getattr(codec.cfg, 'c_res', 4)})"
         if c_strat == "compute_aware"
-        else ("chunk_local" if codec.cfg.chunk_local else "causal")
+        else ("chunk_local" if codec.cfg.chunk_local else ("causal_with_q" if causal_q else "causal"))
     )
-    ds_label = "ProsQA" if ds_name == "prosqa" else "ProntoQA"
+    ds_label = {"prosqa": "ProsQA", "prontoqa": "ProntoQA"}.get(ds_name, "GSM8K")
     summary = (
-        f"Codec ({scope}) + CoLaR Generator (R={codec.cfg.R}, ds={ds_name}, seed={cfg.get('seed', 0)}, mods={cfg['target_modules']})\n"
+        f"Codec ({scope}) + CoLaR Generator (R={codec.cfg.R}, ds={ds_name}, seed={cfg.get('seed', 0)}, mods={mods_str})\n"
         f"Budget             : Updates={res.get('updates', 0)} | Batch={res.get('batch_size', 256)} | Tokens={res.get('tokens_seen', 0):,}\n"
         f"{ds_label} Test E2E Ans: {res['answer_accuracy']*100:.2f}% (#L={res['mean_n_latent_forward']:.2f}, KV={res['mean_kv_tokens']:.1f} tok / {res['mean_kv_kb']:.1f} KB, Lat={res['ms_per_sample']:.1f} ms/ex)\n"
         f"{ds_label} Trace Steps : TF Step={tf_step:.2f}% | FR Step={fr_trace['step_exact_accuracy']*100:.2f}% | StepFullDecod={dec_m.get('full_step_decodability', 0.0)*100:.2f}% | ProbAllSteps={dec_m.get('problem_full_step_decodability', 0.0)*100:.2f}% | ValidStep={dec_m.get('valid_step_rate', 0.0)*100:.2f}% | FR Errors={fr_trace['error_type_counts']}\n"
         f"Pass Gate (~>=50%) : {'PASS' if res['answer_accuracy'] >= 0.48 else 'FAIL'}\n"
     )
-    (d / "summary.txt").write_text(summary)
-    (d.parent / f"{d.name}.txt").write_text(summary)
+    _atomic_write_text(d / "summary.txt", summary)
+    if d.parent.name == "outputs":
+        _atomic_write_text(d.parent / f"{d.name}.txt", summary)
     print(f"[stage2 {d.name}] {ds_label} E2E={res['answer_accuracy']*100:.2f}% | ValidStep={dec_m.get('valid_step_rate', 0.0)*100:.2f}% | StepVal={dec_m.get('step_value_decodability', 0.0)*100:.2f}%", flush=True)
     del model, llm, base, codec
     _cleanup(device)
@@ -172,7 +191,7 @@ def refresh_codi(d: Path, device: torch.device, base_dtype, model_name: str = DE
     if ds_name not in ("prontoqa", "prosqa"):
         print(f"[skip] refresh_codi supports prontoqa/prosqa logic checkpoints (got {ds_name} for {d.name})")
         return
-    splits = _load_logic_splits(ds_name, cfg)
+    splits = _load_splits(ds_name, cfg)
 
     mods = [m.strip() for m in str(cfg.get("target_modules", "q_proj,k_proj,v_proj,o_proj,gate_proj,up_proj,down_proj")).split(",") if m.strip()]
     model = build_codi_model(

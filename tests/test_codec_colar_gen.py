@@ -578,7 +578,18 @@ def test_codec_colar_gen_contiguous_mask_decode_eos_and_gate(tmp_path):
     assert torch.allclose(z_b[0, : int(n0.item())], z0[0, : int(n0.item())], atol=1e-5)
 
     # 3. Gate enforcement in load_frozen_codec (checked before loading HF/PEFT backbone)
+    import importlib.util
+    from pathlib import Path
     from dlm.train.train_llm_generator import load_frozen_codec
+
+    mod_path = Path(__file__).resolve().parents[1] / "scripts" / "refresh_affected_evals.py"
+    if mod_path.exists():
+        spec = importlib.util.spec_from_file_location("refresh_affected_evals", mod_path)
+        assert spec and spec.loader
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        assert mod._detect_dataset("local_colar_gen_r1_s0", {}) == "gsm8k"
+        assert mod._detect_dataset("m3_prosqa_rb_gen_15ep_s0", {}) == "prosqa"
 
     bad_ckpt = tmp_path / "failed_codec.pt"
     torch.save({"cfg": {"model_name": "tiny", "R": 2, "d_z": 16}, "state_dict": {}, "gate_passed": False}, bad_ckpt)
