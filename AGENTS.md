@@ -15,24 +15,27 @@ The canonical research plan lives in the user's **Research** notebook accessed t
 
 ---
 
-## 2. Plan Adherence & Verification Protocol
+## 2. Mandatory Change, Submission & Bug-Freeness Audit Gate
 
-Every code change, job audit, or submission must be checked against the active markdown plan:
+Every time code or tests are added or modified, a new script or `.sbatch` pipeline is queued, or any new experiment/analysis is performed, run a thorough **bug-freeness and plan-adherence audit** before proceeding or submitting GPU work. Keep this check end-to-end and domain-general rather than assuming past fixes still hold:
 
-1. **Check track status before acting:**
+1. **Check track status against the active plan:**
    - Separate work into **Active**, **Parallel / Low-cost**, **Gated** (requires an upstream pass criterion), and **Paused**.
    - Never launch gated downstream sweeps before the upstream gate passes unless explicitly instructed.
-   - When primary runs are executing or waiting on scarce GPUs, check whether non-conflicting parallel tracks (e.g., data audits, mechanism controls, probe fixes, or smaller-GPU runs) can run simultaneously on idle resources.
-2. **Audit recipe & implementation compliance line-by-line:**
-   - **Data & tokenization:** Verify dataset splits, prompt/target formatting, step delimiters, and whether variants unintentionally alter token content or sequence length.
+   - When primary runs are executing or waiting on scarce GPUs, check whether non-conflicting parallel tracks (e.g., data/shortcut audits, mechanism controls, unified probes, or smaller-GPU baselines) can run simultaneously on idle resources.
+2. **Audit recipe & plan compliance line-by-line (verbatim from NotebookLM):**
+   - **Data & tokenization:** Verify dataset splits, prompt/target formatting, step delimiters, special tokens / BPE merge behavior, and whether variants unintentionally alter token content or sequence length.
    - **Model & architecture:** Verify conditioning scope (e.g., chunk-local vs. causal vs. full-trace), LoRA `target_modules` / rank / alpha, latent projections, and head architecture.
-   - **Training & budget:** Verify base model, epochs/steps, effective vs. micro batch size, learning rate, precision, and seeds (`>= 3` training seeds for cited tables; label training-seed vs. eval-seed spread).
-   - **Gates & outputs:** Verify reconstruction gates are actually checked (some training scripts save checkpoints and exit `0` even on gate failure), and ensure output/summary paths do not overwrite earlier experiments.
-   - **Evaluation protocol:** Verify required metrics (ceiling, TF, FR, E2E, error breakdowns, `#L`, KV cache, latency) and splits (dev vs. official test vs. OOD).
-3. **Testing & Logging:**
-   - Maintain backward compatibility with saved checkpoints when extending model/training flags.
-   - Run targeted `pytest` tests locally (and on `aida` when touching remote code) before submitting GPU jobs.
-   - Record completed results and updated conclusions in `results_log.md` (changelog, tables, and claim ledger), and keep results synced between `aida` and the local workspace.
+   - **Training & budget:** Verify base model, epochs/updates, effective vs. micro batch size, learning rate / schedule, precision (`bf16`/`fp16`/`fp32`), and seeds (`>= 3` training seeds for cited tables; label training-seed vs. eval-seed spread).
+   - **Gates & outputs:** Verify reconstruction/validation gates are actually enforced (`ExitCode` != `0` or skip guard on gate failure, since some trainers save checkpoints even when failing), and ensure output/log paths are unique and never clobber earlier runs.
+   - **Evaluation protocol:** Verify required metrics (ceiling, TF, FR, E2E, decodability, error breakdowns, `#L`, KV cache, `bs=1` + batched latency) and splits (dev vs. official test vs. OOD).
+3. **Audit end-to-end bug-freeness across all touched & invoked paths:**
+   - **Batching, shapes, padding & RoPE/positions:** Verify `B > 1` batched execution matches `bs=1`, left/right padding masks are honored, explicit `position_ids` are derived from attention masks, KV caches align, and active-length / stopping-token slicing excludes trailing PAD/dummy steps from loss, generation, and probes.
+   - **Leakage & shortcuts:** Verify no future-token leakage in encoders/compressors, proper target masking in losses, and shortcut resistance on logic/synthetic benchmarks.
+   - **Numeric precision & string/regex parsing:** Verify zero sequence truncation (`max_len` / `max_cot_len` comfortably above dataset max lengths), exact/high-precision numeric formatting and tolerance checks (no scientific-notation truncation), and exact step/answer normalization across train/val/test/OOD.
+   - **Checkpoints, resuming, caches & offline safety:** Verify backward compatibility when loading older checkpoints, safe `resume_latest.pt` state restoration, complete cache keys (capturing variant, epochs, tokenization, and pooling flags), `mkdir(parents=True, exist_ok=True)` on output paths, and offline cluster cache flags (`HF_HUB_OFFLINE=1`, `HF_DATASETS_OFFLINE=1`) where needed.
+   - **Parallel & Slurm script safety:** Verify `.sbatch` scripts write to disjoint output/probe cache paths (no parallel write collisions), pass all required flags identically to Python entrypoints, activate the right env/model mirrors, and wire `--dependency=afterok` / resume chains properly.
+   - **Test suite gate:** Add or update targeted `pytest` tests covering new behavior or failure modes, and run `pytest -q` locally **and** on `aida` after syncing before queuing any GPU run.
 
 ---
 
@@ -40,12 +43,10 @@ Every code change, job audit, or submission must be checked against the active m
 
 Compute runs execute on the Cornell CAC Slurm cluster via `ssh aida` (repository typically at `~/what-makes-a-good-latent-thought`).
 
-1. **Sync explicitly:** Local workspace edits do **not** automatically appear on `aida`. Before launching or auditing remote runs:
-   - Check checksums (`md5sum`) or `git status` when verifying what a running job actually executed.
-   - Sync updated scripts/tests/sbatch files explicitly with `scp` or `rsync`.
+1. **Sync & verify checksums before acting:** Local workspace edits do **not** automatically appear on `aida`. Always sync updated files explicitly (`scp`/`rsync`) and verify `md5sum` parity (and `git status`) before launching jobs or auditing what a running job executed.
 2. **Never run heavy compute on the login node:**
    - Use `sbatch` for training/evals and `srun` for quick CPU/data checks.
-   - Follow existing `.sbatch` headers in the repo for environment setup (CUDA module loading, virtualenv activation, scratch/mirror model paths, `PYTHONUNBUFFERED=1`, and allocator flags).
+   - Follow existing `.sbatch` headers in the repo for environment setup (CUDA module loading, virtualenv activation, scratch/mirror model paths, `PYTHONUNBUFFERED=1`, offline env vars, and allocator flags).
 3. **Inspect cluster capacity before submitting:**
    - Check `sinfo -N -o '%N %P %T %G %m %e'`, `scontrol show node <node>` (`CfgTRES` vs. `AllocTRES`), and `squeue` to see which GPUs/MIG slices/CPU nodes are actually free or congested.
    - **Match `--gres` to VRAM needs:** Always specify the required GPU type (e.g., `--gres=gpu:a100:1` or `gpu:3g.40gb:1` for multi-model/BF16 LLM jobs; `--gres=gpu:v100:1` for synthetic runs, probes, or single-LLM 16 GB-compatible runs). Requesting generic `gpu:1` risks landing on a 16 GB V100 and OOMing.
@@ -53,4 +54,15 @@ Compute runs execute on the Cornell CAC Slurm cluster via `ssh aida` (repository
 4. **Dependencies & Monitoring:**
    - Chain multi-stage pipelines with `sbatch --parsable` and `--dependency=afterok:<jobid>`.
    - Monitor with `squeue -u $USER`, `sacct -S today -u $USER`, `scontrol show job <id>` (to diagnose `Reason` / backfill ETA), and tail both `logs/*.out` and `logs/*.err`.
-   - Treat a job as truly passed only after checking `ExitCode 0:0`, `.err` logs, and the produced `metrics*.json` / gate status.
+   - Treat a job as truly passed only after checking `ExitCode 0:0`, `.err` logs, and the produced `metrics*.json` / `probe_decomposition.json` / `efficiency*.json` / gate status.
+
+---
+
+## 4. Four-Way Synchronization Invariant
+
+Keep all four artifacts continuously synchronized at the end of every coding change, script addition, or completed experiment check:
+
+1. **Local dev repo (`/home/justin/what-makes-a-good-latent-thought`):** All code, tests, `.sbatch` scripts, `AGENTS.md`, and `results_log.md` live here; commit intentional changes cleanly (never stage local scratch/packaging/plot clutter) and push to `origin main`.
+2. **Clean public repo (`/home/justin/good-latent-thought`):** Port shared code/tests/scripts/configs with cluster-specific paths, `.sbatch` scripts, internal tracking files, and `results_log.md` kept excluded/stripped; update `README.md` with verified results, verify `pytest -q`, commit, and push to `origin main`.
+3. **Remote cluster (`aida:~/what-makes-a-good-latent-thought`):** Mirror all updated Python source, tests, `.sbatch` scripts, `AGENTS.md`, and `results_log.md` with exact `md5sum` parity.
+4. **Canonical log (`results_log.md`):** Record every verified result (`Changelog`, `Tables`, and `Claim Ledger`) in both the local dev repo and `aida`, keeping numbers identical across `results_log.md`, `good-latent-thought/README.md`, and actual cluster JSON outputs.
