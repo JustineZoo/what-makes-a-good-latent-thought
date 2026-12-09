@@ -1,6 +1,8 @@
 # Results Log
 
 ## Changelog
+- **2026-12-08 (PM3 — Legacy Table C.2 `Phase 1a` + 2-mod `CoLaR c=5` Post-Fix `GSM-Hard` Re-Score — `1106886`, `ExitCode 0:0`, `14m 35s`):**
+  - Re-scored all 15 previously stale `GSM-Hard` (`n=1,319`) checkpoints on `aida` V100 under fixed `dlm/data/ood_math.py`: **`Phase 1a CoT`** **`15.31 ± 0.75%`** (`16.15, 15.09, 14.71%`; `ddof=0: 0.61%`), **`Phase 1a No-CoT`** **`7.46 ± 0.12%`** (`7.43, 7.58, 7.35%`; `ddof=0: 0.09%`), 2-mod **`CoLaR c=5`** **`2.53 ± 0.16%`** (`2.65, 2.35, 2.58%`), 2-mod **`CoLaR + C1 c'=6`** **`2.60 ± 0.76%`** (`2.88, 1.74, 3.18%`), and 2-mod **`CoLaR + C1 + C2 c'=6`** **`2.40 ± 0.27%`** (`2.43, 2.12, 2.65%`) — making 100% of Appendix C.2 post-fix.
 - **2026-12-08 (PM2 — Track A Table 4, M2 `CoLaR c=4/5`, `Route A`, and `M1 local_r1` post-fix `GSM-Hard` completed):**
   - **Track A Table 4 (`C1 identical-tokens c=2, 3`, 12 checkpoints — `1106867`, `1106868`, `ExitCode 0:0`):** Post-fix `GSM-Hard`: `colar --identical-tokens` `c=2` **`6.39 ± 0.31%`** (`6.22, 6.75, 6.22`); `colar_c1` `c=2` **`6.85 ± 0.24%`** (`6.67, 6.75, 7.13`); `colar --identical-tokens` `c=3` **`4.65 ± 0.49%`** (`4.17, 4.62, 5.16`); `colar_c1` `c=3` **`4.45 ± 0.19%`** (`4.25, 4.62, 4.47`).
   - **M2 `CoLaR c=4, c=5`, `Route A`, & `M1 R=1` (`1106855`, `1106857`, `1106862`, `1106874`):** M2 `CoLaR c=4` `GSM-Hard` **`6.19 ± 0.04%`** (`6.14, 6.22, 6.22`); M2 `CoLaR c=5` **`5.56 ± 0.46%`** (`5.46, 5.16, 6.07`); `Route A λ=0.10` **`5.38%`**; `Route A λ=0.50` **`5.08%`**; `M1 local_colar_gen_r1_s0` **`10.77%`**; `M1 causal_q_colar_gen_r1_s0` **`11.68%`** — **100% of cited results across all tables now verified post-fix**.
