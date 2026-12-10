@@ -15,9 +15,9 @@ The canonical research plan lives in the user's **Research** notebook accessed t
 
 ---
 
-## 2. Mandatory Change, Submission & Bug-Freeness Audit Gate
+## 2. Automatic, Unconditional Pre-Submission & Bug-Freeness Audit Gate
 
-Every time code or tests are added or modified, a new script or `.sbatch` pipeline is queued, or any new experiment/analysis is performed, run a thorough **bug-freeness and plan-adherence audit** before proceeding or submitting GPU work. Keep this check end-to-end and domain-general rather than assuming past fixes still hold:
+**Run this audit automatically and unconditionally — without waiting for the user to ask — before adding or queuing ANY `sbatch`/`srun` job, invoking an existing script on a new `--dataset`/`--mode`/model combination, or committing code/test edits.** Never run `sbatch` first and audit afterward; treat any untouched script/dataset/mode pairing as unverified until audited end-to-end:
 
 1. **Check track status against the active plan:**
    - Separate work into **Active**, **Parallel / Low-cost**, **Gated** (requires an upstream pass criterion), and **Paused**.
@@ -32,10 +32,10 @@ Every time code or tests are added or modified, a new script or `.sbatch` pipeli
 3. **Audit end-to-end bug-freeness across all touched & invoked paths:**
    - **Batching, shapes, padding & RoPE/positions:** Verify `B > 1` batched execution matches `bs=1`, left/right padding masks are honored, explicit `position_ids` are derived from attention masks, KV caches align, and active-length / stopping-token slicing excludes trailing PAD/dummy steps from loss, generation, and probes.
    - **Leakage & shortcuts:** Verify no future-token leakage in encoders/compressors, proper target masking in losses, and shortcut resistance on logic/synthetic benchmarks.
-   - **Numeric precision & string/regex parsing:** Verify zero sequence truncation (`max_len` / `max_cot_len` comfortably above dataset max lengths), exact/high-precision numeric formatting and tolerance checks (no scientific-notation truncation), and exact step/answer normalization across train/val/test/OOD.
+   - **Numeric precision & string/regex parsing:** Verify zero sequence truncation **on the actual target dataset/split being queued** (measure real tokenized lengths and check `max_len`, `max_cot_len`, `max_q_len`, and `max_new_tokens` against them rather than assuming an earlier dataset's lengths transfer), exact/high-precision numeric formatting and tolerance checks (no scientific-notation truncation), and exact step/answer normalization across train/val/test/OOD.
    - **Checkpoints, resuming, caches & offline safety:** Verify backward compatibility when loading older checkpoints, safe `resume_latest.pt` state restoration, complete cache keys (capturing variant, epochs, tokenization, and pooling flags), `mkdir(parents=True, exist_ok=True)` on output paths, and offline cluster cache flags (`HF_HUB_OFFLINE=1`, `HF_DATASETS_OFFLINE=1`) where needed.
-   - **Parallel & Slurm script safety:** Verify `.sbatch` scripts write to disjoint output/probe cache paths (no parallel write collisions), pass all required flags identically to Python entrypoints, activate the right env/model mirrors, and wire `--dependency=afterok` / resume chains properly.
-   - **Test suite gate:** Add or update targeted `pytest` tests covering new behavior or failure modes, and run `pytest -q` locally **and** on `aida` after syncing before queuing any GPU run.
+   - **Parallel & Slurm script safety:** Read every invoked training, post-eval, probe, and `.sbatch` entrypoint end-to-end for the specific `(script × dataset × mode)` pair being queued; verify `.sbatch` scripts write to disjoint output/probe cache paths (no parallel write collisions), pass all required flags identically to Python entrypoints, activate the right env/model mirrors, and wire `--dependency=afterok` / resume chains properly.
+   - **Test suite & pre-`sbatch` gate:** Add or update targeted `pytest` tests covering any newly exercised path or failure mode, sync to `aida`, verify `md5sum` parity, and pass `pytest -q` both locally **and** on `aida` **before calling `sbatch`**. Summarize the audit outcome alongside the submitted JobIDs.
 
 ---
 
