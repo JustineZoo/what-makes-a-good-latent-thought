@@ -24,12 +24,15 @@ export HF_DATASETS_OFFLINE=1
 
 MODEL="/mnt/beegfs/bulk/mirror/jsz45/colar/models/llms/Llama-3.2-1B-Instruct"
 TARGET_MODS="q_proj,k_proj,v_proj,o_proj,gate_proj,up_proj,down_proj"
-TASK="${TASK:?Must set TASK: rb_s1 | rb_s2 | rap_s1 | rap_s2 | colar7 | colar_ca | codi}"
+TASK="${TASK:?Must set TASK: rb_s1 | rb_s2 | rap_s1 | rap_s2 | colar7 | colar_ca | codi | cot | nocot | mtp}"
 DATASET="${DATASET:-prosqa}"
 EPOCHS="${EPOCHS:-15}"
 SEED="${SEED:-0}"
 RESUME="${RESUME:-1}"
 MAX_RUN_MIN="${MAX_RUN_MIN:-0}"
+NO_GRAD_CKPT="${NO_GRAD_CKPT:-0}"
+MICRO_BS="${MICRO_BS:-}"
+EVAL_BS="${EVAL_BS:-16}"
 
 RESUME_ARGS=()
 if [ "$RESUME" = "1" ]; then
@@ -37,6 +40,9 @@ if [ "$RESUME" = "1" ]; then
 fi
 if [ "$MAX_RUN_MIN" != "0" ]; then
   RESUME_ARGS+=(--max-run-minutes "$MAX_RUN_MIN")
+fi
+if [ "$NO_GRAD_CKPT" = "1" ]; then
+  RESUME_ARGS+=(--no-grad-ckpt)
 fi
 
 if [ ! -f "outputs/m2_colar_7mod_c4_s0/metrics_gsm8k.json" ]; then
@@ -53,6 +59,9 @@ case "$TASK" in
   colar7)  _CHECK_DIR="outputs/m3_${DATASET}_colar7_${EPOCHS}ep_s${SEED}" ;;
   colar_ca) _CHECK_DIR="outputs/m3_${DATASET}_colar_ca_b12_4_${EPOCHS}ep_s${SEED}" ;;
   codi)    _CHECK_DIR="outputs/m3_${DATASET}_codi_k6_${EPOCHS}ep_s${SEED}" ;;
+  cot)     _CHECK_DIR="outputs/m3_${DATASET}_cot_${EPOCHS}ep_s${SEED}" ;;
+  nocot)   _CHECK_DIR="outputs/m3_${DATASET}_nocot_${EPOCHS}ep_s${SEED}" ;;
+  mtp)     _CHECK_DIR="outputs/m3_${DATASET}_mtp_c5_${EPOCHS}ep_s${SEED}" ;;
   *)       _CHECK_DIR="" ;;
 esac
 if [ "$RESUME" = "1" ] && [ -n "$_CHECK_DIR" ] && [ -f "${_CHECK_DIR}/summary.txt" ]; then
@@ -153,9 +162,36 @@ case "$TASK" in
     python -m dlm.train.train_codi \
       --dataset "$DATASET" \
       --model-name "$MODEL" --n-latents 6 --kd-weight 20.0 \
-      --epochs "$EPOCHS" --batch-size 256 --micro-batch-size "${CODI_MICRO_BS:-2}" --eval-batch-size 16 \
+      --epochs "$EPOCHS" --batch-size 256 --micro-batch-size "${MICRO_BS:-${CODI_MICRO_BS:-2}}" --eval-batch-size "$EVAL_BS" \
       --lr 8e-4 --seed "$SEED" --target-modules "$TARGET_MODS" \
       --out-dir "outputs/m3_${DATASET}_codi_k6_${EPOCHS}ep_s${SEED}" \
+      "${RESUME_ARGS[@]}"
+    ;;
+  cot)
+    python -m dlm.train.train_llm_baseline \
+      --dataset "$DATASET" \
+      --model-name "$MODEL" --mode cot --max-len 768 \
+      --epochs "$EPOCHS" --batch-size 256 --micro-batch-size "${MICRO_BS:-4}" --eval-batch-size "$EVAL_BS" \
+      --lr 1e-4 --seed "$SEED" \
+      --out-dir "outputs/m3_${DATASET}_cot_${EPOCHS}ep_s${SEED}" \
+      "${RESUME_ARGS[@]}"
+    ;;
+  nocot)
+    python -m dlm.train.train_llm_baseline \
+      --dataset "$DATASET" \
+      --model-name "$MODEL" --mode no_cot --max-len 768 \
+      --epochs "$EPOCHS" --batch-size 256 --micro-batch-size "${MICRO_BS:-4}" --eval-batch-size "$EVAL_BS" \
+      --lr 1e-4 --seed "$SEED" \
+      --out-dir "outputs/m3_${DATASET}_nocot_${EPOCHS}ep_s${SEED}" \
+      "${RESUME_ARGS[@]}"
+    ;;
+  mtp)
+    python -m dlm.train.train_phase2_token_mtp \
+      --dataset "$DATASET" \
+      --model-name "$MODEL" --c 5 --mtp-hidden 1024 \
+      --epochs "$EPOCHS" --batch-size 256 --micro-batch-size "${MICRO_BS:-2}" --eval-batch-size "$EVAL_BS" \
+      --lr 1e-4 --seed "$SEED" --target-modules "$TARGET_MODS" \
+      --out-dir "outputs/m3_${DATASET}_mtp_c5_${EPOCHS}ep_s${SEED}" \
       "${RESUME_ARGS[@]}"
     ;;
   *)

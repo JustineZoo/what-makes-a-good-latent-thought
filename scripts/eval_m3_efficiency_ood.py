@@ -4,9 +4,10 @@ from __future__ import annotations
 import argparse
 import gc
 import json
+import os
 import time
 from pathlib import Path
-from typing import Dict
+from typing import Dict, List
 
 import torch
 from peft import LoraConfig, PeftModel, TaskType, get_peft_model
@@ -15,12 +16,26 @@ from transformers import AutoModelForCausalLM, AutoTokenizer
 from dlm.data.ood_math import load_ood_math_split
 from dlm.eval.eval_phase2_suite import benchmark_bs1_latency, eval_colar_with_kv, load_splits_for_dataset
 from dlm.models.codec_colar_gen import CodecTargetCoLaR
+from dlm.train.train_codi import benchmark_codi_bs1_latency, build_codi_model
 from dlm.train.train_colar_codec_gen import load_frozen_codec
 from dlm.train.train_llm_baseline import evaluate_split
 from dlm.train.train_phase2_colar import build_colar_model
 from dlm.train.train_phase2_token_mtp import build_token_mtp_model, compute_kv_cache_kb
 
 DEFAULT_MODEL = "meta-llama/Llama-3.2-1B-Instruct"
+
+
+def _atomic_write_text(path: Path, text: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f"{path.name}.tmp.{os.getpid()}")
+    tmp.write_text(text)
+    tmp.replace(path)
+
+
+def _get_splits(splits_cache: Dict[str, dict], ds_name: str) -> dict:
+    if ds_name not in splits_cache:
+        splits_cache[ds_name] = load_splits_for_dataset(ds_name)
+    return splits_cache[ds_name]
 
 
 def _cleanup(device: torch.device) -> None:
@@ -41,13 +56,38 @@ def _detect_dataset(dir_name: str, cfg: Dict[str, object]) -> str:
     return "gsm8k"
 
 
-def eval_baseline_dir(d: Path, splits_gsm8k, ood_splits, device: torch.device, dtype, model_name: str = DEFAULT_MODEL) -> None:
+def _detect_baseline_cfg(d: Path) -> Dict[str, object]:
+    metrics_p = d / "metrics.json"
+    if metrics_p.exists():
+        try:
+            data = json.loads(metrics_p.read_text())
+            if isinstance(data, dict):
+                return data
+        except Exception:
+            pass
+    return {}
+
+
+def eval_baseline_dir(
+    d: Path,
+    splits_cache: Dict[str, dict],
+    ood_splits_cache: Dict[str, dict],
+    device: torch.device,
+    dtype,
+    model_name: str = DEFAULT_MODEL,
+) -> None:
     ckpt_dir = d / "ckpt_final"
     if not ckpt_dir.exists():
         print(f"[skip] missing {ckpt_dir}")
         return
+    meta = _detect_baseline_cfg(d)
+    ds_name = _detect_dataset(d.name, meta)
     summary_p = d / "summary.txt"
-    mode = "no_cot" if ("nocot" in d.name.lower() or "no_cot" in (summary_p.read_text() if summary_p.exists() else "")) else "cot"
+    mode_meta = str(meta.get("mode", "")).lower()
+    if mode_meta in ("cot", "no_cot"):
+        mode = mode_meta
+    else:
+        mode = "no_cot" if ("nocot" in d.name.lower() or "no_cot" in (summary_p.read_text() if summary_p.exists() else "")) else "cot"
     max_gen = 160 if mode == "cot" else 32
 
     tok = AutoTokenizer.from_pretrained(model_name)
@@ -57,10 +97,15 @@ def eval_baseline_dir(d: Path, splits_gsm8k, ood_splits, device: torch.device, d
     model = PeftModel.from_pretrained(base, str(ckpt_dir)).to(device)
     model.eval()
 
-    ood_res = {ds: evaluate_split(model, tok, exs, device, 32, max_gen, dtype) for ds, exs in ood_splits.items()}
-    (d / "metrics_ood.json").write_text(json.dumps(ood_res, indent=2))
+    ood_res = None
+    if ds_name == "gsm8k":
+        if not ood_splits_cache:
+            for ods in ("svamp", "gsm_hard", "multiarith"):
+                ood_splits_cache[ods] = load_ood_math_split(ods)
+        ood_res = {ds: evaluate_split(model, tok, exs, device, 32, max_gen, dtype) for ds, exs in ood_splits_cache.items()}
+        _atomic_write_text(d / "metrics_ood.json", json.dumps(ood_res, indent=2))
 
-    test_200 = splits_gsm8k["test"][:200]
+    test_200 = _get_splits(splits_cache, ds_name)["test"][:200]
     orig_side = tok.padding_side
     tok.padding_side = "left"
     model.config.use_cache = True
@@ -98,6 +143,7 @@ def eval_baseline_dir(d: Path, splits_gsm8k, ood_splits, device: torch.device, d
     mean_kv = kv_tot / max(1, len(test_200))
     mean_pre_kv = pre_ans_kv_tot / max(1, len(test_200))
     eff = {
+        "dataset": ds_name,
         "n_samples": len(test_200),
         "wall_clock_sec": elapsed,
         "ms_per_sample": (elapsed / max(1, len(test_200))) * 1000.0,
@@ -107,14 +153,21 @@ def eval_baseline_dir(d: Path, splits_gsm8k, ood_splits, device: torch.device, d
         "mean_pre_answer_kv_kb": compute_kv_cache_kb(model, mean_pre_kv),
         "peak_vram_mb": torch.cuda.max_memory_allocated(device) / (1024 * 1024) if device.type == "cuda" else 0.0,
     }
-    (d / "efficiency_bs1.json").write_text(json.dumps(eff, indent=2))
-    print(
-        f"[baseline {d.name}] SVAMP={ood_res['svamp']['answer_accuracy']*100:.2f}% | "
-        f"GSM-Hard={ood_res['gsm_hard']['answer_accuracy']*100:.2f}% | "
-        f"MA={ood_res['multiarith']['answer_accuracy']*100:.2f}% | "
-        f"bs1={eff['ms_per_sample']:.1f}ms | KV={eff['mean_kv_kb']:.1f}KB",
-        flush=True,
-    )
+    _atomic_write_text(d / "efficiency_bs1.json", json.dumps(eff, indent=2))
+    if ood_res is not None:
+        print(
+            f"[baseline {d.name} ({ds_name})] SVAMP={ood_res['svamp']['answer_accuracy']*100:.2f}% | "
+            f"GSM-Hard={ood_res['gsm_hard']['answer_accuracy']*100:.2f}% | "
+            f"MA={ood_res['multiarith']['answer_accuracy']*100:.2f}% | "
+            f"bs1={eff['ms_per_sample']:.1f}ms | KV={eff['mean_kv_kb']:.1f}KB",
+            flush=True,
+        )
+    else:
+        print(
+            f"[baseline {d.name} ({ds_name})] bs1={eff['ms_per_sample']:.1f}ms | KV={eff['mean_kv_kb']:.1f}KB "
+            f"(pre-ans={eff['mean_pre_answer_kv_kb']:.1f}KB)",
+            flush=True,
+        )
     del model, base
     _cleanup(device)
 
@@ -207,13 +260,15 @@ def eval_codec_gen_dir(d: Path, splits_cache: Dict[str, dict], device: torch.dev
     _cleanup(device)
 
 
-def eval_mtp_dir(d: Path, splits_gsm8k, device: torch.device, dtype, model_name: str = DEFAULT_MODEL) -> None:
+def eval_mtp_dir(d: Path, splits_cache: Dict[str, dict], device: torch.device, dtype, model_name: str = DEFAULT_MODEL) -> None:
     ckpt_p = d / "mtp_final.pt"
     if not ckpt_p.exists():
         print(f"[skip] missing {ckpt_p}")
         return
     ck = torch.load(ckpt_p, map_location="cpu", weights_only=False)
     cfg = ck["cfg"]
+    ds_name = _detect_dataset(d.name, cfg)
+    ds_splits = _get_splits(splits_cache, ds_name)
     mods = [m.strip() for m in str(cfg.get("target_modules", "q_proj,v_proj")).split(",") if m.strip()]
     model = build_token_mtp_model(
         model_name=model_name,
@@ -227,9 +282,41 @@ def eval_mtp_dir(d: Path, splits_gsm8k, device: torch.device, dtype, model_name:
         target_modules=mods,
     )
     model.load_state_dict(ck["state_dict"], strict=False)
-    eff = benchmark_bs1_latency(model, splits_gsm8k["test"][:200], is_mtp=True)
-    (d / "efficiency_bs1.json").write_text(json.dumps(eff, indent=2))
-    print(f"[mtp {d.name}] bs1={eff['ms_per_sample']:.1f}ms | #L={eff['mean_steps']:.2f} | KV={eff['mean_kv_kb']:.1f}KB", flush=True)
+    eff = benchmark_bs1_latency(model, ds_splits["test"][:200], is_mtp=True)
+    _atomic_write_text(d / "efficiency_bs1.json", json.dumps(eff, indent=2))
+    print(f"[mtp {d.name} ({ds_name})] bs1={eff['ms_per_sample']:.1f}ms | #L={eff['mean_steps']:.2f} | KV={eff['mean_kv_kb']:.1f}KB", flush=True)
+    del model
+    _cleanup(device)
+
+
+def eval_codi_dir(d: Path, splits_cache: Dict[str, dict], device: torch.device, dtype, model_name: str = DEFAULT_MODEL) -> None:
+    ckpt_p = d / "codi_final.pt"
+    if not ckpt_p.exists():
+        print(f"[skip] missing {ckpt_p}")
+        return
+    ck = torch.load(ckpt_p, map_location="cpu", weights_only=False)
+    cfg = dict(ck.get("cfg", {}))
+    ds_name = _detect_dataset(d.name, cfg)
+    ds_splits = _get_splits(splits_cache, ds_name)
+    mods = [m.strip() for m in str(cfg.get("target_modules", "q_proj,k_proj,v_proj,o_proj,gate_proj,up_proj,down_proj")).split(",") if m.strip()]
+    model = build_codi_model(
+        model_name=model_name,
+        n_latents=int(cfg.get("n_latents", 6)),
+        student_weight=float(cfg.get("student_weight", 1.0)),
+        teacher_weight=float(cfg.get("teacher_weight", 1.0)),
+        kd_weight=float(cfg.get("kd_weight", 20.0)),
+        use_proj=not bool(cfg.get("no_proj", False)),
+        lora_r=int(cfg.get("lora_r", 128)),
+        lora_alpha=int(cfg.get("lora_alpha", 32)),
+        base_dtype=dtype,
+        device=device,
+        gradient_checkpointing=False,
+        target_modules=mods,
+    )
+    model.load_state_dict(ck["state_dict"], strict=False)
+    eff = benchmark_codi_bs1_latency(model, ds_splits["test"][:200])
+    _atomic_write_text(d / "efficiency_bs1.json", json.dumps(eff, indent=2))
+    print(f"[codi {d.name} ({ds_name})] bs1={eff['ms_per_sample']:.1f}ms | #L={eff['mean_steps']:.2f} | KV={eff['mean_kv_kb']:.1f}KB", flush=True)
     del model
     _cleanup(device)
 
@@ -241,6 +328,7 @@ def main():
     p.add_argument("--colar-dirs", nargs="*", default=[])
     p.add_argument("--codec-gen-dirs", nargs="*", default=[])
     p.add_argument("--mtp-dirs", nargs="*", default=[])
+    p.add_argument("--codi-dirs", nargs="*", default=[])
     args = p.parse_args()
 
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
@@ -248,18 +336,18 @@ def main():
     dtype = (torch.bfloat16 if use_bf16 else torch.float16) if device.type == "cuda" else torch.float32
 
     splits_cache: Dict[str, dict] = {}
-    if args.baseline_dirs or args.mtp_dirs:
-        splits_cache["gsm8k"] = load_splits_for_dataset("gsm8k")
-    ood_splits = {ds: load_ood_math_split(ds) for ds in ("svamp", "gsm_hard", "multiarith")} if args.baseline_dirs else {}
+    ood_splits_cache: Dict[str, dict] = {}
 
     for d_s in args.baseline_dirs:
-        eval_baseline_dir(Path(d_s), splits_cache["gsm8k"], ood_splits, device, dtype, model_name=args.model_name)
+        eval_baseline_dir(Path(d_s), splits_cache, ood_splits_cache, device, dtype, model_name=args.model_name)
     for d_s in args.colar_dirs:
         eval_colar_dir(Path(d_s), splits_cache, device, dtype, model_name=args.model_name)
     for d_s in args.codec_gen_dirs:
         eval_codec_gen_dir(Path(d_s), splits_cache, device, dtype, model_name=args.model_name)
     for d_s in args.mtp_dirs:
-        eval_mtp_dir(Path(d_s), splits_cache["gsm8k"], device, dtype, model_name=args.model_name)
+        eval_mtp_dir(Path(d_s), splits_cache, device, dtype, model_name=args.model_name)
+    for d_s in args.codi_dirs:
+        eval_codi_dir(Path(d_s), splits_cache, device, dtype, model_name=args.model_name)
 
 
 if __name__ == "__main__":

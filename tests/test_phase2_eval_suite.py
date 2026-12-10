@@ -19,6 +19,11 @@ from dlm.eval.eval_phase2_suite import (
 from dlm.models.phase2_colar import Phase2CoLaR
 
 
+class _TensorBatch(dict):
+    def to(self, device):
+        return _TensorBatch({k: v.to(device) if torch.is_tensor(v) else v for k, v in self.items()})
+
+
 class _MockTok:
     def __init__(self):
         self.vocab = {"[PAD]": 0, "<eos>": 1, "###": 2, "<unk>": 3}
@@ -27,6 +32,7 @@ class _MockTok:
         self.eos_token = "<eos>"
         self.eos_token_id = 1
         self.unk_token_id = 3
+        self.padding_side = "left"
 
     def __len__(self) -> int:
         return len(self.vocab)
@@ -64,7 +70,7 @@ class _MockTok:
             else:
                 ids.append(e + [0] * p)
                 masks.append([1] * len(e) + [0] * p)
-        return {"input_ids": torch.tensor(ids, dtype=torch.long), "attention_mask": torch.tensor(masks, dtype=torch.long)}
+        return _TensorBatch({"input_ids": torch.tensor(ids, dtype=torch.long), "attention_mask": torch.tensor(masks, dtype=torch.long)})
 
     def decode(self, ids, skip_special_tokens=True):
         inv = {v: k for k, v in self.vocab.items()}
@@ -299,6 +305,124 @@ def test_eval_colar_dir_avoids_codec_nameerror(tmp_path, monkeypatch):
     eff_ood.eval_colar_dir(run_dir, {}, torch.device("cpu"), torch.float32, model_name="dummy")
     assert seen_max_fwd == [64]
     assert (run_dir / "efficiency_bs1.json").exists()
+
+
+def test_eval_m3_efficiency_logic_baseline_mtp_codi_and_baseline_maxlen(tmp_path, monkeypatch):
+    import sys
+    from pathlib import Path
+
+    pytest.importorskip("transformers")
+    pytest.importorskip("peft")
+    root = str(Path(__file__).resolve().parents[1])
+    if root not in sys.path:
+        sys.path.insert(0, root)
+    import scripts.eval_m3_efficiency_ood as eff_ood
+    from dlm.train.train_llm_baseline import build_argparser as baseline_argparser
+
+    # ProsQA train goes up to 600 tokens; baseline SFT default max_len must not truncate at 512.
+    assert baseline_argparser().parse_args(["--mode", "cot", "--out-dir", str(tmp_path)]).max_len >= 768
+
+    tok = _MockTok()
+    exs = _sample_examples()
+
+    # 1. MTP on prosqa detects prosqa instead of querying GSM8K
+    mtp_dir = tmp_path / "m3_prosqa_mtp_c5_15ep_s0"
+    mtp_dir.mkdir()
+    torch.save({"cfg": {"c": 5, "dataset": "prosqa", "mtp_hidden": 32}, "state_dict": {}}, mtp_dir / "mtp_final.pt")
+    mtp_dummy = SimpleNamespace(
+        llm=SimpleNamespace(config=SimpleNamespace(num_hidden_layers=2, num_key_value_heads=2, hidden_size=32, num_attention_heads=4, head_dim=8)),
+        load_state_dict=lambda sd, strict=False: None,
+    )
+    loaded_ds = []
+    monkeypatch.setattr(eff_ood, "build_token_mtp_model", lambda **kw: mtp_dummy)
+    monkeypatch.setattr(eff_ood, "load_splits_for_dataset", lambda ds: loaded_ds.append(ds) or {"test": exs})
+    monkeypatch.setattr(
+        eff_ood,
+        "benchmark_bs1_latency",
+        lambda model, examples, is_mtp=False, max_n_latent_forward=64: {
+            "n_samples": len(examples),
+            "wall_clock_sec": 0.1,
+            "ms_per_sample": 50.0,
+            "mean_steps": 5.0,
+            "mean_kv_tokens": 20.0,
+            "mean_kv_kb": 640.0,
+            "peak_vram_mb": 0.0,
+        },
+    )
+    eff_ood.eval_mtp_dir(mtp_dir, {}, torch.device("cpu"), torch.float32, model_name="dummy")
+    assert loaded_ds == ["prosqa"]
+    assert (mtp_dir / "efficiency_bs1.json").exists()
+
+    # 2. CODI on prontoqa detects prontoqa and calls benchmark_codi_bs1_latency
+    codi_dir = tmp_path / "m3_prontoqa_codi_k6_15ep_s0"
+    codi_dir.mkdir()
+    torch.save({"cfg": {"dataset": "prontoqa", "n_latents": 6}, "state_dict": {}}, codi_dir / "codi_final.pt")
+    codi_dummy = SimpleNamespace(load_state_dict=lambda sd, strict=False: None)
+    monkeypatch.setattr(eff_ood, "build_codi_model", lambda **kw: codi_dummy)
+    monkeypatch.setattr(
+        eff_ood,
+        "benchmark_codi_bs1_latency",
+        lambda model, examples: {
+            "n_samples": len(examples),
+            "wall_clock_sec": 0.2,
+            "ms_per_sample": 100.0,
+            "mean_steps": 6.0,
+            "mean_kv_tokens": 30.0,
+            "mean_kv_kb": 960.0,
+            "peak_vram_mb": 0.0,
+        },
+    )
+    eff_ood.eval_codi_dir(codi_dir, {}, torch.device("cpu"), torch.float32, model_name="dummy")
+    assert loaded_ds == ["prosqa", "prontoqa"]
+    assert (codi_dir / "efficiency_bs1.json").exists()
+
+    # 3. Baseline SFT on prosqa skips GSM8K math OOD and evaluates bs=1 on prosqa test split
+    base_dir = tmp_path / "m3_prosqa_cot_15ep_s0"
+    (base_dir / "ckpt_final").mkdir(parents=True)
+    (base_dir / "metrics.json").write_text(json.dumps({"dataset": "prosqa", "mode": "cot"}))
+    llm = _MockLM(vocab_size=max(128, len(tok.vocab) + 8), hidden_size=32)
+
+    class _MockGenLM(torch.nn.Module):
+        def __init__(self, inner):
+            super().__init__()
+            self.config = inner.config
+            self.inner = inner
+
+        def eval(self):
+            return self
+
+        def to(self, dev):
+            return self
+
+        @torch.no_grad()
+        def generate(self, input_ids=None, attention_mask=None, max_new_tokens=4, **kw):
+            return torch.cat([input_ids, torch.ones((input_ids.shape[0], 2), dtype=torch.long)], dim=1)
+
+    monkeypatch.setattr(eff_ood.AutoTokenizer, "from_pretrained", lambda *a, **k: tok)
+    monkeypatch.setattr(eff_ood.AutoModelForCausalLM, "from_pretrained", lambda *a, **k: llm)
+    monkeypatch.setattr(eff_ood.PeftModel, "from_pretrained", lambda b, p: _MockGenLM(b))
+    eff_ood.eval_baseline_dir(base_dir, {}, {}, torch.device("cpu"), torch.float32, model_name="dummy")
+    assert loaded_ds == ["prosqa", "prontoqa", "prosqa"]
+    assert not (base_dir / "metrics_ood.json").exists()
+    assert json.loads((base_dir / "efficiency_bs1.json").read_text())["dataset"] == "prosqa"
+
+    # 4. TokenizedGSM8KDataset at default max_len=768 preserves full ProsQA >512-token target without truncating answer
+    from dlm.train.train_llm_baseline import TokenizedGSM8KDataset
+    from dlm.eval.gsm8k_metrics import score_prediction
+
+    long_prompt = " ".join(f"w{i}" for i in range(300))
+    long_ex = GSM8KExample(
+        question=long_prompt,
+        steps=["Sally is a scrompus.", "Every scrompus is a sterpus."],
+        answer="Sally is a sterpus",
+        prompt=long_prompt,
+        target="Sally is a scrompus. Every scrompus is a sterpus.\n#### Sally is a sterpus",
+    )
+    tok_ds = TokenizedGSM8KDataset([long_ex], tok, max_len=baseline_argparser().parse_args(["--mode", "cot", "--out-dir", str(tmp_path)]).max_len)
+    inp_ids, lbls = tok_ds[0]
+    assert len(inp_ids) > 512 and lbls[-1] == tok.eos_token_id
+    assert score_prediction(long_ex.target, long_ex.steps, long_ex.answer).answer_correct
+    assert score_prediction("#### Sally is a sterpus", long_ex.steps, long_ex.answer).answer_correct
 
 
 def test_evaluate_generator_slices_to_valid_len():

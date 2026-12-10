@@ -23,7 +23,7 @@ export HF_HUB_OFFLINE=1
 export HF_DATASETS_OFFLINE=1
 
 MODEL="/mnt/beegfs/bulk/mirror/jsz45/colar/models/llms/Llama-3.2-1B-Instruct"
-MODE="${MODE:?Must set MODE: colar | codec_gen | mtp | baseline}"
+MODE="${MODE:?Must set MODE: colar | codec_gen | mtp | baseline | codi}"
 RUN_DIR="${RUN_DIR:?Must set RUN_DIR}"
 DATASET="${DATASET:-gsm8k}"
 EVAL_BS="${EVAL_BS:-16}"
@@ -49,6 +49,9 @@ case "$MODE" in
     ;;
   baseline)
     python -m scripts.eval_m3_efficiency_ood --model-name "$MODEL" --baseline-dirs "$RUN_DIR"
+    ;;
+  codi)
+    python -m scripts.eval_m3_efficiency_ood --model-name "$MODEL" --codi-dirs "$RUN_DIR"
     ;;
   *)
     echo "Unknown MODE=${MODE}" >&2
