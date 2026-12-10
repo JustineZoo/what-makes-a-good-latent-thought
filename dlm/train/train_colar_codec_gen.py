@@ -338,7 +338,7 @@ def main(argv=None):
     optimizer = torch.optim.AdamW(trainable, lr=args.lr, weight_decay=0.01)
     scaler = torch.amp.GradScaler("cuda", enabled=(device.type == "cuda" and not use_bf16))
 
-    update_step, tokens_seen, run_loss, run_ce, run_lat = 0, 0, 0.0, 0.0, 0.0
+    update_step, log_window, tokens_seen, run_loss, run_ce, run_lat = 0, 0, 0, 0.0, 0.0, 0.0
     resume_path = out_dir / "resume_latest.pt"
     start_epoch = 1
     if args.resume:
@@ -377,16 +377,17 @@ def main(argv=None):
                 scaler.update()
                 optimizer.zero_grad(set_to_none=True)
                 update_step += 1
+                log_window += 1
 
                 if update_step % args.log_every == 0 or update_step == 1:
-                    denom = 1 if update_step == 1 else args.log_every
+                    denom = max(1, log_window)
                     print(
                         f"  [codec_colar R={codec.cfg.R}] update {update_step:5d}/{total_updates} | tokens={tokens_seen:,} "
                         f"| loss={run_loss/denom:.4f} (ce={run_ce/denom:.4f}, lat={run_lat/denom:.4f}) "
                         f"| {(time.time()-t0)/60:.1f}m",
                         flush=True,
                     )
-                    run_loss, run_ce, run_lat = 0.0, 0.0, 0.0
+                    run_loss, run_ce, run_lat, log_window = 0.0, 0.0, 0.0, 0
 
                 if update_step in (snap_1, snap_2):
                     torch.save(

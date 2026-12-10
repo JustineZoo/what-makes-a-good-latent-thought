@@ -18,12 +18,10 @@ def main() -> None:
     p = argparse.ArgumentParser(description="Track A data & LoRA target audits")
     p.add_argument(
         "--model-name",
-        default="/mnt/beegfs/bulk/mirror/jsz45/colar/models/llms/Llama-3.2-1B-Instruct",
+        default="meta-llama/Llama-3.2-1B-Instruct",
     )
     args = p.parse_args()
     model_path = args.model_name
-    if not Path(model_path).exists() and model_path.startswith("/mnt/"):
-        model_path = "meta-llama/Llama-3.2-1B-Instruct"
 
     tok = AutoTokenizer.from_pretrained(model_path)
     tok.add_special_tokens({"pad_token": "[PAD]"})

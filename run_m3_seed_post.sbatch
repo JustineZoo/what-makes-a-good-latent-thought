@@ -22,6 +22,7 @@ export PYTHONUNBUFFERED=1
 export HF_HUB_OFFLINE=1
 export HF_DATASETS_OFFLINE=1
 
+MODEL="/mnt/beegfs/bulk/mirror/jsz45/colar/models/llms/Llama-3.2-1B-Instruct"
 MODE="${MODE:?Must set MODE: colar | codec_gen | mtp | baseline}"
 RUN_DIR="${RUN_DIR:?Must set RUN_DIR}"
 DATASET="${DATASET:-gsm8k}"
@@ -32,21 +33,22 @@ echo "[post-eval] MODE=${MODE} DATASET=${DATASET} RUN_DIR=${RUN_DIR} NODE=$(host
 case "$MODE" in
   colar)
     python -m dlm.eval.eval_phase2_suite \
+      --model-name "$MODEL" \
       --dataset "$DATASET" \
       --eval-batch-size "$EVAL_BS" \
       --skip-snapshots \
       --skip-efficiency \
       --run-dirs "$RUN_DIR"
-    python -m scripts.eval_m3_efficiency_ood --colar-dirs "$RUN_DIR"
+    python -m scripts.eval_m3_efficiency_ood --model-name "$MODEL" --colar-dirs "$RUN_DIR"
     ;;
   codec_gen)
-    python -m scripts.eval_m3_efficiency_ood --codec-gen-dirs "$RUN_DIR"
+    python -m scripts.eval_m3_efficiency_ood --model-name "$MODEL" --codec-gen-dirs "$RUN_DIR"
     ;;
   mtp)
-    python -m scripts.eval_m3_efficiency_ood --mtp-dirs "$RUN_DIR"
+    python -m scripts.eval_m3_efficiency_ood --model-name "$MODEL" --mtp-dirs "$RUN_DIR"
     ;;
   baseline)
-    python -m scripts.eval_m3_efficiency_ood --baseline-dirs "$RUN_DIR"
+    python -m scripts.eval_m3_efficiency_ood --model-name "$MODEL" --baseline-dirs "$RUN_DIR"
     ;;
   *)
     echo "Unknown MODE=${MODE}" >&2

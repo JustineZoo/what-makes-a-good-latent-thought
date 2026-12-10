@@ -403,7 +403,7 @@ def main(argv=None):
     optimizer = torch.optim.AdamW(codec.parameters(), lr=args.lr, weight_decay=0.01)
     scaler = torch.amp.GradScaler("cuda", enabled=(device.type == "cuda" and not use_bf16))
 
-    update_step, tokens_seen, run_loss, run_rec, run_res = 0, 0, 0.0, 0.0, 0.0
+    update_step, log_window, tokens_seen, run_loss, run_rec, run_res = 0, 0, 0, 0.0, 0.0, 0.0
     t0 = time.time()
     optimizer.zero_grad(set_to_none=True)
 
@@ -438,16 +438,17 @@ def main(argv=None):
                 scaler.update()
                 optimizer.zero_grad(set_to_none=True)
                 update_step += 1
+                log_window += 1
 
                 if update_step % args.log_every == 0 or update_step == 1:
-                    denom = min(args.log_every, update_step)
+                    denom = max(1, log_window)
                     extra = f" | res_ratio={run_res/denom:.3f}" if args.residual_colar else ""
                     print(
                         f"  [codec R={args.R} {args.chunk_strategy}] update {update_step:5d}/{total_updates} "
                         f"| tokens={tokens_seen:,} | loss={run_loss/denom:.4f} | recon={run_rec/denom:.4f}{extra} "
                         f"| {(time.time()-t0)/60:.1f}m"
                     )
-                    run_loss, run_rec, run_res = 0.0, 0.0, 0.0
+                    run_loss, run_rec, run_res, log_window = 0.0, 0.0, 0.0, 0
 
                 if update_step in (snap_1, snap_2):
                     torch.save({"cfg": asdict(cfg), "state_dict": codec.state_dict()}, out_dir / f"codec_step_{update_step}.pt")

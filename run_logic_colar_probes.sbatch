@@ -22,7 +22,10 @@ export PYTHONUNBUFFERED=1
 export HF_HUB_OFFLINE=1
 export HF_DATASETS_OFFLINE=1
 
+MODEL="/mnt/beegfs/bulk/mirror/jsz45/colar/models/llms/Llama-3.2-1B-Instruct"
+
 python -m dlm.eval.eval_phase2_suite \
+  --model-name "$MODEL" \
   --eval-batch-size 16 \
   --skip-snapshots \
   --skip-efficiency \

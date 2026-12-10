@@ -107,10 +107,11 @@ def evaluate_generator(
         fe_ids = fe_logits.argmax(dim=-1).cpu()
         fr_ids = fr_logits.argmax(dim=-1).cpu()
 
-        for t_row, f_row, r_row, ex in zip(tf_ids, fe_ids, fr_ids, batch["examples"]):
-            tf_res = score_prediction(tokenizer.decode(t_row, skip_special_tokens=True), ex.steps, ex.answer)
-            fe_res = score_prediction(tokenizer.decode(f_row, skip_special_tokens=True), ex.steps, ex.answer)
-            fr_res = score_prediction(tokenizer.decode(r_row, skip_special_tokens=True), ex.steps, ex.answer)
+        for t_row, f_row, r_row, lab_row, ex in zip(tf_ids, fe_ids, fr_ids, batch["labels"], batch["examples"]):
+            valid_len = int((lab_row != -100).sum().item())
+            tf_res = score_prediction(tokenizer.decode(t_row[:valid_len], skip_special_tokens=True), ex.steps, ex.answer)
+            fe_res = score_prediction(tokenizer.decode(f_row[:valid_len], skip_special_tokens=True), ex.steps, ex.answer)
+            fr_res = score_prediction(tokenizer.decode(r_row[:valid_len], skip_special_tokens=True), ex.steps, ex.answer)
             tf_results.append(tf_res)
             fr_results.append(fr_res)
             first_emit_hits += int(fe_res.first_error_pos != 0)

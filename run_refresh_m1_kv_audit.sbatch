@@ -22,14 +22,18 @@ export PYTHONUNBUFFERED=1
 export HF_HUB_OFFLINE=1
 export HF_DATASETS_OFFLINE=1
 
+MODEL="/mnt/beegfs/bulk/mirror/jsz45/colar/models/llms/Llama-3.2-1B-Instruct"
+
 echo "[1/2] Refreshing M1 R=1 EOS-sliced Stage-2 evals (local_colar_gen_r1_s0 & causal_q_colar_gen_r1_s0)..."
 python scripts/refresh_affected_evals.py \
+  --model-name "$MODEL" \
   --stage2-dirs \
     outputs/local_colar_gen_r1_s0 \
     outputs/causal_q_colar_gen_r1_s0
 
 echo "[2/2] Refreshing SFT pre-answer KV telemetry (m3_cot/nocot_10ep_s0 & phase1a_cot/nocot_s0)..."
 python -m scripts.eval_m3_efficiency_ood \
+  --model-name "$MODEL" \
   --baseline-dirs \
     outputs/m3_cot_10ep_s0 \
     outputs/m3_nocot_10ep_s0 \

@@ -270,9 +270,9 @@ def evaluate_factor_c(
 
 def build_argparser():
     p = argparse.ArgumentParser()
-    p.add_argument("--colar-dir", default="/mnt/beegfs/bulk/mirror/jsz45/colar")
-    p.add_argument("--ckpt", default="/mnt/beegfs/bulk/mirror/jsz45/colar/logs/colar/qsa-gsm/colar-final/checkpoints/colar_best.ckpt")
-    p.add_argument("--hparams", default="/mnt/beegfs/bulk/mirror/jsz45/colar/logs/colar/qsa-gsm/colar-final/hparams.yaml")
+    p.add_argument("--colar-dir", required=True, help="Path to external CoLaR repository checkout")
+    p.add_argument("--ckpt", required=True, help="Path to trained CoLaR checkpoint (.ckpt)")
+    p.add_argument("--hparams", required=True, help="Path to CoLaR hparams.yaml")
     p.add_argument("--factors", type=int, nargs="+", default=[1, 2, 5])
     p.add_argument("--probe-steps", type=int, default=4000)
     p.add_argument("--batch-size", type=int, default=8)

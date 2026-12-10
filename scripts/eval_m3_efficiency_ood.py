@@ -20,7 +20,7 @@ from dlm.train.train_llm_baseline import evaluate_split
 from dlm.train.train_phase2_colar import build_colar_model
 from dlm.train.train_phase2_token_mtp import build_token_mtp_model, compute_kv_cache_kb
 
-DEFAULT_MODEL = "/mnt/beegfs/bulk/mirror/jsz45/colar/models/llms/Llama-3.2-1B-Instruct"
+DEFAULT_MODEL = "meta-llama/Llama-3.2-1B-Instruct"
 
 
 def _cleanup(device: torch.device) -> None:
@@ -162,7 +162,7 @@ def eval_colar_dir(d: Path, splits_cache: Dict[str, dict], device: torch.device,
             mdata["mean_kv_kb"] = kv_res["mean_kv_kb"]
             mp.write_text(json.dumps(mdata, indent=2))
 
-    max_lat_fwd = int(cfg.get("max_n_latent_forward", 160 if codec.cfg.R == 1 else 64))
+    max_lat_fwd = int(cfg.get("max_n_latent_forward", 160 if int(cfg.get("c", 5)) == 1 else 64))
     eff = benchmark_bs1_latency(model, ds_splits["test"][:200], is_mtp=False, max_n_latent_forward=max_lat_fwd)
     (d / "efficiency_bs1.json").write_text(json.dumps(eff, indent=2))
     print(f"[colar {d.name} ({ds_name})] bs1={eff['ms_per_sample']:.1f}ms | #L={eff['mean_steps']:.2f} | KV={eff['mean_kv_kb']:.1f}KB", flush=True)
@@ -199,7 +199,7 @@ def eval_codec_gen_dir(d: Path, splits_cache: Dict[str, dict], device: torch.dev
     model = CodecTargetCoLaR(llm=llm, tokenizer=tok, codec=codec, codec_tokenizer=ctok, max_cot_len=codec.cfg.max_cot_len).to(device)
     model.load_state_dict(ck["state_dict"], strict=False)
 
-    max_lat_fwd = int(cfg.get("max_n_latent_forward", 160 if codec.cfg.R == 1 else 64))
+    max_lat_fwd = int(cfg.get("max_n_latent_forward", 160 if int(cfg.get("c", 5)) == 1 else 64))
     eff = benchmark_bs1_latency(model, ds_splits["test"][:200], is_mtp=False, max_n_latent_forward=max_lat_fwd)
     (d / "efficiency_bs1.json").write_text(json.dumps(eff, indent=2))
     print(f"[codec-gen {d.name} ({ds_name})] bs1={eff['ms_per_sample']:.1f}ms | #L={eff['mean_steps']:.2f} | KV={eff['mean_kv_kb']:.1f}KB", flush=True)

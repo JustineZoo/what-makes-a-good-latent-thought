@@ -22,7 +22,10 @@ export PYTHONUNBUFFERED=1
 export HF_HUB_OFFLINE=1
 export HF_DATASETS_OFFLINE=1
 
+MODEL="/mnt/beegfs/bulk/mirror/jsz45/colar/models/llms/Llama-3.2-1B-Instruct"
+
 python scripts/refresh_affected_evals.py \
+  --model-name "$MODEL" \
   --stage1-dirs \
     outputs/m3_prontoqa_rb_codec_15ep_s0 \
     outputs/m3_prontoqa_rap_codec_15ep_s0 \

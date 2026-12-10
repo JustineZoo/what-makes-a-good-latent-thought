@@ -20,7 +20,14 @@ export PYTHONUNBUFFERED=1
 export HF_HUB_OFFLINE=1
 export HF_DATASETS_OFFLINE=1
 
+COLAR_DIR="/mnt/beegfs/bulk/mirror/jsz45/colar"
+CKPT="${COLAR_DIR}/logs/colar/qsa-gsm/colar-final/checkpoints/colar_best.ckpt"
+HPARAMS="${COLAR_DIR}/logs/colar/qsa-gsm/colar-final/hparams.yaml"
+
 python -m scripts.run_unified_colar_probe \
+  --colar-dir "$COLAR_DIR" \
+  --ckpt "$CKPT" \
+  --hparams "$HPARAMS" \
   --factors 1 2 3 5 \
   --probe-steps 4000 \
   --micro-batch-size 8 \

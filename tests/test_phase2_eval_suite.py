@@ -244,3 +244,59 @@ def test_probe_eval_slices_by_n_lat():
     assert (1, 1) in seen_lens
     assert all(seq_len != 4 for b, seq_len in seen_lens if b == 1)
     assert res["free_running_decodability"]["n_pred_steps"] == 0
+
+
+def test_eval_colar_dir_avoids_codec_nameerror(tmp_path, monkeypatch):
+    import sys
+    from pathlib import Path
+
+    pytest.importorskip("transformers")
+    pytest.importorskip("peft")
+    root = str(Path(__file__).resolve().parents[1])
+    if root not in sys.path:
+        sys.path.insert(0, root)
+    import scripts.eval_m3_efficiency_ood as eff_ood
+
+    run_dir = tmp_path / "m3_colar7_c5_s1"
+    run_dir.mkdir()
+    torch.save(
+        {
+            "cfg": {
+                "system": "colar",
+                "c": 5,
+                "c_prime": 6,
+                "K": 4,
+                "refine_steps": 4,
+                "dataset": "gsm8k",
+            },
+            "state_dict": {},
+        },
+        run_dir / "colar_final.pt",
+    )
+
+    tok = _MockTok()
+    exs = _sample_examples()
+    llm = _MockLM(vocab_size=max(128, len(tok.vocab) + 8), hidden_size=32)
+    dummy_model = Phase2CoLaR(llm=llm, tokenizer=tok, system="colar", c=5, c_prime=6, deterministic=True)
+
+    seen_max_fwd = []
+    monkeypatch.setattr(eff_ood, "build_colar_model", lambda **kw: dummy_model)
+    monkeypatch.setattr(eff_ood, "load_splits_for_dataset", lambda ds: {"test": exs})
+
+    def _fake_bench(model, examples, is_mtp=False, max_n_latent_forward=64):
+        seen_max_fwd.append(max_n_latent_forward)
+        return {
+            "n_samples": len(examples),
+            "wall_clock_sec": 0.1,
+            "ms_per_sample": 50.0,
+            "mean_steps": 5.0,
+            "mean_kv_tokens": 20.0,
+            "mean_kv_kb": 640.0,
+            "peak_vram_mb": 0.0,
+        }
+
+    monkeypatch.setattr(eff_ood, "benchmark_bs1_latency", _fake_bench)
+    eff_ood.eval_colar_dir(run_dir, {}, torch.device("cpu"), torch.float32, model_name="dummy")
+    assert seen_max_fwd == [64]
+    assert (run_dir / "efficiency_bs1.json").exists()
+

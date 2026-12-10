@@ -543,7 +543,7 @@ def load_splits_for_dataset(
 
 def parse_args():
     p = argparse.ArgumentParser(description="Run Snapshot, 1b Probe, KV-Efficiency, and Summary Aggregation")
-    p.add_argument("--model-name", default="/mnt/beegfs/bulk/mirror/jsz45/colar/models/llms/Llama-3.2-1B-Instruct")
+    p.add_argument("--model-name", default="meta-llama/Llama-3.2-1B-Instruct")
     p.add_argument("--outputs-root", default="outputs")
     p.add_argument("--dataset", choices=["gsm8k", "prontoqa", "prosqa"], default="gsm8k")
     p.add_argument("--probe-steps", type=int, default=4000)

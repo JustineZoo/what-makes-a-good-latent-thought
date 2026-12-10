@@ -13,7 +13,7 @@ from dlm.eval.eval_phase2_suite import load_splits_for_dataset
 from dlm.models.codec_colar_gen import CodecTargetCoLaR
 from dlm.train.train_colar_codec_gen import evaluate_codec_colar_gen, load_frozen_codec
 
-DEFAULT_MODEL = "/mnt/beegfs/bulk/mirror/jsz45/colar/models/llms/Llama-3.2-1B-Instruct"
+DEFAULT_MODEL = "meta-llama/Llama-3.2-1B-Instruct"
 
 
 def _detect_dataset(dir_name: str, cfg: dict) -> str:

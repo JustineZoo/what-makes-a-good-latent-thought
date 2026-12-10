@@ -20,7 +20,14 @@ export PYTHONUNBUFFERED=1
 export HF_HUB_OFFLINE=1
 export HF_DATASETS_OFFLINE=1
 
+COLAR_DIR="/mnt/beegfs/bulk/mirror/jsz45/colar"
+CKPT="${COLAR_DIR}/logs/colar/qsa-gsm/colar-final/checkpoints/colar_best.ckpt"
+HPARAMS="${COLAR_DIR}/logs/colar/qsa-gsm/colar-final/hparams.yaml"
+
 python -m dlm.eval.step_boundary_probe \
+  --colar-dir "$COLAR_DIR" \
+  --ckpt "$CKPT" \
+  --hparams "$HPARAMS" \
   --probe-dir "outputs/phase1b_step_boundary_probes" \
   --factors 1 2 3 5 \
   --probe-steps 4000 \

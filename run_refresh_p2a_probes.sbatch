@@ -22,14 +22,18 @@ export PYTHONUNBUFFERED=1
 export HF_HUB_OFFLINE=1
 export HF_DATASETS_OFFLINE=1
 
+MODEL="/mnt/beegfs/bulk/mirror/jsz45/colar/models/llms/Llama-3.2-1B-Instruct"
+
 echo "[1/3] Refreshing full_p2a_* probe_decomposition.json & phase2_plan_audit_summary..."
 python -m dlm.eval.eval_phase2_suite \
+  --model-name "$MODEL" \
   --eval-batch-size 16 \
   --skip-snapshots \
   --skip-efficiency
 
 echo "[2/3] Refreshing CoLaR + compute_aware sample_efficiency.json & probe_decomposition.json..."
 python -m dlm.eval.eval_phase2_suite \
+  --model-name "$MODEL" \
   --eval-batch-size 16 \
   --skip-efficiency \
   --run-dirs \
@@ -39,6 +43,7 @@ python -m dlm.eval.eval_phase2_suite \
 
 echo "[3/3] Refreshing 7-mod CoLaR c=4 & c=5 probe_decomposition.json..."
 python -m dlm.eval.eval_phase2_suite \
+  --model-name "$MODEL" \
   --eval-batch-size 16 \
   --skip-snapshots \
   --skip-efficiency \

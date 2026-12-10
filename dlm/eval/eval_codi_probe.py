@@ -28,7 +28,7 @@ from dlm.eval.gsm8k_metrics import (
 from dlm.models.codi import CODI
 from dlm.train.train_codi import build_codi_model
 
-DEFAULT_MODEL = "/mnt/beegfs/bulk/mirror/jsz45/colar/models/llms/Llama-3.2-1B-Instruct"
+DEFAULT_MODEL = "meta-llama/Llama-3.2-1B-Instruct"
 
 
 def _detect_dataset(dir_name: str, cfg: Dict[str, object]) -> str:
