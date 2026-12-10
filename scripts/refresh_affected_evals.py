@@ -15,9 +15,11 @@ from dlm.data.ood_math import load_ood_math_split
 from dlm.data.prontoqa_nl import load_prontoqa_nl_split
 from dlm.data.prosqa import load_prosqa_split
 from dlm.models.codec_colar_gen import CodecTargetCoLaR
+from dlm.models.llm_codec import LLMLatentGenerator
 from dlm.train.train_codi import build_codi_model, evaluate_codi
 from dlm.train.train_colar_codec_gen import evaluate_codec_colar_gen, load_frozen_codec
 from dlm.train.train_llm_codec import evaluate_chunk_local_ceiling
+from dlm.train.train_llm_generator import evaluate_generator
 from dlm.train.train_phase2_colar import build_colar_model, evaluate_phase2_colar
 
 DEFAULT_MODEL = "meta-llama/Llama-3.2-1B-Instruct"
@@ -339,6 +341,87 @@ def refresh_codi(d: Path, device: torch.device, base_dtype, model_name: str = DE
     _cleanup(device)
 
 
+def refresh_flow_gen(
+    d: Path,
+    codec_ckpt: str,
+    device: torch.device,
+    base_dtype,
+    amp_dtype,
+    model_name: str = DEFAULT_MODEL,
+    head_inner_steps: int = 4,
+    max_q_len: int = 128,
+    max_cot_len: int = 160,
+    seed: int = 0,
+) -> None:
+    from peft import LoraConfig, TaskType, get_peft_model
+    from transformers import AutoModelForCausalLM, AutoTokenizer
+
+    ckpt_3x = d / "gen_3x.pt"
+    if not ckpt_3x.exists():
+        print(f"[skip] missing {ckpt_3x}")
+        return
+    codec = load_frozen_codec(codec_ckpt, device, base_dtype, model_name_override=model_name)
+    tokenizer = AutoTokenizer.from_pretrained(model_name)
+    if tokenizer.pad_token is None:
+        tokenizer.pad_token = tokenizer.eos_token
+    splits = load_gsm8k_aug_splits(mode="cot", seed=seed)
+
+    base_llm = AutoModelForCausalLM.from_pretrained(model_name, dtype=base_dtype)
+    base_llm.config.use_cache = False
+    gen_mods = getattr(codec.cfg, "target_modules", None) or [
+        "q_proj", "k_proj", "v_proj", "o_proj", "gate_proj", "up_proj", "down_proj"
+    ]
+    lora_cfg = LoraConfig(
+        task_type=TaskType.CAUSAL_LM,
+        r=codec.cfg.lora_r,
+        lora_alpha=codec.cfg.lora_alpha,
+        lora_dropout=0.05,
+        target_modules=gen_mods,
+    )
+    backbone = get_peft_model(base_llm, lora_cfg)
+    gen = LLMLatentGenerator(backbone, d_z=codec.cfg.d_z, head_inner_steps=head_inner_steps).to(device)
+
+    ckpt_1x = d / "gen_1x.pt"
+    if ckpt_1x.exists():
+        ck1 = torch.load(ckpt_1x, map_location="cpu", weights_only=False)
+        gen.load_state_dict(ck1["state_dict"], strict=True)
+        m_1x = evaluate_generator(gen, codec, tokenizer, splits["test"], device, 16, max_q_len, max_cot_len, amp_dtype)
+        _atomic_write_text(d / "metrics_1x.json", json.dumps(m_1x, indent=2))
+        print(
+            f"[flow 1x {d.name}] FR Ans={m_1x['free_running']['answer_accuracy']*100:.2f}% | "
+            f"FR Step={m_1x['free_running']['step_exact_accuracy']*100:.2f}%",
+            flush=True,
+        )
+
+    ck3 = torch.load(ckpt_3x, map_location="cpu", weights_only=False)
+    gen.load_state_dict(ck3["state_dict"], strict=True)
+    m_3x = evaluate_generator(gen, codec, tokenizer, splits["test"], device, 16, max_q_len, max_cot_len, amp_dtype)
+    _atomic_write_text(d / "metrics_3x.json", json.dumps(m_3x, indent=2))
+
+    R = codec.cfg.R
+    tf, fr = m_3x["teacher_forced"], m_3x["free_running"]
+    old_sum = (d / "summary.txt").read_text() if (d / "summary.txt").exists() else ""
+    first_line = old_sum.splitlines()[0] if old_sum.strip() else f"Phase 1b Generator R={R} (3x Budget)"
+    summary = (
+        f"{first_line}\n"
+        f"First-Emission Probe (z_0): {m_3x['first_emission_step0_acc']*100:.2f}%\n"
+        f"Teacher-Forced Step Acc   : {tf['step_exact_accuracy']*100:.2f}% | Answer Acc = {tf['answer_accuracy']*100:.2f}%\n"
+        f"Free-Running Accuracy     : {fr['answer_accuracy']*100:.2f}% | Step Exact = {fr['step_exact_accuracy']*100:.2f}% | "
+        f"First-Err = {fr['mean_first_error_pos']:.2f} | Errors = {fr['error_type_counts']}\n"
+    )
+    _atomic_write_text(d / "summary.txt", summary)
+    if d.parent.name == "outputs":
+        prefix = "local_flow_gen" if getattr(codec.cfg, "chunk_local", False) else "phase1b_gen"
+        _atomic_write_text(d.parent / f"{prefix}_r{R}_s{seed}.txt", summary)
+    print(
+        f"[flow 3x {d.name}] TF Step={tf['step_exact_accuracy']*100:.2f}% (Ans={tf['answer_accuracy']*100:.2f}%) | "
+        f"FR Ans={fr['answer_accuracy']*100:.2f}% | FR Step={fr['step_exact_accuracy']*100:.2f}%",
+        flush=True,
+    )
+    del gen, backbone, base_llm, codec
+    _cleanup(device)
+
+
 def main():
     p = argparse.ArgumentParser(description="Refresh eval-only outputs affected by fixed bugs.")
     p.add_argument("--model-name", default=DEFAULT_MODEL)
@@ -346,6 +429,8 @@ def main():
     p.add_argument("--stage2-dirs", nargs="*", default=[])
     p.add_argument("--colar-dirs", nargs="*", default=[])
     p.add_argument("--codi-dirs", nargs="*", default=[])
+    p.add_argument("--flow-dirs", nargs="*", default=[])
+    p.add_argument("--flow-codec-ckpt", default=None)
     p.add_argument("--skip-ood", action="store_true")
     args = p.parse_args()
 
@@ -362,6 +447,10 @@ def main():
         refresh_colar(Path(path_s), device, base_dtype, model_name=args.model_name, include_ood=(not args.skip_ood))
     for path_s in args.codi_dirs:
         refresh_codi(Path(path_s), device, base_dtype, model_name=args.model_name)
+    for path_s in args.flow_dirs:
+        if not args.flow_codec_ckpt:
+            raise ValueError("--flow-codec-ckpt is required when using --flow-dirs")
+        refresh_flow_gen(Path(path_s), args.flow_codec_ckpt, device, base_dtype, amp_dtype, model_name=args.model_name)
 
 
 if __name__ == "__main__":

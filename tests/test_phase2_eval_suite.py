@@ -300,3 +300,64 @@ def test_eval_colar_dir_avoids_codec_nameerror(tmp_path, monkeypatch):
     assert seen_max_fwd == [64]
     assert (run_dir / "efficiency_bs1.json").exists()
 
+
+def test_evaluate_generator_slices_to_valid_len():
+    from dlm.train.train_llm_generator import evaluate_generator
+
+    tok = _MockTok()
+    ex1 = GSM8KExample(question="Q1", steps=["<<1+1=2>>"], answer="2", prompt="P1", target="<<1+1=2>> #### 2")
+    ex2 = GSM8KExample(
+        question="Q2",
+        steps=["<<1+1=2>>", "<<2+2=4>>"],
+        answer="4",
+        prompt="P2",
+        target="<<1+1=2>> <<2+2=4>> #### 4",
+    )
+    vocab_size = max(128, len(tok.vocab) + 16)
+    bad_tok = tok._id("99999")
+    good_tok = tok._id("2")
+
+    class _FakeCfg:
+        R = 1
+
+    class _FakeCodec(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.cfg = _FakeCfg()
+
+        def encode_standardized(self, cot_ids, cot_mask, q_ids=None, q_mask=None):
+            return torch.zeros((cot_ids.shape[0], cot_ids.shape[1], 4))
+
+        def unstandardize(self, z):
+            return z
+
+        def decode_logits(self, z, q_ids, q_mask, out_len):
+            logits = torch.full((z.shape[0], out_len, vocab_size), -10.0)
+            logits[:, :, good_tok] = 5.0
+            logits[0, -1, bad_tok] = 10.0  # trailing padded position ignored only if sliced to valid_len
+            return logits
+
+    class _FakeGen(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.head_inner_steps = 1
+
+        def teacher_forced_sample(self, q_ids, q_mask, gold_z):
+            return gold_z
+
+        def sample(self, q_ids, q_mask, n_latents):
+            return torch.zeros((q_ids.shape[0], n_latents, 4))
+
+    decoded_calls = []
+    orig_decode = tok.decode
+
+    def _spy_decode(ids, skip_special_tokens=True):
+        decoded_calls.append(len(ids))
+        assert int(bad_tok) not in [int(x) for x in ids]
+        return orig_decode(ids, skip_special_tokens=skip_special_tokens)
+
+    tok.decode = _spy_decode
+    res = evaluate_generator(_FakeGen(), _FakeCodec(), tok, [ex1, ex2], torch.device("cpu"), batch_size=2, max_q_len=32, max_cot_len=64)
+    assert res["free_running"]["n"] == 2
+    assert len(set(decoded_calls)) == 2  # ex1 and ex2 sliced to different valid lengths
+
