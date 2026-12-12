@@ -36,12 +36,14 @@ class CodecTargetCoLaR(nn.Module):
         deterministic: bool = False,
         max_cot_len: int = 160,
         max_q_len: int = 512,
+        surprisal_store: Optional[object] = None,
     ):
         super().__init__()
         self.llm = llm
         self.tokenizer = tokenizer
         self.codec = codec
         self.codec_tokenizer = codec_tokenizer
+        self.surprisal_store = surprisal_store
         for p in self.codec.parameters():
             p.requires_grad_(False)
         self.codec.eval()
@@ -122,10 +124,14 @@ class CodecTargetCoLaR(nn.Module):
         c_pad = self.codec_tokenizer.pad_token_id if self.codec_tokenizer.pad_token_id is not None else 0
 
         strategy = getattr(self.codec.cfg, "chunk_strategy", "fixed")
+        is_surprisal = strategy in ("step_aligned_surprisal", "unaligned_surprisal")
+        use_eoc = bool(getattr(self.codec.cfg, "use_eoc_codec", False))
         use_var_chunks = bool(
             getattr(self.codec.cfg, "chunk_local_decode", False)
             or self.residual_colar
             or strategy == "compute_aware"
+            or is_surprisal
+            or use_eoc
         )
 
         chunk_id_lists: List[List[List[int]]] = []
@@ -133,7 +139,28 @@ class CodecTargetCoLaR(nn.Module):
         if use_var_chunks:
             c_expr = int(getattr(self.codec.cfg, "c_expr", 12))
             c_res = int(getattr(self.codec.cfg, "c_res", 4))
+            tau_s = float(getattr(self.codec.cfg, "surprisal_tau", 0.0))
+            r_min_s = int(getattr(self.codec.cfg, "r_min", 2))
+            r_max_s = int(getattr(self.codec.cfg, "r_max", 8))
+            is_nl_s = bool(getattr(self.codec.cfg, "surprisal_is_nl", False))
             for b, s in enumerate(steps_list):
+                if is_surprisal:
+                    if self.surprisal_store is None:
+                        raise ValueError(f"surprisal_store is required on CodecTargetCoLaR for strategy={strategy!r}")
+                    p_b = prompts[b] if prompts is not None else format_prompt(questions[b] if questions is not None else "")
+                    ex_steps = list(step_lists[b]) if step_lists is not None else ([s] if s and s.strip() else [])
+                    chunk_id_lists.append(
+                        self.surprisal_store.get_chunks(
+                            p_b,
+                            ex_steps,
+                            strategy=strategy,
+                            tau=tau_s,
+                            r_min=r_min_s,
+                            r_max=r_max_s,
+                            is_nl=is_nl_s,
+                        )
+                    )
+                    continue
                 if step_lists is not None:
                     ex_steps = list(step_lists[b])
                 elif strategy == "compute_aware" and s and s.strip():

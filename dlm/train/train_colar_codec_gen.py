@@ -12,10 +12,12 @@ from typing import Dict, List, Optional, Sequence
 import torch
 from torch.utils.data import DataLoader, Dataset
 
-from dlm.data.gsm8k_aug import load_gsm8k_aug_splits
+from dlm.data.gsm8k_aug import load_gsm8k_aug_splits, load_gsm8k_nl_splits
 from dlm.data.ood_math import load_ood_math_split
 from dlm.data.prontoqa_nl import load_prontoqa_nl_split
 from dlm.data.prosqa import load_prosqa_split
+from dlm.data.surprisal_chunking import SurprisalChunkStore, surprisal_cache_filename
+from dlm.eval.eval_phase2_suite import benchmark_bs1_latency
 from dlm.eval.gsm8k_metrics import compute_step_decodability, score_prediction, summarize_decodability, summarize_results
 from dlm.models.codec_colar_gen import CodecTargetCoLaR
 from dlm.train.train_llm_generator import load_frozen_codec
@@ -79,10 +81,12 @@ def evaluate_codec_colar_gen(
     latent_counts: List[int] = []
     kv_lens: List[int] = []
     raw_samples = []
+    c_strat = getattr(model.codec.cfg, "chunk_strategy", "fixed")
     use_var_decode = bool(
         getattr(model.codec.cfg, "chunk_local_decode", False)
         or getattr(model.codec.cfg, "residual_colar", False)
-        or getattr(model.codec.cfg, "chunk_strategy", "fixed") == "compute_aware"
+        or getattr(model.codec.cfg, "use_eoc_codec", False)
+        or c_strat in ("compute_aware", "step_aligned_surprisal", "unaligned_surprisal")
     )
     t0 = time.perf_counter()
 
@@ -231,7 +235,10 @@ def build_argparser():
     p.add_argument("--lr", type=float, default=1e-4)
     p.add_argument("--seed", type=int, default=0)
     p.add_argument("--log-every", type=int, default=50)
-    p.add_argument("--dataset", choices=["gsm8k", "prosqa", "prontoqa"], default="gsm8k")
+    p.add_argument("--dataset", choices=["gsm8k", "gsm8k_nl", "prosqa", "prontoqa"], default="gsm8k")
+    p.add_argument("--gsm8k-nl-dir", default=None, help="Optional local directory with gsm8k-nl JSON splits")
+    p.add_argument("--surprisal-cache-dir", default="outputs/surprisal_cache", help="Directory containing precomputed causal NLL caches")
+    p.add_argument("--run-bs1-eff", action="store_true", help="Benchmark bs=1 latency (n=200) and save efficiency_bs1.json")
     p.add_argument("--prosqa-train", default="data/prosqa/prosqa_train.json")
     p.add_argument("--prosqa-val", default="data/prosqa/prosqa_valid.json")
     p.add_argument("--prosqa-test", default="data/prosqa/prosqa_test.json")
@@ -304,14 +311,6 @@ def main(argv=None):
         llm.enable_input_require_grads()
         llm.gradient_checkpointing_enable()
 
-    model = CodecTargetCoLaR(
-        llm=llm,
-        tokenizer=tokenizer,
-        codec=codec,
-        codec_tokenizer=codec_tokenizer,
-        max_cot_len=codec.cfg.max_cot_len,
-    ).to(device)
-
     if args.dataset == "prosqa":
         splits = {
             "train": load_prosqa_split("train", local_path=args.prosqa_train),
@@ -324,8 +323,34 @@ def main(argv=None):
             "validation": load_prontoqa_nl_split("valid", local_path=args.prontoqa_val),
             "test": load_prontoqa_nl_split("test", local_path=args.prontoqa_test),
         }
+    elif args.dataset == "gsm8k_nl":
+        splits = load_gsm8k_nl_splits(local_dir=args.gsm8k_nl_dir, mode="cot", seed=args.seed)
     else:
         splits = load_gsm8k_aug_splits(mode="cot", seed=args.seed)
+
+    surprisal_store = None
+    if getattr(codec.cfg, "chunk_strategy", "fixed") in ("step_aligned_surprisal", "unaligned_surprisal"):
+        cache_dir = Path(args.surprisal_cache_dir)
+        is_nl_s = bool(getattr(codec.cfg, "surprisal_is_nl", False))
+        ds_tag = "gsm8k_nl" if is_nl_s else "gsm8k"
+        stores = []
+        for sp_name in ("train", "validation", "test"):
+            c_path = cache_dir / surprisal_cache_filename(ds_tag, sp_name, int(codec.cfg.max_cot_len), is_nl_s)
+            if not c_path.exists():
+                raise FileNotFoundError(
+                    f"Missing surprisal cache {c_path}; run scripts/precompute_surprisal_cache.py or Stage 1 first."
+                )
+            stores.append(SurprisalChunkStore.load(c_path))
+        surprisal_store = SurprisalChunkStore.merge(stores)
+
+    model = CodecTargetCoLaR(
+        llm=llm,
+        tokenizer=tokenizer,
+        codec=codec,
+        codec_tokenizer=codec_tokenizer,
+        max_cot_len=codec.cfg.max_cot_len,
+        surprisal_store=surprisal_store,
+    ).to(device)
     train_ds = CodecCoLaRDataset(splits["train"])
     loader = DataLoader(train_ds, batch_size=args.micro_batch_size, shuffle=True, collate_fn=collate_qsa, drop_last=True)
 
@@ -424,8 +449,14 @@ def main(argv=None):
     test_res["updates"] = update_step
     test_res["batch_size"] = args.batch_size
     test_res["tokens_seen"] = tokens_seen
-    metrics_name = f"metrics_{args.dataset}.json" if args.dataset in ("prosqa", "prontoqa") else "metrics_gsm8k.json"
+    metrics_name = f"metrics_{args.dataset}.json" if args.dataset in ("prosqa", "prontoqa", "gsm8k_nl") else "metrics_gsm8k.json"
     (out_dir / metrics_name).write_text(json.dumps(test_res, indent=2))
+
+    if args.run_bs1_eff:
+        eff_bs1 = benchmark_bs1_latency(
+            model, splits["test"][:200], is_mtp=False, max_n_latent_forward=args.max_n_latent_forward
+        )
+        (out_dir / "efficiency_bs1.json").write_text(json.dumps(eff_bs1, indent=2))
 
     ood_res = {}
     if args.dataset == "gsm8k":
@@ -444,11 +475,17 @@ def main(argv=None):
     scope = (
         f"residual_colar lam={getattr(codec.cfg, 'lambda_res', 0.0)}"
         if res_c
-        else (f"compute_aware({getattr(codec.cfg, 'c_expr', 12)},{getattr(codec.cfg, 'c_res', 4)})"
-              if c_strat == "compute_aware"
-              else ("chunk_local" if codec.cfg.chunk_local else ("causal_with_q" if causal_q else "causal_trace")))
+        else (
+            f"{c_strat}(tau={getattr(codec.cfg, 'surprisal_tau', 0.0):.3f},r=[{getattr(codec.cfg, 'r_min', 2)},{getattr(codec.cfg, 'r_max', 8)}],K={getattr(codec.cfg, 'k_pool_queries', 4)})"
+            if c_strat in ("step_aligned_surprisal", "unaligned_surprisal")
+            else (
+                f"compute_aware({getattr(codec.cfg, 'c_expr', 12)},{getattr(codec.cfg, 'c_res', 4)})"
+                if c_strat == "compute_aware"
+                else ("chunk_local" if codec.cfg.chunk_local else ("causal_with_q" if causal_q else "causal_trace"))
+            )
+        )
     )
-    ds_label = {"prosqa": "ProsQA", "prontoqa": "ProntoQA"}.get(args.dataset, "GSM8K")
+    ds_label = {"prosqa": "ProsQA", "prontoqa": "ProntoQA", "gsm8k_nl": "GSM8K-NL"}.get(args.dataset, "GSM8K")
     ood_block = (
         f"SVAMP E2E Ans      : {ood_res['svamp']['answer_accuracy']*100:.2f}%\n"
         f"GSM-Hard E2E Ans   : {ood_res['gsm_hard']['answer_accuracy']*100:.2f}%\n"

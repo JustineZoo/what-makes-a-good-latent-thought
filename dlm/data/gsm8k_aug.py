@@ -78,3 +78,40 @@ def load_gsm8k_aug_splits(
         "validation": val_examples,
         "test": _convert(test_ds),
     }
+
+
+def load_gsm8k_nl_splits(
+    dataset_name: str = "whynlp/gsm8k-aug-nl",
+    local_dir: Optional[str] = None,
+    mode: PromptMode = "cot",
+    seed: int = 42,
+) -> Dict[str, List[GSM8KExample]]:
+    """Load untemplated GSM8K-Aug-NL splits from HF (`whynlp/gsm8k-aug-nl`) or `gsm8k-nl.py` JSON."""
+    if local_dir is None:
+        return load_gsm8k_aug_splits(dataset_name=dataset_name, mode=mode, extra_dev_size=0, seed=seed)
+
+    import json
+    from pathlib import Path
+
+    root = Path(local_dir)
+    out: Dict[str, List[GSM8KExample]] = {}
+    for split_key, fname in [("train", "train.json"), ("validation", "val.json"), ("test", "test.json")]:
+        p = root / fname
+        rows = json.loads(p.read_text()) if p.exists() else []
+        exs: List[GSM8KExample] = []
+        for row in rows:
+            q = str(row["question"]).strip()
+            raw_steps = row.get("steps", [])
+            steps = [str(s) for s in raw_steps] if isinstance(raw_steps, list) else [str(raw_steps)]
+            ans = str(row["answer"]).strip()
+            exs.append(
+                GSM8KExample(
+                    question=q,
+                    steps=steps,
+                    answer=ans,
+                    prompt=format_prompt(q),
+                    target=format_target(steps, ans, mode=mode),
+                )
+            )
+        out[split_key] = exs
+    return out

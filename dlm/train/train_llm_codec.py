@@ -14,15 +14,21 @@ import torch
 from torch.utils.data import DataLoader, Dataset
 
 from dlm.data.chunking import build_codec_chunks
-from dlm.data.gsm8k_aug import GSM8KExample, load_gsm8k_aug_splits
+from dlm.data.gsm8k_aug import GSM8KExample, load_gsm8k_aug_splits, load_gsm8k_nl_splits
 from dlm.data.prontoqa_nl import load_prontoqa_nl_split
 from dlm.data.prosqa import load_prosqa_split
+from dlm.data.surprisal_chunking import (
+    SurprisalChunkStore,
+    calibrate_surprisal_tau,
+    compute_causal_token_nlls,
+    surprisal_cache_filename,
+)
 from dlm.eval.gsm8k_metrics import compute_step_decodability, score_prediction, summarize_decodability, summarize_results
 from dlm.models.llm_codec import LLMCodecConfig, LLMLatentCodec
 
 
 class ChunkListDataset(Dataset):
-    """Dataset of `(chunks, example)` for Route A / Route B chunk-local codecs."""
+    """Dataset of `(chunks, example)` for Route A / Route B / Surprisal chunk-local codecs."""
 
     def __init__(
         self,
@@ -34,18 +40,37 @@ class ChunkListDataset(Dataset):
         c_res: int = 4,
         max_cot_len: int = 160,
         keep_empty: bool = False,
+        surprisal_store: SurprisalChunkStore = None,
+        surprisal_tau: float = 0.0,
+        r_min: int = 2,
+        r_max: int = 8,
+        surprisal_is_nl: bool = False,
     ):
         self.items = []
+        is_surp = strategy in ("step_aligned_surprisal", "unaligned_surprisal")
         for ex in examples:
-            chunks = build_codec_chunks(
-                ex.steps,
-                tokenizer,
-                strategy=strategy,
-                R=R,
-                c_expr=c_expr,
-                c_res=c_res,
-                max_cot_len=max_cot_len,
-            )
+            if is_surp:
+                if surprisal_store is None:
+                    raise ValueError(f"surprisal_store is required for strategy={strategy!r}")
+                chunks = surprisal_store.get_chunks(
+                    ex.prompt,
+                    ex.steps,
+                    strategy=strategy,
+                    tau=surprisal_tau,
+                    r_min=r_min,
+                    r_max=r_max,
+                    is_nl=surprisal_is_nl,
+                )
+            else:
+                chunks = build_codec_chunks(
+                    ex.steps,
+                    tokenizer,
+                    strategy=strategy,
+                    R=R,
+                    c_expr=c_expr,
+                    c_res=c_res,
+                    max_cot_len=max_cot_len,
+                )
             if chunks or keep_empty:
                 self.items.append((chunks, ex))
 
@@ -96,6 +121,7 @@ def evaluate_chunk_local_ceiling(
     device: torch.device,
     batch_size: int = 16,
     amp_dtype=torch.float16,
+    surprisal_store: SurprisalChunkStore = None,
 ) -> Dict[str, object]:
     codec.eval()
     ds = ChunkListDataset(
@@ -107,6 +133,11 @@ def evaluate_chunk_local_ceiling(
         c_res=codec.cfg.c_res,
         max_cot_len=codec.cfg.max_cot_len,
         keep_empty=True,
+        surprisal_store=surprisal_store,
+        surprisal_tau=float(getattr(codec.cfg, "surprisal_tau", 0.0)),
+        r_min=int(getattr(codec.cfg, "r_min", 2)),
+        r_max=int(getattr(codec.cfg, "r_max", 8)),
+        surprisal_is_nl=bool(getattr(codec.cfg, "surprisal_is_nl", False)),
     )
     loader = DataLoader(ds, batch_size=batch_size, shuffle=False, collate_fn=collate_chunk_lists)
     pad_id = tokenizer.pad_token_id if tokenizer.pad_token_id is not None else 0
@@ -265,11 +296,22 @@ def build_argparser():
     p.add_argument("--residual-colar", action="store_true", help="Route A: CoLaR sqrt-mean embedding + chunk-local residual trained to reconstruct chunks")
     p.add_argument("--lambda-res", type=float, default=0.0, help="Norm penalty lambda on unit-normalized residual ||delta / embeds_std||^2")
     p.add_argument("--embeds-std", type=float, default=0.018)
-    p.add_argument("--chunk-strategy", choices=["fixed", "compute_aware"], default="fixed")
+    p.add_argument(
+        "--chunk-strategy",
+        choices=["fixed", "compute_aware", "step_aligned_surprisal", "unaligned_surprisal"],
+        default="fixed",
+    )
     p.add_argument("--c-expr", type=int, default=12, help="Route B max tokens per expression chunk")
     p.add_argument("--c-res", type=int, default=4, help="Route B max tokens per result chunk")
     p.add_argument("--chunk-local-decode", action="store_true", help="Reconstruct each chunk locally without question or future latents")
-    p.add_argument("--dataset", choices=["gsm8k", "prosqa", "prontoqa"], default="gsm8k")
+    p.add_argument("--use-eoc-codec", action="store_true", help="Use variable-length <EOC> + K-query cross-attention pooling codec")
+    p.add_argument("--k-pool-queries", type=int, default=4, help="Number of learned cross-attention pooling queries")
+    p.add_argument("--r-min", type=int, default=2, help="Minimum chunk length before surprisal cut")
+    p.add_argument("--r-max", type=int, default=8, help="Maximum chunk length cap for surprisal segmentation")
+    p.add_argument("--surprisal-tau", type=float, default=0.0, help="Dev-calibrated cumulative surprisal cut threshold (<=0 calibrates on dev)")
+    p.add_argument("--surprisal-cache-dir", default="outputs/surprisal_cache", help="Directory containing precomputed causal NLL caches")
+    p.add_argument("--dataset", choices=["gsm8k", "gsm8k_nl", "prosqa", "prontoqa"], default="gsm8k")
+    p.add_argument("--gsm8k-nl-dir", default=None, help="Optional local directory with gsm8k-nl JSON splits")
     p.add_argument("--prosqa-train", default="data/prosqa/prosqa_train.json")
     p.add_argument("--prosqa-val", default="data/prosqa/prosqa_valid.json")
     p.add_argument("--prosqa-test", default="data/prosqa/prosqa_test.json")
@@ -282,15 +324,19 @@ def build_argparser():
 
 def main(argv=None):
     args = build_argparser().parse_args(argv)
+    is_surprisal = args.chunk_strategy in ("step_aligned_surprisal", "unaligned_surprisal")
+    use_eoc_codec = bool(args.use_eoc_codec or is_surprisal)
     use_chunk_local_decode = bool(
-        args.chunk_local_decode or args.residual_colar or args.chunk_strategy == "compute_aware"
+        args.chunk_local_decode or args.residual_colar or args.chunk_strategy == "compute_aware" or use_eoc_codec
     )
     if args.residual_colar:
         args.chunk_local = True
-    if args.chunk_strategy == "compute_aware":
+    if args.chunk_strategy == "compute_aware" or is_surprisal or use_eoc_codec:
         args.chunk_local = True
     if args.chunk_local and args.causal_with_question:
         raise ValueError("--chunk-local and --causal-with-question are mutually exclusive")
+    if args.dataset == "gsm8k_nl" and args.max_cot_len < 300:
+        raise ValueError(f"gsm8k_nl has traces up to 267 tokens; pass --max-cot-len >= 384 (got {args.max_cot_len})")
     random.seed(args.seed)
     torch.manual_seed(args.seed)
     if torch.cuda.is_available():
@@ -324,8 +370,70 @@ def main(argv=None):
             "validation": load_prontoqa_nl_split("valid", local_path=args.prontoqa_val),
             "test": load_prontoqa_nl_split("test", local_path=args.prontoqa_test),
         }
+    elif args.dataset == "gsm8k_nl":
+        splits = load_gsm8k_nl_splits(local_dir=args.gsm8k_nl_dir, mode="cot", seed=args.seed)
     else:
         splits = load_gsm8k_aug_splits(mode="cot", seed=args.seed)
+
+    surprisal_store = None
+    surprisal_is_nl = args.dataset == "gsm8k_nl"
+    surprisal_tau = float(args.surprisal_tau)
+    if is_surprisal:
+        cache_dir = Path(args.surprisal_cache_dir)
+        cache_dir.mkdir(parents=True, exist_ok=True)
+        stores = {}
+        missing_splits = []
+        for sp_name in ("train", "validation", "test"):
+            c_path = cache_dir / surprisal_cache_filename(args.dataset, sp_name, args.max_cot_len, surprisal_is_nl)
+            if c_path.exists():
+                stores[sp_name] = SurprisalChunkStore.load(c_path)
+            else:
+                missing_splits.append((sp_name, c_path))
+        if missing_splits:
+            print(f"[surprisal] Building missing causal NLL cache for {[s for s, _ in missing_splits]}...", flush=True)
+            frozen_lm = AutoModelForCausalLM.from_pretrained(args.model_name, dtype=base_dtype).to(device)
+            frozen_lm.eval()
+            for sp_name, c_path in missing_splits:
+                recs = compute_causal_token_nlls(
+                    frozen_lm,
+                    tokenizer,
+                    splits[sp_name],
+                    device=device,
+                    batch_size=16,
+                    max_cot_len=args.max_cot_len,
+                    max_q_len=args.max_q_len,
+                    is_nl=surprisal_is_nl,
+                    log_every=500,
+                )
+                st = SurprisalChunkStore.from_records(recs, meta={"dataset": args.dataset, "split": sp_name, "max_cot_len": args.max_cot_len})
+                st.save(c_path)
+                stores[sp_name] = st
+            del frozen_lm
+            if device.type == "cuda":
+                torch.cuda.empty_cache()
+
+        if surprisal_tau <= 0.0:
+            val_st = stores["validation"]
+            val_nlls, val_cuts = [], []
+            for idx_v in range(len(val_st)):
+                _, nlls_v, cuts_v = val_st.get_entry_by_index(idx_v)
+                val_nlls.append(nlls_v)
+                val_cuts.append(cuts_v)
+            surprisal_tau, ach_l = calibrate_surprisal_tau(
+                val_nlls,
+                val_cuts,
+                target_mean_chunks=6.312,
+                r_min=args.r_min,
+                r_max=args.r_max,
+                step_aligned=(args.chunk_strategy == "step_aligned_surprisal"),
+            )
+            print(
+                f"[surprisal] Calibrated tau={surprisal_tau:.6f} on {args.dataset} validation "
+                f"(mean #L={ach_l:.3f}, r_min={args.r_min}, r_max={args.r_max})",
+                flush=True,
+            )
+        surprisal_store = SurprisalChunkStore.merge([stores["train"], stores["validation"], stores["test"]])
+
     if use_chunk_local_decode:
         train_ds = ChunkListDataset(
             splits["train"],
@@ -336,6 +444,11 @@ def main(argv=None):
             c_res=args.c_res,
             max_cot_len=args.max_cot_len,
             keep_empty=False,
+            surprisal_store=surprisal_store,
+            surprisal_tau=surprisal_tau,
+            r_min=args.r_min,
+            r_max=args.r_max,
+            surprisal_is_nl=surprisal_is_nl,
         )
         loader = DataLoader(
             train_ds,
@@ -398,6 +511,12 @@ def main(argv=None):
         c_expr=args.c_expr,
         c_res=args.c_res,
         chunk_local_decode=use_chunk_local_decode,
+        use_eoc_codec=use_eoc_codec,
+        k_pool_queries=args.k_pool_queries,
+        r_min=args.r_min,
+        r_max=args.r_max,
+        surprisal_tau=surprisal_tau,
+        surprisal_is_nl=surprisal_is_nl,
     )
     codec = LLMLatentCodec(enc_llm, dec_llm, cfg).to(device)
     optimizer = torch.optim.AdamW(codec.parameters(), lr=args.lr, weight_decay=0.01)
@@ -455,8 +574,12 @@ def main(argv=None):
 
     if use_chunk_local_decode:
         calibrate_chunk_local_stats(codec, loader, device, amp_dtype)
-        dev_metrics = evaluate_chunk_local_ceiling(codec, tokenizer, splits["validation"], device, 16, amp_dtype)
-        test_metrics = evaluate_chunk_local_ceiling(codec, tokenizer, splits["test"], device, 16, amp_dtype)
+        dev_metrics = evaluate_chunk_local_ceiling(
+            codec, tokenizer, splits["validation"], device, 16, amp_dtype, surprisal_store=surprisal_store
+        )
+        test_metrics = evaluate_chunk_local_ceiling(
+            codec, tokenizer, splits["test"], device, 16, amp_dtype, surprisal_store=surprisal_store
+        )
     else:
         calibrate_latent_stats(codec, loader, device, amp_dtype)
         dev_metrics = evaluate_codec_ceiling(codec, tokenizer, splits["validation"], device, 16, args.max_q_len, args.max_cot_len, amp_dtype)
@@ -469,12 +592,19 @@ def main(argv=None):
     report = {
         "R": args.R,
         "d_z": cfg.d_z,
+        "dataset": args.dataset,
         "residual_colar": args.residual_colar,
         "lambda_res": args.lambda_res,
         "chunk_strategy": args.chunk_strategy,
         "c_expr": args.c_expr,
         "c_res": args.c_res,
         "chunk_local_decode": use_chunk_local_decode,
+        "use_eoc_codec": use_eoc_codec,
+        "k_pool_queries": args.k_pool_queries,
+        "r_min": args.r_min,
+        "r_max": args.r_max,
+        "surprisal_tau": surprisal_tau,
+        "surprisal_is_nl": surprisal_is_nl,
         "updates": update_step,
         "batch_size": args.batch_size,
         "tokens_seen": tokens_seen,
@@ -487,9 +617,15 @@ def main(argv=None):
     scope = (
         f"residual_colar lam={args.lambda_res}"
         if args.residual_colar
-        else (f"compute_aware({args.c_expr},{args.c_res})" if args.chunk_strategy == "compute_aware" else (
-            "chunk-local" if args.chunk_local else ("causal+question" if args.causal_with_question else "causal-trace")
-        ))
+        else (
+            f"{args.chunk_strategy}(tau={surprisal_tau:.3f},r=[{args.r_min},{args.r_max}],K={args.k_pool_queries})"
+            if is_surprisal
+            else (
+                f"compute_aware({args.c_expr},{args.c_res})"
+                if args.chunk_strategy == "compute_aware"
+                else ("chunk-local" if args.chunk_local else ("causal+question" if args.causal_with_question else "causal-trace"))
+            )
+        )
     )
     lat_note = f" | #L={test_metrics['mean_gold_latents']:.2f}" if "mean_gold_latents" in test_metrics else ""
     res_note = f" | res_ratio={test_metrics['mean_res_ratio']:.3f}" if args.residual_colar else ""
