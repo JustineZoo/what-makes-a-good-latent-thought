@@ -19,10 +19,15 @@ from typing import Dict, List, Optional, Sequence
 import torch
 from torch.utils.data import DataLoader, Dataset
 
-from dlm.data.gsm8k_aug import GSM8KExample, load_gsm8k_aug_splits
+from dlm.data.gsm8k_aug import GSM8KExample, load_gsm8k_aug_splits, load_gsm8k_nl_splits
 from dlm.data.ood_math import load_ood_math_split
 from dlm.data.prontoqa_nl import load_prontoqa_nl_split
 from dlm.data.prosqa import load_prosqa_split
+from dlm.data.surprisal_chunking import (
+    SurprisalChunkStore,
+    calibrate_surprisal_tau,
+    surprisal_cache_filename,
+)
 from dlm.eval.gsm8k_metrics import score_prediction, summarize_results
 from dlm.models.phase2_colar import Phase2CoLaR
 from dlm.train.resume_utils import (
@@ -31,6 +36,7 @@ from dlm.train.resume_utils import (
     should_skip_completed,
     time_budget_exceeded,
 )
+from dlm.train.train_phase2_token_mtp import compute_kv_cache_kb
 
 
 class CoLaRQSADataset(Dataset):
@@ -88,18 +94,23 @@ def evaluate_phase2_colar(
 
     all_res = []
     latent_counts: List[int] = []
+    kv_lens: List[int] = []
     raw_samples = []
     t0 = time.perf_counter()
 
     for batch in loader:
-        pred_ids, n_lat = model.latent_generate(
+        gen_out = model.latent_generate(
             questions=batch["question"],
             max_n_latent_forward=max_n_latent_forward,
             max_new_tokens=max_new_tokens,
             latent_temperature=latent_temperature,
             do_sample_answer=do_sample_answer,
             greedy_eol=True,
+            return_latent_info=True,
         )
+        pred_ids, n_lat = gen_out[0], gen_out[1]
+        if len(gen_out) >= 4:
+            kv_lens.extend(int(x) for x in gen_out[3].cpu().tolist())
         pred_strs = model.tokenizer.batch_decode(pred_ids, skip_special_tokens=True)
         n_lat_list = n_lat.squeeze(-1).cpu().tolist()
         latent_counts.extend(int(x) for x in n_lat_list)
@@ -112,13 +123,73 @@ def evaluate_phase2_colar(
             if len(raw_samples) < 5:
                 raw_samples.append({"gold": ex.answer, "raw_pred": p_str, "extracted": ans_extracted, "correct": res.answer_correct})
 
+    elapsed = time.perf_counter() - t0
     summary = summarize_results(all_res)
     summary["mean_n_latent_forward"] = sum(latent_counts) / max(1, len(latent_counts))
-    summary["wall_clock_sec"] = time.perf_counter() - t0
+    if kv_lens:
+        mean_kv_tokens = sum(kv_lens) / len(kv_lens)
+        summary["mean_kv_tokens"] = mean_kv_tokens
+        summary["mean_kv_kb"] = compute_kv_cache_kb(model.llm, mean_kv_tokens)
+    summary["wall_clock_sec"] = elapsed
+    summary["ms_per_sample"] = (elapsed / max(1, len(examples))) * 1000.0
     summary["n_evaluated"] = len(examples)
     summary["sample_predictions"] = raw_samples
     model.train()
     return summary
+
+
+def load_surprisal_for_colar(
+    dataset: str,
+    cache_dir: str | Path,
+    max_cot_len: int,
+    surprisal_tau: float = 0.0,
+    r_min: int = 2,
+    r_max: int = 8,
+) -> tuple[SurprisalChunkStore, float, bool]:
+    """Load merged precomputed SurprisalChunkStore and resolve calibrated tau."""
+    is_nl = dataset == "gsm8k_nl"
+    ds_tag = "gsm8k_nl" if is_nl else "gsm8k"
+    root = Path(cache_dir)
+    stores: Dict[str, SurprisalChunkStore] = {}
+    for sp_name in ("train", "validation", "test"):
+        c_path = root / surprisal_cache_filename(ds_tag, sp_name, max_cot_len, is_nl)
+        if not c_path.exists():
+            raise FileNotFoundError(
+                f"Missing precomputed surprisal cache {c_path}; run scripts/precompute_surprisal_cache.py first."
+            )
+        stores[sp_name] = SurprisalChunkStore.load(c_path)
+
+    tau = float(surprisal_tau)
+    if tau <= 0.0:
+        if is_nl:
+            cal_path = root / "calibration_summary.json"
+            if cal_path.exists():
+                cal = json.loads(cal_path.read_text())
+                tau = float(cal["gsm8k"]["step_aligned_surprisal"]["tau"])
+            else:
+                raise ValueError("Pass --surprisal-tau > 0 for gsm8k_nl when calibration_summary.json is absent.")
+        else:
+            val_st = stores["validation"]
+            val_nlls, val_cuts = [], []
+            for idx_v in range(len(val_st)):
+                _, nlls_v, cuts_v = val_st.get_entry_by_index(idx_v)
+                val_nlls.append(nlls_v)
+                val_cuts.append(cuts_v)
+            tau, ach_l = calibrate_surprisal_tau(
+                val_nlls,
+                val_cuts,
+                target_mean_chunks=6.312,
+                r_min=r_min,
+                r_max=r_max,
+                step_aligned=True,
+            )
+            print(
+                f"[surprisal] Calibrated tau={tau:.6f} on {dataset} validation (mean #L={ach_l:.3f})",
+                flush=True,
+            )
+
+    merged = SurprisalChunkStore.merge([stores["train"], stores["validation"], stores["test"]])
+    return merged, tau, is_nl
 
 
 def build_colar_model(
@@ -139,6 +210,11 @@ def build_colar_model(
     c_expr: int = 12,
     c_res: int = 4,
     max_cot_len: int = 160,
+    surprisal_store: Optional[object] = None,
+    surprisal_tau: float = 0.0,
+    r_min: int = 2,
+    r_max: int = 8,
+    surprisal_is_nl: bool = False,
 ) -> Phase2CoLaR:
     from peft import LoraConfig, TaskType, get_peft_model
     from transformers import AutoModelForCausalLM, AutoTokenizer
@@ -182,6 +258,11 @@ def build_colar_model(
         c_expr=c_expr,
         c_res=c_res,
         max_cot_len=max_cot_len,
+        surprisal_store=surprisal_store,
+        surprisal_tau=surprisal_tau,
+        r_min=r_min,
+        r_max=r_max,
+        surprisal_is_nl=surprisal_is_nl,
     ).to(device)
     return model
 
@@ -193,6 +274,7 @@ def parse_args():
         choices=[
             "colar",
             "colar_compute_aware",
+            "colar_step_surprisal",
             "colar_c1",
             "colar_c2",
             "colar_c1_c2",
@@ -220,16 +302,23 @@ def parse_args():
     p.add_argument("--eval-only-ckpt", default=None, help="Load checkpoint and run evaluation only")
     p.add_argument("--skip-gsm8k", action="store_true", help="Reuse existing metrics_gsm8k.json in eval-only mode")
     p.add_argument("--identical-tokens", action="store_true", help="Match C1 per-step tokenization without newline merges when use_c1=False")
-    p.add_argument("--chunk-strategy", choices=["fixed", "compute_aware"], default=None)
+    p.add_argument("--chunk-strategy", choices=["fixed", "compute_aware", "step_aligned_surprisal"], default=None)
     p.add_argument("--c-expr", type=int, default=12)
     p.add_argument("--c-res", type=int, default=4)
     p.add_argument("--max-cot-len", type=int, default=160)
+    p.add_argument("--max-n-latent-forward", type=int, default=None)
+    p.add_argument("--r-min", type=int, default=2)
+    p.add_argument("--r-max", type=int, default=8)
+    p.add_argument("--surprisal-tau", type=float, default=0.0)
+    p.add_argument("--surprisal-cache-dir", default="outputs/surprisal_cache")
+    p.add_argument("--run-bs1-eff", action="store_true", help="Benchmark bs=1 latency (n=200) and save efficiency_bs1.json")
     p.add_argument(
         "--target-modules",
         default="q_proj,k_proj,v_proj,o_proj,gate_proj,up_proj,down_proj",
         help="Comma-separated LoRA target modules",
     )
-    p.add_argument("--dataset", choices=["gsm8k", "prosqa", "prontoqa"], default="gsm8k")
+    p.add_argument("--dataset", choices=["gsm8k", "gsm8k_nl", "prosqa", "prontoqa"], default="gsm8k")
+    p.add_argument("--gsm8k-nl-dir", default=None, help="Optional local directory with gsm8k-nl JSON splits")
     p.add_argument("--prosqa-train", default="data/prosqa/prosqa_train.json")
     p.add_argument("--prosqa-val", default="data/prosqa/prosqa_valid.json")
     p.add_argument("--prosqa-test", default="data/prosqa/prosqa_test.json")
@@ -245,6 +334,8 @@ def parse_args():
 
 def main():
     args = parse_args()
+    if args.dataset == "gsm8k_nl" and args.max_cot_len < 300:
+        raise ValueError(f"gsm8k_nl has traces up to 371 tokens; pass --max-cot-len >= 384 (got {args.max_cot_len})")
     random.seed(args.seed)
     torch.manual_seed(args.seed)
     if torch.cuda.is_available():
@@ -261,6 +352,23 @@ def main():
         print(f"[resume] {out_dir}/summary.txt already exists; skipping completed run.")
         return
     wall_t0 = time.time()
+
+    use_step_surprisal = (
+        args.system == "colar_step_surprisal" or args.chunk_strategy == "step_aligned_surprisal"
+    )
+    surprisal_store = None
+    surprisal_tau = float(args.surprisal_tau)
+    surprisal_is_nl = args.dataset == "gsm8k_nl"
+    if use_step_surprisal:
+        surprisal_store, surprisal_tau, surprisal_is_nl = load_surprisal_for_colar(
+            dataset=args.dataset,
+            cache_dir=args.surprisal_cache_dir,
+            max_cot_len=args.max_cot_len,
+            surprisal_tau=surprisal_tau,
+            r_min=args.r_min,
+            r_max=args.r_max,
+        )
+        args.surprisal_tau = surprisal_tau
 
     target_mods = [m.strip() for m in args.target_modules.split(",") if m.strip()]
     model = build_colar_model(
@@ -281,6 +389,11 @@ def main():
         c_expr=args.c_expr,
         c_res=args.c_res,
         max_cot_len=args.max_cot_len,
+        surprisal_store=surprisal_store,
+        surprisal_tau=surprisal_tau,
+        r_min=args.r_min,
+        r_max=args.r_max,
+        surprisal_is_nl=surprisal_is_nl,
     )
 
     if args.dataset == "prosqa":
@@ -295,8 +408,17 @@ def main():
             "validation": load_prontoqa_nl_split("valid", local_path=args.prontoqa_val),
             "test": load_prontoqa_nl_split("test", local_path=args.prontoqa_test),
         }
+    elif args.dataset == "gsm8k_nl":
+        splits = load_gsm8k_nl_splits(local_dir=args.gsm8k_nl_dir, mode="cot", seed=args.seed)
     else:
         splits = load_gsm8k_aug_splits(mode="cot", seed=args.seed)
+
+    max_lat_fwd = (
+        int(args.max_n_latent_forward)
+        if args.max_n_latent_forward is not None
+        else (96 if args.dataset == "gsm8k_nl" else 64)
+    )
+    update_step, tokens_seen = 0, 0
 
     if args.eval_only_ckpt:
         payload = torch.load(args.eval_only_ckpt, map_location="cpu", weights_only=False)
@@ -342,8 +464,16 @@ def main():
         for epoch in range(start_epoch, args.epochs + 1):
             for micro_idx, batch in enumerate(loader, start=1):
                 tokens_seen += len(batch["question"])
+                prompts = [ex.prompt for ex in batch["example"]]
+                step_lists = [ex.steps for ex in batch["example"]]
                 with torch.amp.autocast("cuda", dtype=amp_dtype, enabled=(device.type == "cuda")):
-                    loss_dict = model(batch["question"], batch["steps"], batch["answer"])
+                    loss_dict = model(
+                        batch["question"],
+                        batch["steps"],
+                        batch["answer"],
+                        prompts=prompts,
+                        step_lists=step_lists,
+                    )
                     loss = loss_dict["total_loss"] / grad_accum
 
                 scaler.scale(loss).backward()
@@ -394,7 +524,12 @@ def main():
                         )
 
             # End-of-epoch validation accuracy check
-            val_res = evaluate_phase2_colar(model, splits["validation"], batch_size=args.eval_batch_size)
+            val_res = evaluate_phase2_colar(
+                model,
+                splits["validation"],
+                batch_size=args.eval_batch_size,
+                max_n_latent_forward=max_lat_fwd,
+            )
             epoch_history.append(
                 {
                     "epoch": epoch,
@@ -437,14 +572,40 @@ def main():
             out_dir / "colar_final.pt",
         )
 
-    if args.dataset in ("prosqa", "prontoqa"):
-        ds_label = "ProsQA" if args.dataset == "prosqa" else "ProntoQA"
-        print(f"\n--- Running Official {ds_label} Test Evaluation ---")
-        logic_res = evaluate_phase2_colar(model, splits["test"], batch_size=args.eval_batch_size)
-        (out_dir / f"metrics_{args.dataset}.json").write_text(json.dumps(logic_res, indent=2))
+    if args.dataset in ("prosqa", "prontoqa", "gsm8k_nl"):
+        ds_label = {"prosqa": "ProsQA", "prontoqa": "ProntoQA", "gsm8k_nl": "GSM8K-NL"}[args.dataset]
+        print(f"\n--- Running Official {ds_label} Test Evaluation (n={len(splits['test']):,}) ---")
+        ds_res = evaluate_phase2_colar(
+            model,
+            splits["test"],
+            batch_size=args.eval_batch_size,
+            max_n_latent_forward=max_lat_fwd,
+        )
+        ds_res["updates"] = update_step
+        ds_res["batch_size"] = args.batch_size
+        ds_res["tokens_seen"] = tokens_seen
+        (out_dir / f"metrics_{args.dataset}.json").write_text(json.dumps(ds_res, indent=2))
+        eff_line = ""
+        if args.run_bs1_eff:
+            from dlm.eval.eval_phase2_suite import benchmark_bs1_latency
+
+            eff_bs1 = benchmark_bs1_latency(
+                model, splits["test"][:200], is_mtp=False, max_n_latent_forward=max_lat_fwd
+            )
+            (out_dir / "efficiency_bs1.json").write_text(json.dumps(eff_bs1, indent=2))
+            eff_line = (
+                f"bs=1 Efficiency     : {eff_bs1['ms_per_sample']:.1f} ms/ex | "
+                f"#L={eff_bs1['mean_steps']:.2f} | KV={eff_bs1['mean_kv_tokens']:.1f} tok / {eff_bs1['mean_kv_kb']:.1f} KB\n"
+            )
+        kv_str = (
+            f", KV={ds_res['mean_kv_tokens']:.1f} tok / {ds_res['mean_kv_kb']:.1f} KB"
+            if "mean_kv_kb" in ds_res
+            else ""
+        )
         summary = (
             f"Phase 2a CoLaR {ds_label}: {args.system} (Seed={args.seed}, mods={args.target_modules})\n"
-            f"{ds_label} Test Ans Acc : {logic_res['answer_accuracy']*100:.2f}% (#L={logic_res['mean_n_latent_forward']:.2f})\n"
+            f"{ds_label} Test Ans Acc : {ds_res['answer_accuracy']*100:.2f}% (#L={ds_res['mean_n_latent_forward']:.2f}{kv_str})\n"
+            f"{eff_line}"
         )
         print("\n" + summary)
         (out_dir / "summary.txt").write_text(summary)
@@ -456,18 +617,43 @@ def main():
         print("\n--- Reusing existing GSM8K-Aug metrics_gsm8k.json ---")
     else:
         print("\n--- Running Official GSM8K-Aug Test Evaluation (n=1,319) ---")
-        gsm8k_res = evaluate_phase2_colar(model, splits["test"], batch_size=args.eval_batch_size)
+        gsm8k_res = evaluate_phase2_colar(
+            model,
+            splits["test"],
+            batch_size=args.eval_batch_size,
+            max_n_latent_forward=max_lat_fwd,
+        )
+        gsm8k_res["updates"] = update_step
+        gsm8k_res["batch_size"] = args.batch_size
+        gsm8k_res["tokens_seen"] = tokens_seen
         (out_dir / "metrics_gsm8k.json").write_text(json.dumps(gsm8k_res, indent=2))
+
+    eff_line = ""
+    if args.run_bs1_eff:
+        from dlm.eval.eval_phase2_suite import benchmark_bs1_latency
+
+        eff_bs1 = benchmark_bs1_latency(
+            model, splits["test"][:200], is_mtp=False, max_n_latent_forward=max_lat_fwd
+        )
+        (out_dir / "efficiency_bs1.json").write_text(json.dumps(eff_bs1, indent=2))
+        eff_line = (
+            f"bs=1 Efficiency     : {eff_bs1['ms_per_sample']:.1f} ms/ex | "
+            f"#L={eff_bs1['mean_steps']:.2f} | KV={eff_bs1['mean_kv_tokens']:.1f} tok / {eff_bs1['mean_kv_kb']:.1f} KB\n"
+        )
 
     print("\n--- Running Out-of-Distribution Evaluations (SVAMP, GSM-Hard, MultiArith, ProsQA) ---")
     ood_res = {}
     for ds_name in ["svamp", "gsm_hard", "multiarith"]:
         exs = load_ood_math_split(ds_name)
-        ood_res[ds_name] = evaluate_phase2_colar(model, exs, batch_size=args.eval_batch_size)
+        ood_res[ds_name] = evaluate_phase2_colar(
+            model, exs, batch_size=args.eval_batch_size, max_n_latent_forward=max_lat_fwd
+        )
     try:
         prosqa_path = "data/prosqa/prosqa_test.json" if Path("data/prosqa/prosqa_test.json").exists() else None
         prosqa_exs = load_prosqa_split("test", local_path=prosqa_path)
-        ood_res["prosqa"] = evaluate_phase2_colar(model, prosqa_exs, batch_size=args.eval_batch_size)
+        ood_res["prosqa"] = evaluate_phase2_colar(
+            model, prosqa_exs, batch_size=args.eval_batch_size, max_n_latent_forward=max_lat_fwd
+        )
     except Exception as e:
         print(f"Warning: ProsQA evaluation skipped due to {e}")
     (out_dir / "metrics_ood.json").write_text(json.dumps(ood_res, indent=2))
@@ -476,6 +662,7 @@ def main():
     summary = (
         f"True Phase 2a System: {args.system} (Seed={args.seed})\n"
         f"GSM8K Test Ans Acc  : {gsm8k_res['answer_accuracy']*100:.2f}% (#L={gsm8k_res['mean_n_latent_forward']:.2f})\n"
+        f"{eff_line}"
         f"SVAMP Ans Acc       : {ood_res['svamp']['answer_accuracy']*100:.2f}% (#L={ood_res['svamp']['mean_n_latent_forward']:.2f})\n"
         f"GSM-Hard Ans Acc    : {ood_res['gsm_hard']['answer_accuracy']*100:.2f}% (#L={ood_res['gsm_hard']['mean_n_latent_forward']:.2f})\n"
         f"MultiArith Ans Acc  : {ood_res['multiarith']['answer_accuracy']*100:.2f}% (#L={ood_res['multiarith']['mean_n_latent_forward']:.2f})\n"

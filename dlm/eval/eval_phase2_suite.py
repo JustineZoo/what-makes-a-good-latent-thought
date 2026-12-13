@@ -26,7 +26,7 @@ import torch.nn.functional as F
 from torch.utils.data import DataLoader
 from tqdm import tqdm
 
-from dlm.data.gsm8k_aug import GSM8KExample, load_gsm8k_aug_splits
+from dlm.data.gsm8k_aug import GSM8KExample, load_gsm8k_aug_splits, load_gsm8k_nl_splits
 from dlm.data.prontoqa_nl import load_prontoqa_nl_split
 from dlm.data.prosqa import load_prosqa_split
 from dlm.eval.colar_probe import CoLaRProbeDecoder, ProbeTraceDataset, make_probe_collate
@@ -65,20 +65,12 @@ def estimate_colar_tokens_seen(
         q_len = len(tok.encode(q_str, add_special_tokens=False))
         a_len = len(tok.encode(a_str, add_special_tokens=False))
         s_chunks = len(
-            build_step_chunks(
-                steps_str,
-                tok,
-                model.thinking_separator_id,
-                use_c1=model.use_c1,
-                c=model.c,
-                c_prime=model.c_prime,
-                merge_whole_steps=True,
-                identical_tokens=model.identical_tokens,
-                chunk_strategy=model.chunk_strategy,
-                c_expr=model.c_expr,
-                c_res=model.c_res,
-                max_cot_len=model.max_cot_len,
-            )
+            model.build_chunks_for_batch(
+                [steps_str],
+                questions=[ex.question.strip()],
+                prompts=[ex.prompt],
+                step_lists=[ex.steps],
+            )[0]
         )
         per_ex_tokens += q_len + s_chunks + a_len
     mean_len = per_ex_tokens / max(1, len(sub))
@@ -167,9 +159,16 @@ def _build_aligned_probe_batch(
     emb_layer = model.get_input_embeddings()
     sep_stub = emb_layer(torch.tensor([[model.thinking_separator_id]], device=device))
 
+    questions = [ex.question.strip() for ex in examples]
+    prompts = [ex.prompt for ex in examples]
+    step_lists = [ex.steps for ex in examples]
     steps_strs = ["\n".join(s.strip() for s in ex.steps if s.strip()) for ex in examples]
     steps_embeds, steps_mask, _, _ = model.compress_steps_batch(
-        steps_strs, answer_sep_embed=sep_stub.expand(len(steps_strs), 1, -1)
+        steps_strs,
+        answer_sep_embed=sep_stub.expand(len(steps_strs), 1, -1),
+        questions=questions,
+        prompts=prompts,
+        step_lists=step_lists,
     )
     hidden_size = steps_embeds.shape[-1]
     gold_rows = []
@@ -185,22 +184,11 @@ def _build_aligned_probe_batch(
         gold_rows.append(g_b)
     gold_comp = torch.stack(gold_rows, dim=0)
 
+    per_ex_chunks = model.build_chunks_for_batch(
+        steps_strs, questions=questions, prompts=prompts, step_lists=step_lists
+    )
     tgt_seqs = []
-    for s_str in steps_strs:
-        ch = build_step_chunks(
-            s_str,
-            tok,
-            model.thinking_separator_id,
-            use_c1=model.use_c1,
-            c=model.c,
-            c_prime=model.c_prime,
-            merge_whole_steps=True,
-            identical_tokens=model.identical_tokens,
-            chunk_strategy=model.chunk_strategy,
-            c_expr=model.c_expr,
-            c_res=model.c_res,
-            max_cot_len=model.max_cot_len,
-        )
+    for ch in per_ex_chunks:
         t_ids = [tid for chunk in ch[1:] for tid in chunk][:max_cot_len]
         if not t_ids:
             t_ids = [pad_id]
@@ -309,10 +297,14 @@ def evaluate_colar_probe_on_model(
     for batch in loader:
         exs = batch["examples"]
         questions = [ex.question.strip() for ex in exs]
+        prompts = [ex.prompt for ex in exs]
+        step_lists = [ex.steps for ex in exs]
         steps_strs = ["\n".join(s.strip() for s in ex.steps if s.strip()) for ex in exs]
         answers = [str(ex.answer).strip() for ex in exs]
 
-        gold_comp, tf_comp, _ = model.teacher_forced_latents(questions, steps_strs, answers)
+        gold_comp, tf_comp, _ = model.teacher_forced_latents(
+            questions, steps_strs, answers, prompts=prompts, step_lists=step_lists
+        )
         _, aligned_labels, _ = _build_aligned_probe_batch(
             model, exs, max_cot_len=max_cot_len, device=device
         )
@@ -538,6 +530,8 @@ def load_splits_for_dataset(
             "train": load_prosqa_split("train", local_path=f"{prosqa_dir}/prosqa_train.json"),
             "test": load_prosqa_split("test", local_path=f"{prosqa_dir}/prosqa_test.json"),
         }
+    if ds == "gsm8k_nl":
+        return load_gsm8k_nl_splits(mode="cot", seed=0)
     return load_gsm8k_aug_splits(mode="cot", seed=0)
 
 
@@ -545,7 +539,7 @@ def parse_args():
     p = argparse.ArgumentParser(description="Run Snapshot, 1b Probe, KV-Efficiency, and Summary Aggregation")
     p.add_argument("--model-name", default="meta-llama/Llama-3.2-1B-Instruct")
     p.add_argument("--outputs-root", default="outputs")
-    p.add_argument("--dataset", choices=["gsm8k", "prontoqa", "prosqa"], default="gsm8k")
+    p.add_argument("--dataset", choices=["gsm8k", "gsm8k_nl", "prontoqa", "prosqa"], default="gsm8k")
     p.add_argument("--probe-steps", type=int, default=4000)
     p.add_argument("--eval-batch-size", type=int, default=32)
     p.add_argument("--n-eff-samples", type=int, default=100)
@@ -559,7 +553,7 @@ def parse_args():
 
 
 def main():
-    from dlm.train.train_phase2_colar import build_colar_model
+    from dlm.train.train_phase2_colar import build_colar_model, load_surprisal_for_colar
     from dlm.train.train_phase2_token_mtp import build_token_mtp_model
 
     args = parse_args()
@@ -599,6 +593,24 @@ def main():
 
         print(f"\n[suite] Loading Phase2CoLaR for {d.name} (ds={ds_name}) ...")
         mods = [m.strip() for m in str(cfg.get("target_modules", "q_proj,v_proj")).split(",") if m.strip()]
+        use_surp = (
+            cfg.get("system") == "colar_step_surprisal"
+            or cfg.get("chunk_strategy") == "step_aligned_surprisal"
+        )
+        surp_store = None
+        surp_tau = float(cfg.get("surprisal_tau", 0.0))
+        surp_r_min = int(cfg.get("r_min", 2))
+        surp_r_max = int(cfg.get("r_max", 8))
+        surp_is_nl = ds_name == "gsm8k_nl"
+        if use_surp:
+            surp_store, surp_tau, surp_is_nl = load_surprisal_for_colar(
+                dataset=ds_name,
+                cache_dir=str(cfg.get("surprisal_cache_dir", "outputs/surprisal_cache")),
+                max_cot_len=int(cfg.get("max_cot_len", 160)),
+                surprisal_tau=surp_tau,
+                r_min=surp_r_min,
+                r_max=surp_r_max,
+            )
         model = build_colar_model(
             model_name=args.model_name,
             system=cfg["system"],
@@ -617,32 +629,41 @@ def main():
             c_expr=int(cfg.get("c_expr", 12)),
             c_res=int(cfg.get("c_res", 4)),
             max_cot_len=int(cfg.get("max_cot_len", 160)),
+            surprisal_store=surp_store,
+            surprisal_tau=surp_tau,
+            r_min=surp_r_min,
+            r_max=surp_r_max,
+            surprisal_is_nl=surp_is_nl,
         )
 
-        tok_key = (
-            "colar",
-            ds_name,
-            model.use_c1,
-            model.c,
-            model.c_prime,
-            model.chunk_strategy,
-            model.c_expr,
-            model.c_res,
-            getattr(model, "identical_tokens", False),
-            int(cfg.get("epochs", 3)),
-        )
-        if tok_key not in tokens_cache:
-            tokens_cache[tok_key] = estimate_colar_tokens_seen(ds_splits["train"], model, epochs=int(cfg.get("epochs", 3)))
-        tok_3ep = tokens_cache[tok_key]
+        max_lat_fwd = int(cfg.get("max_n_latent_forward") or (96 if ds_name == "gsm8k_nl" else 64))
+        probe_max_cot_len = max(192, int(cfg.get("max_cot_len", 160)))
 
         if need_snap:
+            tok_key = (
+                "colar",
+                ds_name,
+                model.use_c1,
+                model.c,
+                model.c_prime,
+                model.chunk_strategy,
+                model.c_expr,
+                model.c_res,
+                getattr(model, "identical_tokens", False),
+                int(cfg.get("epochs", 3)),
+            )
+            if tok_key not in tokens_cache:
+                tokens_cache[tok_key] = estimate_colar_tokens_seen(ds_splits["train"], model, epochs=int(cfg.get("epochs", 3)))
+            tok_3ep = tokens_cache[tok_key]
             snaps = []
             snap_ckpts = _collect_snapshot_ckpts(d, "colar_final.pt")
             max_step = max((s for s, _ in snap_ckpts), default=4521)
             for step_idx, ckpt_p in snap_ckpts:
                 payload = torch.load(ckpt_p, map_location="cpu", weights_only=False)
                 model.load_state_dict(payload["state_dict"], strict=False)
-                res = eval_colar_with_kv(model, ds_splits["test"], batch_size=args.eval_batch_size)
+                res = eval_colar_with_kv(
+                    model, ds_splits["test"], batch_size=args.eval_batch_size, max_n_latent_forward=max_lat_fwd
+                )
                 snaps.append({
                     "step": step_idx,
                     "tokens_seen": int(round(tok_3ep * (step_idx / max(1, max_step)))),
@@ -666,12 +687,23 @@ def main():
             id_tag = "_idtok" if getattr(model, "identical_tokens", False) else ""
             if model.chunk_strategy == "compute_aware":
                 scheme = f"ca_b{model.c_expr}_{model.c_res}{id_tag}"
+            elif model.chunk_strategy == "step_aligned_surprisal":
+                scheme = f"surp_step_tau{model.surprisal_tau:.4f}_r{model.r_min}_{model.r_max}"
             else:
                 scheme = f"{'c1' if model.use_c1 else 'fixed'}_c{model.c}_cp{model.c_prime}{id_tag}"
             probe_dir = root / ("phase2_probes_v2" if ds_name == "gsm8k" else f"phase2_probes_{ds_name}")
             probe_path = probe_dir / f"probe_{scheme}.pt"
-            probe = train_probe_for_scheme(model, ds_splits["train"], probe_path, probe_steps=args.probe_steps)
-            probe_res = evaluate_colar_probe_on_model(model, probe, ds_splits["test"], batch_size=min(32, args.eval_batch_size))
+            probe = train_probe_for_scheme(
+                model, ds_splits["train"], probe_path, probe_steps=args.probe_steps, max_cot_len=probe_max_cot_len
+            )
+            probe_res = evaluate_colar_probe_on_model(
+                model,
+                probe,
+                ds_splits["test"],
+                batch_size=min(32, args.eval_batch_size),
+                max_cot_len=probe_max_cot_len,
+                max_n_latent_forward=max_lat_fwd,
+            )
             _atomic_write_text(d / "probe_decomposition.json", json.dumps(probe_res, indent=2))
             dec = probe_res["error_decomposition"]
             fdec = probe_res["free_running_decodability"]

@@ -485,3 +485,43 @@ def test_evaluate_generator_slices_to_valid_len():
     assert res["free_running"]["n"] == 2
     assert len(set(decoded_calls)) == 2  # ex1 and ex2 sliced to different valid lengths
 
+
+def test_eval_suite_probe_supports_colar_step_surprisal(tmp_path):
+    from dlm.data.gsm8k_aug import format_prompt
+    from dlm.data.surprisal_chunking import SurprisalChunkStore, make_example_cache_key, tokenize_steps_with_boundaries
+
+    torch.manual_seed(0)
+    tok = _MockTok()
+    for s in ["Question:", "Let's", "think", "step", "by", "step:", "(Thinking", "speed:", "5)", "Answer:", "<<1+1=2>>", "<<2+2=4>>"]:
+        tok.encode(s)
+    exs = [
+        GSM8KExample(question="1+1?", steps=["<<1+1=2>>"], answer="2", prompt=format_prompt("1+1?"), target=""),
+        GSM8KExample(question="2+2?", steps=["<<1+1=2>>", "<<2+2=4>>"], answer="4", prompt=format_prompt("2+2?"), target=""),
+    ]
+    recs = []
+    for ex in exs:
+        c_ids, cuts, _, _ = tokenize_steps_with_boundaries(ex.steps, tok, max_cot_len=64, is_nl=False)
+        recs.append({"key": make_example_cache_key(ex.prompt, ex.steps, is_nl=False), "c_ids": c_ids, "nlls": [1.0] * len(c_ids), "step_cuts": sorted(cuts)})
+    store = SurprisalChunkStore.from_records(recs)
+
+    lm = _MockLM(vocab_size=256, hidden_size=32)
+    model = Phase2CoLaR(
+        lm,
+        tok,
+        system="colar_step_surprisal",
+        c=5,
+        lp_intermediate_size=64,
+        deterministic=True,
+        surprisal_store=store,
+        surprisal_tau=2.0,
+        r_min=2,
+        r_max=8,
+        surprisal_is_nl=False,
+    )
+    probe_path = tmp_path / "probe_surp.pt"
+    probe = train_probe_for_scheme(model, exs, probe_path, probe_steps=2, batch_size=2, max_cot_len=64)
+    assert probe_path.exists()
+    res = evaluate_colar_probe_on_model(model, probe, exs, batch_size=2, max_cot_len=64, max_n_latent_forward=4)
+    assert "reconstruction_ceiling" in res and "free_running_decodability" in res
+
+

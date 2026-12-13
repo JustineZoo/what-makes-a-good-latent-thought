@@ -337,3 +337,165 @@ def test_phase2_colar_batched_vs_bs1_and_contiguous_mask(system: str):
     assert torch.allclose(lat_b[0, : int(n0.item())], l0[0, : int(n0.item())], atol=1e-5)
     assert torch.allclose(lat_b[1, : int(n1.item())], l1[0, : int(n1.item())], atol=1e-5)
 
+
+@pytest.mark.parametrize("is_nl", [False, True])
+def test_colar_step_surprisal_meanpool_and_batched_parity(tmp_path, is_nl: bool):
+    from dlm.data.gsm8k_aug import GSM8KExample, format_prompt
+    from dlm.data.surprisal_chunking import (
+        SurprisalChunkStore,
+        make_example_cache_key,
+        surprisal_cache_filename,
+        tokenize_steps_with_boundaries,
+    )
+    from dlm.train.train_phase2_colar import load_surprisal_for_colar
+
+    torch.manual_seed(11)
+    tok = _WordLevelMockTokenizer()
+    tok.decode = lambda ids, skip_special_tokens=True: tok.batch_decode(torch.tensor([ids]), skip_special_tokens=skip_special_tokens)[0]
+    for s in [
+        "Question:", "Let's", "think", "step", "by", "step:", "(Thinking", "speed:", "5)",
+        "Answer:", "Short?", "Longer", "prose", "math", "query?", "16", "24",
+        "<<5+3=8>>", "<<8*2=16>>", "<<16+4=20>>", "<<20/2=10>>", "First", "she", "adds", "5+3=8.", "Then", "8*2=16.",
+    ]:
+        tok.encode(s)
+
+    exs = [
+        GSM8KExample(
+            question="Short?",
+            steps=(
+                ["First she adds 5+3=8.", "Then 8*2=16."]
+                if is_nl
+                else ["<<5+3=8>>", "<<8*2=16>>", "<<16+4=20>>", "<<20/2=10>>"]
+            ),
+            answer="10",
+            prompt=format_prompt("Short?"),
+            target="",
+        ),
+        GSM8KExample(
+            question="Longer prose math query?",
+            steps=(
+                ["First 3*8=24.", "Done."]
+                if is_nl
+                else ["<<3*8=24>>", "<<24+1=25>>", "<<25-5=20>>", "<<20+4=24>>"]
+            ),
+            answer="24",
+            prompt=format_prompt("Longer prose math query?"),
+            target="",
+        ),
+    ]
+
+    records = []
+    for ex in exs:
+        c_ids, cuts, _, _ = tokenize_steps_with_boundaries(ex.steps, tok, max_cot_len=160, is_nl=is_nl)
+        nlls = [1.2] * len(c_ids)
+        records.append({
+            "key": make_example_cache_key(ex.prompt, ex.steps, is_nl=is_nl),
+            "c_ids": c_ids,
+            "nlls": nlls,
+            "step_cuts": sorted(cuts),
+        })
+
+    ds_name = "gsm8k_nl" if is_nl else "gsm8k"
+    ds_tag = "gsm8k_nl" if is_nl else "gsm8k"
+    max_cot = 512 if is_nl else 160
+    store = SurprisalChunkStore.from_records(records)
+    for sp in ("train", "validation", "test"):
+        store.save(tmp_path / surprisal_cache_filename(ds_tag, sp, max_cot, is_nl))
+    if is_nl:
+        import json
+        (tmp_path / "calibration_summary.json").write_text(
+            json.dumps({"gsm8k": {"step_aligned_surprisal": {"tau": 2.4}}})
+        )
+
+    loaded_store, tau, loaded_is_nl = load_surprisal_for_colar(
+        dataset=ds_name,
+        cache_dir=tmp_path,
+        max_cot_len=max_cot,
+        surprisal_tau=(2.4 if is_nl else 0.0),
+        r_min=2,
+        r_max=8,
+    )
+    assert loaded_is_nl is is_nl
+    assert tau > 0.0
+
+    llm = _MockCausalLM(vocab_size=256, hidden_size=32)
+    model = Phase2CoLaR(
+        llm=llm,
+        tokenizer=tok,
+        system="colar_step_surprisal",
+        c=5,
+        lp_intermediate_size=64,
+        deterministic=True,
+        max_cot_len=max_cot,
+        surprisal_store=loaded_store,
+        surprisal_tau=tau,
+        r_min=2,
+        r_max=8,
+        surprisal_is_nl=loaded_is_nl,
+    )
+    assert model.chunk_strategy == "step_aligned_surprisal"
+
+    # Verify exact chunk boundary & sqrt-mean-pooling parity against SurprisalChunkStore
+    steps_strs = ["\n".join(ex.steps) for ex in exs]
+    batch_chunks = model.build_chunks_for_batch(
+        steps_strs,
+        questions=[ex.question for ex in exs],
+        prompts=[ex.prompt for ex in exs],
+        step_lists=[ex.steps for ex in exs],
+    )
+    for b, ex in enumerate(exs):
+        expected_chunks = loaded_store.get_chunks(
+            ex.prompt, ex.steps, strategy="step_aligned_surprisal", tau=tau, r_min=2, r_max=8, is_nl=is_nl
+        )
+        assert batch_chunks[b][0] == [model.thinking_separator_id]
+        assert batch_chunks[b][1:] == expected_chunks
+
+    sep_emb = model.get_input_embeddings()(torch.tensor([[model.thinking_separator_id]]))
+    steps_embeds, steps_mask, _, _ = model.compress_steps_batch(
+        steps_strs,
+        answer_sep_embed=sep_emb.expand(len(exs), 1, -1),
+        questions=[ex.question for ex in exs],
+        prompts=[ex.prompt for ex in exs],
+        step_lists=[ex.steps for ex in exs],
+    )
+    # Check sqrt_mean_pool_chunk matches first real chunk of example 0
+    v0 = (steps_mask[0] == 1).nonzero(as_tuple=True)[0]
+    first_chunk_ids = torch.tensor(batch_chunks[0][1], dtype=torch.long)
+    expected_pool = sqrt_mean_pool_chunk(model.get_input_embeddings()(first_chunk_ids))
+    assert torch.allclose(steps_embeds[0, v0[1]], expected_pool, atol=1e-6)
+
+    # Forward + backward
+    out = model(
+        [ex.question for ex in exs],
+        steps_strs,
+        [ex.answer for ex in exs],
+        rng=random.Random(0),
+        prompts=[ex.prompt for ex in exs],
+        step_lists=[ex.steps for ex in exs],
+    )
+    assert torch.isfinite(out["total_loss"])
+    out["total_loss"].backward()
+    assert sum(p.grad.abs().sum().item() for p in model.latent_policy.parameters() if p.grad is not None) > 0.0
+
+    # Batched vs bs=1 generation parity
+    model.eval()
+    qs = [ex.question for ex in exs]
+    pred_b, nlat_b, lat_b, kv_b = model.latent_generate(qs, max_n_latent_forward=4, max_new_tokens=4, return_latent_info=True)
+    p0, n0, l0, kv0 = model.latent_generate([qs[0]], max_n_latent_forward=4, max_new_tokens=4, return_latent_info=True)
+    p1, n1, l1, kv1 = model.latent_generate([qs[1]], max_n_latent_forward=4, max_new_tokens=4, return_latent_info=True)
+    assert torch.equal(pred_b[0:1], p0) and torch.equal(pred_b[1:2], p1)
+    assert torch.equal(nlat_b[0:1], n0) and torch.equal(nlat_b[1:2], n1)
+    assert torch.equal(kv_b[0:1], kv0) and torch.equal(kv_b[1:2], kv1)
+    assert torch.allclose(lat_b[0, : int(n0.item())], l0[0, : int(n0.item())], atol=1e-5)
+    assert torch.allclose(lat_b[1, : int(n1.item())], l1[0, : int(n1.item())], atol=1e-5)
+
+
+def test_train_phase2_colar_gsm8k_nl_requires_large_max_cot_len(monkeypatch):
+    import sys
+    from dlm.train.train_phase2_colar import main as colar_main
+
+    monkeypatch.setattr(sys, "argv", ["train_phase2_colar.py", "--system", "colar", "--dataset", "gsm8k_nl", "--max-cot-len", "160"])
+    with pytest.raises(ValueError, match="gsm8k_nl has traces"):
+        colar_main()
+
+
