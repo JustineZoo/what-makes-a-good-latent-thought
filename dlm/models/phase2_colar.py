@@ -229,8 +229,10 @@ class Phase2CoLaR(nn.Module):
         max_cot_len: int = 160,
         surprisal_store: Optional[object] = None,
         surprisal_tau: float = 0.0,
+        surprisal_tau_setup: float = 40.0,
         r_min: int = 2,
         r_max: int = 8,
+        r_tail_max: int = 6,
         surprisal_is_nl: bool = False,
     ):
         super().__init__()
@@ -244,6 +246,8 @@ class Phase2CoLaR(nn.Module):
             self.chunk_strategy = chunk_strategy
         elif "compute_aware" in system:
             self.chunk_strategy = "compute_aware"
+        elif "tail_surprisal" in system:
+            self.chunk_strategy = "tail_surprisal"
         elif "step_surprisal" in system or "step_aligned_surprisal" in system:
             self.chunk_strategy = "step_aligned_surprisal"
         else:
@@ -255,8 +259,10 @@ class Phase2CoLaR(nn.Module):
         self.max_cot_len = max_cot_len
         self.surprisal_store = surprisal_store
         self.surprisal_tau = float(surprisal_tau)
+        self.surprisal_tau_setup = float(surprisal_tau_setup)
         self.r_min = int(r_min)
         self.r_max = int(r_max)
+        self.r_tail_max = int(r_tail_max)
         self.surprisal_is_nl = bool(surprisal_is_nl)
         self.K = K if self.use_c2 else 1
         self.refine_steps = max(1, refine_steps)
@@ -331,10 +337,10 @@ class Phase2CoLaR(nn.Module):
         step_lists: Optional[List[List[str]]] = None,
     ) -> List[List[List[int]]]:
         """Build `[sep_chunk, ...cot_chunks]` per example according to `self.chunk_strategy`."""
-        if self.chunk_strategy == "step_aligned_surprisal":
+        if self.chunk_strategy in ("step_aligned_surprisal", "tail_surprisal"):
             if self.surprisal_store is None:
                 raise ValueError(
-                    "surprisal_store is required on Phase2CoLaR for chunk_strategy='step_aligned_surprisal'"
+                    f"surprisal_store is required on Phase2CoLaR for chunk_strategy={self.chunk_strategy!r}"
                 )
             per_ex: List[List[List[int]]] = []
             for b, s in enumerate(steps_list):
@@ -354,11 +360,14 @@ class Phase2CoLaR(nn.Module):
                         self.surprisal_store.get_chunks(
                             p_b,
                             ex_steps,
-                            strategy="step_aligned_surprisal",
+                            strategy=self.chunk_strategy,
                             tau=self.surprisal_tau,
                             r_min=self.r_min,
                             r_max=self.r_max,
                             is_nl=self.surprisal_is_nl,
+                            tokenizer=self.tokenizer,
+                            tau_setup=self.surprisal_tau_setup,
+                            r_tail_max=self.r_tail_max,
                         )
                     )
                 per_ex.append(chunks)

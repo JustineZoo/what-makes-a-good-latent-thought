@@ -192,6 +192,68 @@ def load_surprisal_for_colar(
     return merged, tau, is_nl
 
 
+def load_tail_surprisal_for_colar(
+    dataset: str,
+    cache_dir: str | Path,
+    max_cot_len: int,
+    surprisal_tau: float = 0.0,
+    surprisal_tau_setup: float = 0.0,
+    r_min: int = 2,
+    r_tail_max: int = 6,
+    r_max: int = 12,
+    tokenizer=None,
+) -> tuple[SurprisalChunkStore, float, float, bool]:
+    """Load merged precomputed SurprisalChunkStore and resolve calibrated (tau_tail, tau_setup)."""
+    is_nl = dataset == "gsm8k_nl"
+    ds_tag = "gsm8k_nl" if is_nl else "gsm8k"
+    root = Path(cache_dir)
+    stores: Dict[str, SurprisalChunkStore] = {}
+    for sp_name in ("train", "validation", "test"):
+        c_path = root / surprisal_cache_filename(ds_tag, sp_name, max_cot_len, is_nl)
+        if not c_path.exists():
+            raise FileNotFoundError(
+                f"Missing precomputed surprisal cache {c_path}; run scripts/prepare_tail_surprisal_cache.py first."
+            )
+        stores[sp_name] = SurprisalChunkStore.load(c_path)
+
+    tau = float(surprisal_tau)
+    tau_setup = float(surprisal_tau_setup)
+    if tau <= 0.0 or tau_setup <= 0.0:
+        cal_path = root / "calibration_summary.json"
+        if cal_path.exists():
+            cal = json.loads(cal_path.read_text())
+            if "gsm8k" in cal and "tail_surprisal" in cal["gsm8k"]:
+                blk = cal["gsm8k"]["tail_surprisal"]
+                if tau <= 0.0:
+                    tau = float(blk["tau_tail"])
+                if tau_setup <= 0.0:
+                    tau_setup = float(blk["tau_setup"])
+        if tau <= 0.0 or tau_setup <= 0.0:
+            if is_nl or tokenizer is None:
+                raise ValueError(
+                    "Pass --surprisal-tau > 0 and --surprisal-tau-setup > 0 (or provide calibration_summary.json) for tail_surprisal."
+                )
+            from dlm.data.surprisal_chunking import calibrate_tail_surprisal_taus
+
+            val_st = stores["validation"]
+            val_entries = [val_st.get_entry_by_index(idx_v) for idx_v in range(len(val_st))]
+            tau, tau_setup, ach_l = calibrate_tail_surprisal_taus(
+                val_entries,
+                tokenizer=tokenizer,
+                target_mean_chunks=6.312,
+                r_min=r_min,
+                r_tail_max=r_tail_max,
+                r_setup_max=r_max,
+            )
+            print(
+                f"[tail_surprisal] Calibrated tau_tail={tau:.6f}, tau_setup={tau_setup:.6f} on {dataset} val (mean #L={ach_l:.3f})",
+                flush=True,
+            )
+
+    merged = SurprisalChunkStore.merge([stores["train"], stores["validation"], stores["test"]])
+    return merged, tau, tau_setup, is_nl
+
+
 def build_colar_model(
     model_name: str,
     system: str,
@@ -212,8 +274,10 @@ def build_colar_model(
     max_cot_len: int = 160,
     surprisal_store: Optional[object] = None,
     surprisal_tau: float = 0.0,
+    surprisal_tau_setup: float = 40.0,
     r_min: int = 2,
     r_max: int = 8,
+    r_tail_max: int = 6,
     surprisal_is_nl: bool = False,
 ) -> Phase2CoLaR:
     from peft import LoraConfig, TaskType, get_peft_model
@@ -260,8 +324,10 @@ def build_colar_model(
         max_cot_len=max_cot_len,
         surprisal_store=surprisal_store,
         surprisal_tau=surprisal_tau,
+        surprisal_tau_setup=surprisal_tau_setup,
         r_min=r_min,
         r_max=r_max,
+        r_tail_max=r_tail_max,
         surprisal_is_nl=surprisal_is_nl,
     ).to(device)
     return model
@@ -275,6 +341,7 @@ def parse_args():
             "colar",
             "colar_compute_aware",
             "colar_step_surprisal",
+            "colar_tail_surprisal",
             "colar_c1",
             "colar_c2",
             "colar_c1_c2",
@@ -302,14 +369,16 @@ def parse_args():
     p.add_argument("--eval-only-ckpt", default=None, help="Load checkpoint and run evaluation only")
     p.add_argument("--skip-gsm8k", action="store_true", help="Reuse existing metrics_gsm8k.json in eval-only mode")
     p.add_argument("--identical-tokens", action="store_true", help="Match C1 per-step tokenization without newline merges when use_c1=False")
-    p.add_argument("--chunk-strategy", choices=["fixed", "compute_aware", "step_aligned_surprisal"], default=None)
+    p.add_argument("--chunk-strategy", choices=["fixed", "compute_aware", "step_aligned_surprisal", "tail_surprisal"], default=None)
     p.add_argument("--c-expr", type=int, default=12)
     p.add_argument("--c-res", type=int, default=4)
     p.add_argument("--max-cot-len", type=int, default=160)
     p.add_argument("--max-n-latent-forward", type=int, default=None)
     p.add_argument("--r-min", type=int, default=2)
     p.add_argument("--r-max", type=int, default=8)
+    p.add_argument("--r-tail-max", type=int, default=6)
     p.add_argument("--surprisal-tau", type=float, default=0.0)
+    p.add_argument("--surprisal-tau-setup", type=float, default=0.0)
     p.add_argument("--surprisal-cache-dir", default="outputs/surprisal_cache")
     p.add_argument("--run-bs1-eff", action="store_true", help="Benchmark bs=1 latency (n=200) and save efficiency_bs1.json")
     p.add_argument(
@@ -353,13 +422,30 @@ def main():
         return
     wall_t0 = time.time()
 
+    use_tail_surprisal = (
+        args.system == "colar_tail_surprisal" or args.chunk_strategy == "tail_surprisal"
+    )
     use_step_surprisal = (
         args.system == "colar_step_surprisal" or args.chunk_strategy == "step_aligned_surprisal"
     )
     surprisal_store = None
     surprisal_tau = float(args.surprisal_tau)
+    surprisal_tau_setup = float(args.surprisal_tau_setup) if float(args.surprisal_tau_setup) > 0.0 else 40.0
     surprisal_is_nl = args.dataset == "gsm8k_nl"
-    if use_step_surprisal:
+    if use_tail_surprisal:
+        surprisal_store, surprisal_tau, surprisal_tau_setup, surprisal_is_nl = load_tail_surprisal_for_colar(
+            dataset=args.dataset,
+            cache_dir=args.surprisal_cache_dir,
+            max_cot_len=args.max_cot_len,
+            surprisal_tau=surprisal_tau,
+            surprisal_tau_setup=args.surprisal_tau_setup,
+            r_min=args.r_min,
+            r_tail_max=args.r_tail_max,
+            r_max=args.r_max,
+        )
+        args.surprisal_tau = surprisal_tau
+        args.surprisal_tau_setup = surprisal_tau_setup
+    elif use_step_surprisal:
         surprisal_store, surprisal_tau, surprisal_is_nl = load_surprisal_for_colar(
             dataset=args.dataset,
             cache_dir=args.surprisal_cache_dir,
@@ -391,8 +477,10 @@ def main():
         max_cot_len=args.max_cot_len,
         surprisal_store=surprisal_store,
         surprisal_tau=surprisal_tau,
+        surprisal_tau_setup=surprisal_tau_setup,
         r_min=args.r_min,
         r_max=args.r_max,
+        r_tail_max=args.r_tail_max,
         surprisal_is_nl=surprisal_is_nl,
     )
 

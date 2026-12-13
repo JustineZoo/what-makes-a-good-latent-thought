@@ -124,7 +124,7 @@ class CodecTargetCoLaR(nn.Module):
         c_pad = self.codec_tokenizer.pad_token_id if self.codec_tokenizer.pad_token_id is not None else 0
 
         strategy = getattr(self.codec.cfg, "chunk_strategy", "fixed")
-        is_surprisal = strategy in ("step_aligned_surprisal", "unaligned_surprisal")
+        is_surprisal = strategy in ("step_aligned_surprisal", "unaligned_surprisal", "tail_surprisal")
         use_eoc = bool(getattr(self.codec.cfg, "use_eoc_codec", False))
         use_var_chunks = bool(
             getattr(self.codec.cfg, "chunk_local_decode", False)
@@ -140,8 +140,10 @@ class CodecTargetCoLaR(nn.Module):
             c_expr = int(getattr(self.codec.cfg, "c_expr", 12))
             c_res = int(getattr(self.codec.cfg, "c_res", 4))
             tau_s = float(getattr(self.codec.cfg, "surprisal_tau", 0.0))
+            tau_setup_s = float(getattr(self.codec.cfg, "surprisal_tau_setup", 40.0))
             r_min_s = int(getattr(self.codec.cfg, "r_min", 2))
             r_max_s = int(getattr(self.codec.cfg, "r_max", 8))
+            r_tail_max_s = int(getattr(self.codec.cfg, "r_tail_max", 6))
             is_nl_s = bool(getattr(self.codec.cfg, "surprisal_is_nl", False))
             for b, s in enumerate(steps_list):
                 if is_surprisal:
@@ -158,6 +160,9 @@ class CodecTargetCoLaR(nn.Module):
                             r_min=r_min_s,
                             r_max=r_max_s,
                             is_nl=is_nl_s,
+                            tokenizer=self.codec_tokenizer,
+                            tau_setup=tau_setup_s,
+                            r_tail_max=r_tail_max_s,
                         )
                     )
                     continue

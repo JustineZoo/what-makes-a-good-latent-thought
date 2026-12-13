@@ -329,7 +329,7 @@ def main(argv=None):
         splits = load_gsm8k_aug_splits(mode="cot", seed=args.seed)
 
     surprisal_store = None
-    if getattr(codec.cfg, "chunk_strategy", "fixed") in ("step_aligned_surprisal", "unaligned_surprisal"):
+    if getattr(codec.cfg, "chunk_strategy", "fixed") in ("step_aligned_surprisal", "unaligned_surprisal", "tail_surprisal"):
         cache_dir = Path(args.surprisal_cache_dir)
         is_nl_s = bool(getattr(codec.cfg, "surprisal_is_nl", False))
         ds_tag = "gsm8k_nl" if is_nl_s else "gsm8k"
@@ -476,8 +476,8 @@ def main(argv=None):
         f"residual_colar lam={getattr(codec.cfg, 'lambda_res', 0.0)}"
         if res_c
         else (
-            f"{c_strat}(tau={getattr(codec.cfg, 'surprisal_tau', 0.0):.3f},r=[{getattr(codec.cfg, 'r_min', 2)},{getattr(codec.cfg, 'r_max', 8)}],K={getattr(codec.cfg, 'k_pool_queries', 4)})"
-            if c_strat in ("step_aligned_surprisal", "unaligned_surprisal")
+            f"{c_strat}(tau={getattr(codec.cfg, 'surprisal_tau', 0.0):.4f},r=[{getattr(codec.cfg, 'r_min', 2)},{getattr(codec.cfg, 'r_max', 8)}],K={getattr(codec.cfg, 'k_pool_queries', 4)})"
+            if c_strat in ("step_aligned_surprisal", "unaligned_surprisal", "tail_surprisal")
             else (
                 f"compute_aware({getattr(codec.cfg, 'c_expr', 12)},{getattr(codec.cfg, 'c_res', 4)})"
                 if c_strat == "compute_aware"

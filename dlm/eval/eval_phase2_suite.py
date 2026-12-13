@@ -593,16 +593,35 @@ def main():
 
         print(f"\n[suite] Loading Phase2CoLaR for {d.name} (ds={ds_name}) ...")
         mods = [m.strip() for m in str(cfg.get("target_modules", "q_proj,v_proj")).split(",") if m.strip()]
-        use_surp = (
+        use_tail = (
+            cfg.get("system") == "colar_tail_surprisal"
+            or cfg.get("chunk_strategy") == "tail_surprisal"
+        )
+        use_surp = use_tail or (
             cfg.get("system") == "colar_step_surprisal"
             or cfg.get("chunk_strategy") == "step_aligned_surprisal"
         )
         surp_store = None
         surp_tau = float(cfg.get("surprisal_tau", 0.0))
+        surp_tau_setup = float(cfg.get("surprisal_tau_setup", 0.0))
         surp_r_min = int(cfg.get("r_min", 2))
         surp_r_max = int(cfg.get("r_max", 8))
+        surp_r_tail_max = int(cfg.get("r_tail_max", 6))
         surp_is_nl = ds_name == "gsm8k_nl"
-        if use_surp:
+        if use_tail:
+            from dlm.train.train_phase2_colar import load_tail_surprisal_for_colar
+
+            surp_store, surp_tau, surp_tau_setup, surp_is_nl = load_tail_surprisal_for_colar(
+                dataset=ds_name,
+                cache_dir=str(cfg.get("surprisal_cache_dir", "outputs/surprisal_cache_tail")),
+                max_cot_len=int(cfg.get("max_cot_len", 160)),
+                surprisal_tau=surp_tau,
+                surprisal_tau_setup=surp_tau_setup,
+                r_min=surp_r_min,
+                r_tail_max=surp_r_tail_max,
+                r_max=surp_r_max,
+            )
+        elif use_surp:
             surp_store, surp_tau, surp_is_nl = load_surprisal_for_colar(
                 dataset=ds_name,
                 cache_dir=str(cfg.get("surprisal_cache_dir", "outputs/surprisal_cache")),
@@ -631,8 +650,10 @@ def main():
             max_cot_len=int(cfg.get("max_cot_len", 160)),
             surprisal_store=surp_store,
             surprisal_tau=surp_tau,
+            surprisal_tau_setup=surp_tau_setup,
             r_min=surp_r_min,
             r_max=surp_r_max,
+            r_tail_max=surp_r_tail_max,
             surprisal_is_nl=surp_is_nl,
         )
 
@@ -687,6 +708,8 @@ def main():
             id_tag = "_idtok" if getattr(model, "identical_tokens", False) else ""
             if model.chunk_strategy == "compute_aware":
                 scheme = f"ca_b{model.c_expr}_{model.c_res}{id_tag}"
+            elif model.chunk_strategy == "tail_surprisal":
+                scheme = f"tail_surp_tt{model.surprisal_tau:.4f}_ts{model.surprisal_tau_setup:.2f}_r{model.r_min}_{model.r_tail_max}_{model.r_max}"
             elif model.chunk_strategy == "step_aligned_surprisal":
                 scheme = f"surp_step_tau{model.surprisal_tau:.4f}_r{model.r_min}_{model.r_max}"
             else:

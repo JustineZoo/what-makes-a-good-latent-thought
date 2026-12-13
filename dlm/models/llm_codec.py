@@ -35,7 +35,9 @@ class LLMCodecConfig:
     k_pool_queries: int = 4
     r_min: int = 2
     r_max: int = 8
+    r_tail_max: int = 6
     surprisal_tau: float = 0.0
+    surprisal_tau_setup: float = 40.0
     surprisal_is_nl: bool = False
 
 
@@ -91,7 +93,7 @@ class LLMLatentCodec(nn.Module):
         max_chunks = (cfg.max_cot_len + max(1, cfg.R) - 1) // max(1, cfg.R) + 4
         self.chunk_pos = nn.Embedding(max_chunks, hidden_size)
         if cfg.use_eoc_codec:
-            n_offsets = max(cfg.R, cfg.c_expr, cfg.c_res, cfg.r_max) + 2
+            n_offsets = max(cfg.R, cfg.c_expr, cfg.c_res, cfg.r_max, int(getattr(cfg, "r_tail_max", 6))) + 2
         else:
             n_offsets = max(cfg.R, cfg.c_expr, cfg.c_res) + 2 if self.use_chunk_local_decode else cfg.R
         self.offset_pos = nn.Embedding(n_offsets, hidden_size)

@@ -20,6 +20,7 @@ from dlm.data.prosqa import load_prosqa_split
 from dlm.data.surprisal_chunking import (
     SurprisalChunkStore,
     calibrate_surprisal_tau,
+    calibrate_tail_surprisal_taus,
     compute_causal_token_nlls,
     surprisal_cache_filename,
 )
@@ -42,12 +43,14 @@ class ChunkListDataset(Dataset):
         keep_empty: bool = False,
         surprisal_store: SurprisalChunkStore = None,
         surprisal_tau: float = 0.0,
+        surprisal_tau_setup: float = 40.0,
         r_min: int = 2,
         r_max: int = 8,
+        r_tail_max: int = 6,
         surprisal_is_nl: bool = False,
     ):
         self.items = []
-        is_surp = strategy in ("step_aligned_surprisal", "unaligned_surprisal")
+        is_surp = strategy in ("step_aligned_surprisal", "unaligned_surprisal", "tail_surprisal")
         for ex in examples:
             if is_surp:
                 if surprisal_store is None:
@@ -60,6 +63,9 @@ class ChunkListDataset(Dataset):
                     r_min=r_min,
                     r_max=r_max,
                     is_nl=surprisal_is_nl,
+                    tokenizer=tokenizer,
+                    tau_setup=surprisal_tau_setup,
+                    r_tail_max=r_tail_max,
                 )
             else:
                 chunks = build_codec_chunks(
@@ -135,8 +141,10 @@ def evaluate_chunk_local_ceiling(
         keep_empty=True,
         surprisal_store=surprisal_store,
         surprisal_tau=float(getattr(codec.cfg, "surprisal_tau", 0.0)),
+        surprisal_tau_setup=float(getattr(codec.cfg, "surprisal_tau_setup", 40.0)),
         r_min=int(getattr(codec.cfg, "r_min", 2)),
         r_max=int(getattr(codec.cfg, "r_max", 8)),
+        r_tail_max=int(getattr(codec.cfg, "r_tail_max", 6)),
         surprisal_is_nl=bool(getattr(codec.cfg, "surprisal_is_nl", False)),
     )
     loader = DataLoader(ds, batch_size=batch_size, shuffle=False, collate_fn=collate_chunk_lists)
@@ -298,7 +306,7 @@ def build_argparser():
     p.add_argument("--embeds-std", type=float, default=0.018)
     p.add_argument(
         "--chunk-strategy",
-        choices=["fixed", "compute_aware", "step_aligned_surprisal", "unaligned_surprisal"],
+        choices=["fixed", "compute_aware", "step_aligned_surprisal", "unaligned_surprisal", "tail_surprisal"],
         default="fixed",
     )
     p.add_argument("--c-expr", type=int, default=12, help="Route B max tokens per expression chunk")
@@ -308,7 +316,9 @@ def build_argparser():
     p.add_argument("--k-pool-queries", type=int, default=4, help="Number of learned cross-attention pooling queries")
     p.add_argument("--r-min", type=int, default=2, help="Minimum chunk length before surprisal cut")
     p.add_argument("--r-max", type=int, default=8, help="Maximum chunk length cap for surprisal segmentation")
+    p.add_argument("--r-tail-max", type=int, default=6, help="Maximum tail chunk length for tail_surprisal")
     p.add_argument("--surprisal-tau", type=float, default=0.0, help="Dev-calibrated cumulative surprisal cut threshold (<=0 calibrates on dev)")
+    p.add_argument("--surprisal-tau-setup", type=float, default=0.0, help="Dev-calibrated setup surprisal cut threshold for tail_surprisal")
     p.add_argument("--surprisal-cache-dir", default="outputs/surprisal_cache", help="Directory containing precomputed causal NLL caches")
     p.add_argument("--dataset", choices=["gsm8k", "gsm8k_nl", "prosqa", "prontoqa"], default="gsm8k")
     p.add_argument("--gsm8k-nl-dir", default=None, help="Optional local directory with gsm8k-nl JSON splits")
@@ -324,7 +334,7 @@ def build_argparser():
 
 def main(argv=None):
     args = build_argparser().parse_args(argv)
-    is_surprisal = args.chunk_strategy in ("step_aligned_surprisal", "unaligned_surprisal")
+    is_surprisal = args.chunk_strategy in ("step_aligned_surprisal", "unaligned_surprisal", "tail_surprisal")
     use_eoc_codec = bool(args.use_eoc_codec or is_surprisal)
     use_chunk_local_decode = bool(
         args.chunk_local_decode or args.residual_colar or args.chunk_strategy == "compute_aware" or use_eoc_codec
@@ -378,6 +388,7 @@ def main(argv=None):
     surprisal_store = None
     surprisal_is_nl = args.dataset == "gsm8k_nl"
     surprisal_tau = float(args.surprisal_tau)
+    surprisal_tau_setup = float(args.surprisal_tau_setup)
     if is_surprisal:
         cache_dir = Path(args.surprisal_cache_dir)
         cache_dir.mkdir(parents=True, exist_ok=True)
@@ -412,7 +423,34 @@ def main(argv=None):
             if device.type == "cuda":
                 torch.cuda.empty_cache()
 
-        if surprisal_tau <= 0.0:
+        if args.chunk_strategy == "tail_surprisal":
+            if surprisal_tau <= 0.0 or surprisal_tau_setup <= 0.0:
+                cal_p = cache_dir / "calibration_summary.json"
+                if cal_p.exists():
+                    cal = json.loads(cal_p.read_text())
+                    if "gsm8k" in cal and "tail_surprisal" in cal["gsm8k"]:
+                        blk = cal["gsm8k"]["tail_surprisal"]
+                        if surprisal_tau <= 0.0:
+                            surprisal_tau = float(blk["tau_tail"])
+                        if surprisal_tau_setup <= 0.0:
+                            surprisal_tau_setup = float(blk["tau_setup"])
+                if surprisal_tau <= 0.0 or surprisal_tau_setup <= 0.0:
+                    val_st = stores["validation"]
+                    val_entries = [val_st.get_entry_by_index(idx_v) for idx_v in range(len(val_st))]
+                    surprisal_tau, surprisal_tau_setup, ach_l = calibrate_tail_surprisal_taus(
+                        val_entries,
+                        tokenizer=tokenizer,
+                        target_mean_chunks=6.312,
+                        r_min=args.r_min,
+                        r_tail_max=args.r_tail_max,
+                        r_setup_max=args.r_max,
+                    )
+                    print(
+                        f"[tail_surprisal] Calibrated tau_tail={surprisal_tau:.6f}, tau_setup={surprisal_tau_setup:.6f} "
+                        f"on {args.dataset} validation (mean #L={ach_l:.3f})",
+                        flush=True,
+                    )
+        elif surprisal_tau <= 0.0:
             val_st = stores["validation"]
             val_nlls, val_cuts = [], []
             for idx_v in range(len(val_st)):
@@ -446,8 +484,10 @@ def main(argv=None):
             keep_empty=False,
             surprisal_store=surprisal_store,
             surprisal_tau=surprisal_tau,
+            surprisal_tau_setup=surprisal_tau_setup,
             r_min=args.r_min,
             r_max=args.r_max,
+            r_tail_max=args.r_tail_max,
             surprisal_is_nl=surprisal_is_nl,
         )
         loader = DataLoader(
@@ -515,7 +555,9 @@ def main(argv=None):
         k_pool_queries=args.k_pool_queries,
         r_min=args.r_min,
         r_max=args.r_max,
+        r_tail_max=args.r_tail_max,
         surprisal_tau=surprisal_tau,
+        surprisal_tau_setup=surprisal_tau_setup,
         surprisal_is_nl=surprisal_is_nl,
     )
     codec = LLMLatentCodec(enc_llm, dec_llm, cfg).to(device)
@@ -603,7 +645,9 @@ def main(argv=None):
         "k_pool_queries": args.k_pool_queries,
         "r_min": args.r_min,
         "r_max": args.r_max,
+        "r_tail_max": args.r_tail_max,
         "surprisal_tau": surprisal_tau,
+        "surprisal_tau_setup": surprisal_tau_setup,
         "surprisal_is_nl": surprisal_is_nl,
         "updates": update_step,
         "batch_size": args.batch_size,

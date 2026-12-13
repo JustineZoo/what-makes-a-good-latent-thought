@@ -120,6 +120,261 @@ def segment_by_causal_surprisal(
     return spans
 
 
+def compute_atomic_cut_mask(
+    token_ids: Sequence[int],
+    tokenizer=None,
+    token_pieces: Optional[Sequence[str]] = None,
+) -> Set[int]:
+    """Return 1-indexed cut positions `1 <= c < T` that preserve atomic words and numbers.
+
+    Strictly template-free: inspects only decoded token pieces (never template brackets or equals regexes)
+    and forbids cuts inside contiguous alphanumeric spans (`200|0`, `un|templated`) or
+    decimal/thousands numeric spans (`1|.|5`, `/.|5`, `1|,|200`).
+    """
+    if token_pieces is None:
+        if tokenizer is None:
+            raise ValueError("Either tokenizer or token_pieces must be provided to compute_atomic_cut_mask")
+        token_pieces = [tokenizer.decode([int(tid)], skip_special_tokens=False) for tid in token_ids]
+    T = len(token_pieces)
+    if T <= 1:
+        return set()
+
+    # Precompute previous/next non-empty char around each token boundary for multi-token decimals/commas.
+    prev_char: List[str] = [""] * T
+    last = ""
+    for i in range(T):
+        prev_char[i] = last
+        if token_pieces[i]:
+            last = token_pieces[i][-1]
+
+    next_char: List[str] = [""] * T
+    nxt = ""
+    for i in range(T - 1, -1, -1):
+        next_char[i] = nxt
+        if token_pieces[i]:
+            nxt = token_pieces[i][0]
+
+    valid: Set[int] = set()
+    for c in range(1, T):
+        L = token_pieces[c - 1]
+        R = token_pieces[c]
+        if not L or not R:
+            valid.add(c)
+            continue
+        lc = L[-1]
+        rc = R[0]
+        if lc.isalnum() and rc.isalnum():
+            continue
+        if lc == "." and rc.isdigit():
+            continue
+        if lc == "," and rc.isdigit():
+            before_comma = L[-2] if len(L) >= 2 else prev_char[c - 1]
+            if before_comma.isdigit():
+                continue
+        if lc.isdigit() and rc in ".,":
+            after_sep = R[1] if len(R) >= 2 else next_char[c]
+            if after_sep.isdigit():
+                continue
+        valid.add(c)
+    return valid
+
+
+def _segment_step_tail_surprisal(
+    nlls: Sequence[float],
+    valid_cuts: Set[int],
+    a: int,
+    b: int,
+    tau_tail: float,
+    tau_setup: float,
+    r_min: int = 2,
+    r_tail_max: int = 6,
+    r_setup_max: int = 12,
+) -> List[Tuple[int, int]]:
+    """Segment one step `[a, b)` via backward tail-commit isolation + left-to-right setup packing."""
+    L = b - a
+    if L <= 0:
+        return []
+
+    tail_cut: Optional[int] = None
+    if L >= 2 * r_min:
+        lo_tail = max(a + r_min, b - r_tail_max)
+        hi_tail = b - r_min
+        best_valid: Optional[int] = None
+        tail_cum = 0.0
+        for idx in range(b - 1, lo_tail - 1, -1):
+            tail_cum += float(nlls[idx])
+            if idx <= hi_tail and idx in valid_cuts:
+                best_valid = idx
+                if tail_cum >= tau_tail:
+                    tail_cut = idx
+                    break
+        if tail_cut is None and best_valid is not None and L > r_setup_max:
+            tail_cut = best_valid
+
+    setup_end = tail_cut if tail_cut is not None else b
+    spans: List[Tuple[int, int]] = []
+    cur = a
+    while cur < setup_end:
+        rem = setup_end - cur
+        if rem < 2 * r_min and rem <= r_setup_max:
+            spans.append((cur, setup_end))
+            break
+        cum = 0.0
+        last_valid: Optional[int] = None
+        chosen: Optional[int] = None
+        limit = min(setup_end, cur + r_setup_max)
+        for t in range(cur, limit):
+            cum += float(nlls[t])
+            cp = t + 1
+            if cp == setup_end:
+                if rem <= r_setup_max:
+                    chosen = setup_end
+                    break
+                continue
+            if cp - cur >= r_min and cp in valid_cuts:
+                if setup_end - cp >= r_min or rem > r_setup_max:
+                    last_valid = cp
+                    if cum >= tau_setup:
+                        chosen = cp
+                        break
+        if chosen is None:
+            chosen = last_valid if last_valid is not None else limit
+        spans.append((cur, chosen))
+        cur = chosen
+
+    if tail_cut is not None:
+        spans.append((tail_cut, b))
+    return spans
+
+
+def segment_by_tail_surprisal(
+    nlls: Sequence[float],
+    tau_tail: float,
+    tau_setup: float,
+    r_min: int = 2,
+    r_tail_max: int = 6,
+    r_setup_max: int = 12,
+    step_end_cuts: Optional[Set[int]] = None,
+    token_ids: Optional[Sequence[int]] = None,
+    tokenizer=None,
+    token_pieces: Optional[Sequence[str]] = None,
+    valid_cuts: Optional[Set[int]] = None,
+) -> List[Tuple[int, int]]:
+    """Step-aligned, atomic-snapped segmentation isolating the conclusion tail before packing setup."""
+    T = len(nlls)
+    if T == 0:
+        return []
+    if valid_cuts is None:
+        if token_pieces is None and token_ids is None:
+            valid_cuts = set(range(1, T))
+        else:
+            valid_cuts = compute_atomic_cut_mask(
+                token_ids if token_ids is not None else [],
+                tokenizer=tokenizer,
+                token_pieces=token_pieces,
+            )
+
+    cuts = sorted(c for c in (step_end_cuts or set()) if 0 < c < T)
+    bounds = [0] + cuts + [T]
+    spans: List[Tuple[int, int]] = []
+    for a, b in zip(bounds[:-1], bounds[1:]):
+        spans.extend(
+            _segment_step_tail_surprisal(
+                nlls,
+                valid_cuts,
+                a,
+                b,
+                tau_tail=tau_tail,
+                tau_setup=tau_setup,
+                r_min=r_min,
+                r_tail_max=r_tail_max,
+                r_setup_max=r_setup_max,
+            )
+        )
+    return spans
+
+
+def calibrate_tail_surprisal_taus(
+    entries: Sequence[Tuple[Sequence[int], Sequence[float], Set[int]]],
+    tokenizer=None,
+    token_pieces_list: Optional[Sequence[Sequence[str]]] = None,
+    target_mean_chunks: float = 6.312,
+    r_min: int = 2,
+    r_tail_max: int = 6,
+    r_setup_max: int = 12,
+    setup_target_delta: float = 0.03,
+) -> Tuple[float, float, float]:
+    """Calibrate `(tau_tail, tau_setup)` on dev split to match `target_mean_chunks`."""
+    n = max(1, len(entries))
+    precomputed: List[Tuple[Sequence[float], Set[int], Set[int]]] = []
+    for i, (c_ids, nlls, step_cuts) in enumerate(entries):
+        pcs = token_pieces_list[i] if token_pieces_list is not None else None
+        vc = compute_atomic_cut_mask(c_ids, tokenizer=tokenizer, token_pieces=pcs)
+        precomputed.append((nlls, step_cuts, vc))
+
+    def _mean_chunks(t_tail: float, t_setup: float) -> float:
+        tot = 0
+        for nlls, sc, vc in precomputed:
+            tot += len(
+                segment_by_tail_surprisal(
+                    nlls,
+                    tau_tail=t_tail,
+                    tau_setup=t_setup,
+                    r_min=r_min,
+                    r_tail_max=r_tail_max,
+                    r_setup_max=r_setup_max,
+                    step_end_cuts=sc,
+                    valid_cuts=vc,
+                )
+            )
+        return tot / n
+
+    # Phase 1: Calibrate tau_tail (with unconstrained tau_setup) to hit target_mean_chunks.
+    lo_t, hi_t = 0.005, 5.0
+    m_lo = _mean_chunks(lo_t, 1e6)
+    m_hi = _mean_chunks(hi_t, 1e6)
+    if m_lo <= target_mean_chunks:
+        best_tt = lo_t
+    elif m_hi >= target_mean_chunks:
+        best_tt = hi_t
+    else:
+        best_tt = 0.5 * (lo_t + hi_t)
+        best_m = _mean_chunks(best_tt, 1e6)
+        for _ in range(40):
+            mid = 0.5 * (lo_t + hi_t)
+            m_mid = _mean_chunks(mid, 1e6)
+            if abs(m_mid - target_mean_chunks) < abs(best_m - target_mean_chunks):
+                best_tt, best_m = mid, m_mid
+            if m_mid > target_mean_chunks:
+                lo_t = mid
+            else:
+                hi_t = mid
+
+    # Phase 2: Calibrate tau_setup so long/high-entropy setups split while keeping dev #L ~ target + delta.
+    target_full = target_mean_chunks + setup_target_delta
+    lo_s, hi_s = 10.0, 100.0
+    m_s_lo = _mean_chunks(best_tt, lo_s)
+    m_s_hi = _mean_chunks(best_tt, hi_s)
+    if m_s_lo <= target_full:
+        best_ts = lo_s
+    elif m_s_hi >= target_full:
+        best_ts = hi_s
+    else:
+        best_ts = 0.5 * (lo_s + hi_s)
+        best_m = _mean_chunks(best_tt, best_ts)
+        for _ in range(36):
+            mid = 0.5 * (lo_s + hi_s)
+            m_mid = _mean_chunks(best_tt, mid)
+            if abs(m_mid - target_full) < abs(best_m - target_full):
+                best_ts, best_m = mid, m_mid
+            if m_mid > target_full:
+                lo_s = mid
+            else:
+                hi_s = mid
+
+    return best_tt, best_ts, _mean_chunks(best_tt, best_ts)
+
+
 def spans_to_chunks(token_ids: Sequence[int], spans: Sequence[Tuple[int, int]]) -> List[List[int]]:
     return [list(token_ids[a:b]) for (a, b) in spans if b > a]
 
@@ -311,6 +566,8 @@ class SurprisalChunkStore:
         self.cut_offsets = cut_offsets
         self.meta = meta or {}
         self._key_to_idx: Dict[bytes, int] = {}
+        self._atomic_cuts_cache: Dict[int, Set[int]] = {}
+        self._tok_str_cache: Dict[int, str] = {}
         for i, k in enumerate(keys):
             if k not in self._key_to_idx:
                 self._key_to_idx[k] = i
@@ -422,6 +679,22 @@ class SurprisalChunkStore:
             raise KeyError("Example missing from SurprisalChunkStore; precompute surprisal cache first.")
         return self.get_entry_by_index(idx)
 
+    def get_atomic_cuts_by_index(self, idx: int, c_ids: Sequence[int], tokenizer) -> Set[int]:
+        cached = self._atomic_cuts_cache.get(idx)
+        if cached is not None:
+            return cached
+        pieces: List[str] = []
+        for tid in c_ids:
+            tid_i = int(tid)
+            piece = self._tok_str_cache.get(tid_i)
+            if piece is None:
+                piece = tokenizer.decode([tid_i], skip_special_tokens=False)
+                self._tok_str_cache[tid_i] = piece
+            pieces.append(piece)
+        vc = compute_atomic_cut_mask(c_ids, token_pieces=pieces)
+        self._atomic_cuts_cache[idx] = vc
+        return vc
+
     def get_spans_and_chunks(
         self,
         prompt: str,
@@ -431,12 +704,34 @@ class SurprisalChunkStore:
         r_min: int = 2,
         r_max: int = 8,
         is_nl: bool = False,
+        tokenizer=None,
+        tau_setup: float = 40.0,
+        r_tail_max: int = 6,
     ) -> Tuple[List[int], List[Tuple[int, int]], List[List[int]], Set[int], List[float]]:
-        if strategy not in ("step_aligned_surprisal", "unaligned_surprisal"):
+        if strategy not in ("step_aligned_surprisal", "unaligned_surprisal", "tail_surprisal"):
             raise ValueError(f"Unsupported surprisal strategy {strategy!r}")
-        c_ids, nlls, step_cuts = self.get_entry(prompt, steps, is_nl=is_nl)
-        cuts = step_cuts if strategy == "step_aligned_surprisal" else None
-        spans = segment_by_causal_surprisal(nlls, tau=tau, r_min=r_min, r_max=r_max, step_end_cuts=cuts)
+        key = make_example_cache_key(prompt, steps, is_nl=is_nl)
+        idx = self._key_to_idx.get(key)
+        if idx is None:
+            raise KeyError("Example missing from SurprisalChunkStore; precompute surprisal cache first.")
+        c_ids, nlls, step_cuts = self.get_entry_by_index(idx)
+        if strategy == "tail_surprisal":
+            if tokenizer is None:
+                raise ValueError("tokenizer is required on SurprisalChunkStore.get_spans_and_chunks for strategy='tail_surprisal'")
+            vc = self.get_atomic_cuts_by_index(idx, c_ids, tokenizer)
+            spans = segment_by_tail_surprisal(
+                nlls,
+                tau_tail=tau,
+                tau_setup=tau_setup,
+                r_min=r_min,
+                r_tail_max=r_tail_max,
+                r_setup_max=r_max,
+                step_end_cuts=step_cuts,
+                valid_cuts=vc,
+            )
+        else:
+            cuts = step_cuts if strategy == "step_aligned_surprisal" else None
+            spans = segment_by_causal_surprisal(nlls, tau=tau, r_min=r_min, r_max=r_max, step_end_cuts=cuts)
         chunks = spans_to_chunks(c_ids, spans)
         return c_ids, spans, chunks, step_cuts, nlls
 
@@ -449,9 +744,21 @@ class SurprisalChunkStore:
         r_min: int = 2,
         r_max: int = 8,
         is_nl: bool = False,
+        tokenizer=None,
+        tau_setup: float = 40.0,
+        r_tail_max: int = 6,
     ) -> List[List[int]]:
         _, _, chunks, _, _ = self.get_spans_and_chunks(
-            prompt, steps, strategy=strategy, tau=tau, r_min=r_min, r_max=r_max, is_nl=is_nl
+            prompt,
+            steps,
+            strategy=strategy,
+            tau=tau,
+            r_min=r_min,
+            r_max=r_max,
+            is_nl=is_nl,
+            tokenizer=tokenizer,
+            tau_setup=tau_setup,
+            r_tail_max=r_tail_max,
         )
         return chunks
 
