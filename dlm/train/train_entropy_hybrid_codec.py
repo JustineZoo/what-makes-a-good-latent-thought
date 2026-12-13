@@ -1,0 +1,401 @@
+"""Track 4 Stage 1: Train K=4 + <EOC> Codec on low-entropy spans (<= r_max) and check >= 95% gate."""
+from __future__ import annotations
+
+import argparse
+import json
+import math
+import random
+import time
+from dataclasses import asdict
+from pathlib import Path
+from typing import Dict, List, Tuple
+
+import torch
+from torch.utils.data import DataLoader, Dataset
+
+from dlm.data.gsm8k_aug import GSM8KExample, load_gsm8k_aug_splits, load_gsm8k_nl_splits
+from dlm.data.surprisal_chunking import SurprisalChunkStore, surprisal_cache_filename
+from dlm.eval.gsm8k_metrics import compute_step_decodability, score_prediction, summarize_decodability, summarize_results
+from dlm.models.entropy_hybrid import (
+    EntropyHybridCodec,
+    EntropyHybridCodecConfig,
+    EntropyHybridStore,
+    calibrate_entropy_threshold,
+    compute_causal_token_entropies,
+)
+
+
+class EntropyHybridLatentDataset(Dataset):
+    """Dataset of latent-only chunks per example for Stage-1 codec training."""
+
+    def __init__(
+        self,
+        examples: List[GSM8KExample],
+        tokenizer,
+        hybrid_store: EntropyHybridStore,
+        theta_h: float,
+        r_max: int,
+        is_nl: bool,
+        keep_empty: bool = False,
+    ):
+        self.items: List[Tuple[List[Tuple[str, List[int]]], List[List[int]], GSM8KExample]] = []
+        for ex in examples:
+            hyb_items = hybrid_store.get_hybrid_items(
+                ex.prompt,
+                ex.steps,
+                tokenizer=tokenizer,
+                theta_h=theta_h,
+                r_max=r_max,
+                is_nl=is_nl,
+            )
+            lat_chunks = [toks for kind, toks in hyb_items if kind == "latent"]
+            if lat_chunks or keep_empty:
+                self.items.append((hyb_items, lat_chunks, ex))
+
+    def __len__(self) -> int:
+        return len(self.items)
+
+    def __getitem__(self, idx: int):
+        return self.items[idx]
+
+
+def collate_entropy_codec(batch):
+    return {
+        "hyb_items_per_ex": [b[0] for b in batch],
+        "lat_chunks_per_ex": [b[1] for b in batch],
+        "examples": [b[2] for b in batch],
+    }
+
+
+@torch.no_grad()
+def calibrate_entropy_codec_stats(
+    codec: EntropyHybridCodec,
+    loader: DataLoader,
+    device: torch.device,
+    amp_dtype,
+    max_batches: int = 16,
+) -> None:
+    codec.eval()
+    pad_id = getattr(codec.encoder.config, "pad_token_id", 0) or 0
+    mus = []
+    for i, batch in enumerate(loader):
+        if i >= max_batches:
+            break
+        flat = [ch for chs in batch["lat_chunks_per_ex"] for ch in chs]
+        if not flat:
+            continue
+        with torch.amp.autocast("cuda", dtype=amp_dtype, enabled=(device.type == "cuda")):
+            _, mu, _ = codec.encode_chunk_list(flat, pad_id=pad_id)
+        mus.append(mu.float().cpu())
+    all_mu = torch.cat(mus, dim=0)
+    codec.z_mean.copy_(all_mu.mean(dim=0).to(device))
+    codec.z_std.copy_(all_mu.std(dim=0).clamp(min=1e-4).to(device))
+
+
+@torch.no_grad()
+def evaluate_entropy_codec_ceiling(
+    codec: EntropyHybridCodec,
+    tokenizer,
+    examples: List[GSM8KExample],
+    hybrid_store: EntropyHybridStore,
+    device: torch.device,
+    batch_size: int = 16,
+    amp_dtype=torch.float16,
+) -> Dict[str, object]:
+    codec.eval()
+    ds = EntropyHybridLatentDataset(
+        examples,
+        tokenizer,
+        hybrid_store=hybrid_store,
+        theta_h=float(codec.cfg.theta_h),
+        r_max=int(codec.cfg.r_max),
+        is_nl=bool(codec.cfg.is_nl),
+        keep_empty=True,
+    )
+    loader = DataLoader(ds, batch_size=batch_size, shuffle=False, collate_fn=collate_entropy_codec)
+    pad_id = tokenizer.pad_token_id if tokenizer.pad_token_id is not None else 0
+
+    results, dec_records = [], []
+    lat_counts, disc_counts = [], []
+    chunk_tok_exact_hits, chunk_tot = 0, 0
+
+    for batch in loader:
+        flat_lat = [ch for chs in batch["lat_chunks_per_ex"] for ch in chs]
+        pred_lat_chunks: List[List[int]] = []
+        if flat_lat:
+            with torch.amp.autocast("cuda", dtype=amp_dtype, enabled=(device.type == "cuda")):
+                z_flat, _, _ = codec.encode_chunk_list(flat_lat, pad_id=pad_id)
+                pred_lat_chunks, _ = codec.decode_chunk_ids_and_text(z_flat, tokenizer)
+            for p_ch, g_ch in zip(pred_lat_chunks, flat_lat):
+                chunk_tot += 1
+                if p_ch == g_ch:
+                    chunk_tok_exact_hits += 1
+
+        lat_off = 0
+        for hyb_items, ex in zip(batch["hyb_items_per_ex"], batch["examples"]):
+            ex_ids: List[int] = []
+            n_l, n_d = 0, 0
+            for kind, toks in hyb_items:
+                if kind == "latent":
+                    ex_ids.extend(pred_lat_chunks[lat_off])
+                    lat_off += 1
+                    n_l += 1
+                else:
+                    ex_ids.extend(toks)
+                    n_d += len(toks)
+            lat_counts.append(n_l)
+            disc_counts.append(n_d)
+            pred_text = tokenizer.decode(ex_ids, skip_special_tokens=True) if ex_ids else ""
+            results.append(score_prediction(pred_text, ex.steps, ex.answer))
+            dec_records.append(compute_step_decodability(pred_text, ex.steps))
+
+    codec.train()
+    summary = summarize_results(results)
+    summary["latent_chunk_exact_acc"] = (chunk_tok_exact_hits / chunk_tot) if chunk_tot > 0 else 1.0
+    summary["mean_gold_latents"] = sum(lat_counts) / max(1, len(lat_counts))
+    summary["mean_discrete_tokens"] = sum(disc_counts) / max(1, len(disc_counts))
+    summary["decodability"] = summarize_decodability(dec_records)
+    return summary
+
+
+def build_argparser():
+    p = argparse.ArgumentParser(description="Track 4 Stage 1: Entropy-Hybrid Codec")
+    p.add_argument("--model-name", default="/mnt/beegfs/bulk/mirror/jsz45/colar/models/llms/Llama-3.2-1B-Instruct")
+    p.add_argument("--dataset", choices=["gsm8k", "gsm8k_nl"], default="gsm8k")
+    p.add_argument("--gsm8k-nl-dir", default=None)
+    p.add_argument("--entropy-cache-dir", default="outputs/entropy_cache")
+    p.add_argument("--d-z", type=int, default=256)
+    p.add_argument("--lora-r", type=int, default=128)
+    p.add_argument("--lora-alpha", type=int, default=32)
+    p.add_argument("--k-pool-queries", type=int, default=4)
+    p.add_argument("--r-max", type=int, default=12)
+    p.add_argument("--theta-h", type=float, default=-1.0, help="<0 uses calibration_summary.json or calibrates on dev")
+    p.add_argument("--target-val-latents", type=float, default=0.0, help="<=0 defaults to 6.5 (gsm8k) or 7.75 (gsm8k_nl)")
+    p.add_argument("--max-q-len", type=int, default=512)
+    p.add_argument("--max-cot-len", type=int, default=0)
+    p.add_argument("--epochs", type=int, default=3)
+    p.add_argument("--batch-size", type=int, default=256)
+    p.add_argument("--micro-batch-size", type=int, default=8)
+    p.add_argument("--lr", type=float, default=1e-4)
+    p.add_argument("--beta", type=float, default=0.05)
+    p.add_argument("--free-bits", type=float, default=0.25)
+    p.add_argument("--gate-threshold", type=float, default=0.95)
+    p.add_argument("--allow-gate-fail", action="store_true")
+    p.add_argument("--seed", type=int, default=0)
+    p.add_argument("--log-every", type=int, default=50)
+    p.add_argument("--out-dir", required=True)
+    return p
+
+
+def main(argv=None):
+    args = build_argparser().parse_args(argv)
+    is_nl = args.dataset == "gsm8k_nl"
+    max_cot_len = args.max_cot_len if args.max_cot_len > 0 else (512 if is_nl else 160)
+    target_val_l = args.target_val_latents if args.target_val_latents > 0.0 else (7.75 if is_nl else 6.5)
+
+    random.seed(args.seed)
+    torch.manual_seed(args.seed)
+    if torch.cuda.is_available():
+        torch.cuda.manual_seed_all(args.seed)
+
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    use_bf16 = device.type == "cuda" and torch.cuda.get_device_capability(device)[0] >= 8 and torch.cuda.is_bf16_supported()
+    amp_dtype = torch.bfloat16 if use_bf16 else torch.float16
+    base_dtype = amp_dtype if device.type == "cuda" else torch.float32
+
+    out_dir = Path(args.out_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    from peft import LoraConfig, TaskType, get_peft_model
+    from transformers import AutoModelForCausalLM, AutoTokenizer
+
+    tokenizer = AutoTokenizer.from_pretrained(args.model_name)
+    if tokenizer.pad_token is None:
+        tokenizer.pad_token = tokenizer.eos_token
+    pad_id = tokenizer.pad_token_id if tokenizer.pad_token_id is not None else 0
+
+    splits = (
+        load_gsm8k_nl_splits(local_dir=args.gsm8k_nl_dir, mode="cot", seed=args.seed)
+        if is_nl
+        else load_gsm8k_aug_splits(mode="cot", seed=args.seed)
+    )
+
+    cache_dir = Path(args.entropy_cache_dir)
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    stores: Dict[str, SurprisalChunkStore] = {}
+    missing_splits = []
+    for sp_name in ("train", "validation", "test"):
+        c_path = cache_dir / surprisal_cache_filename(args.dataset, sp_name, max_cot_len, is_nl)
+        if c_path.exists():
+            stores[sp_name] = SurprisalChunkStore.load(c_path)
+        else:
+            missing_splits.append((sp_name, c_path))
+    if missing_splits:
+        print(f"[entropy_hybrid] Computing missing entropy caches for {[s for s, _ in missing_splits]}...", flush=True)
+        frozen_lm = AutoModelForCausalLM.from_pretrained(args.model_name, dtype=base_dtype).to(device)
+        frozen_lm.eval()
+        for sp_name, c_path in missing_splits:
+            recs = compute_causal_token_entropies(
+                frozen_lm,
+                tokenizer,
+                splits[sp_name],
+                device=device,
+                batch_size=16,
+                max_cot_len=max_cot_len,
+                max_q_len=args.max_q_len,
+                is_nl=is_nl,
+                log_every=500,
+            )
+            st = SurprisalChunkStore.from_records(recs, meta={"dataset": args.dataset, "split": sp_name, "max_cot_len": max_cot_len})
+            st.save(c_path)
+            stores[sp_name] = st
+        del frozen_lm
+        if device.type == "cuda":
+            torch.cuda.empty_cache()
+
+    theta_h = float(args.theta_h)
+    if theta_h < 0.0:
+        cal_p = cache_dir / "calibration_summary.json"
+        if cal_p.exists():
+            cal = json.loads(cal_p.read_text())
+            if args.dataset in cal and "theta_h" in cal[args.dataset]:
+                theta_h = float(cal[args.dataset]["theta_h"])
+        if theta_h < 0.0:
+            val_st = stores["validation"]
+            val_entries = [val_st.get_entry_by_index(i) for i in range(len(val_st))]
+            theta_h, ach_l, ach_d, peak_l = calibrate_entropy_threshold(
+                val_entries, tokenizer=tokenizer, target_mean_latents=target_val_l, r_max=args.r_max
+            )
+            print(
+                f"[entropy_hybrid] Calibrated theta_h={theta_h:.4f} on {args.dataset} dev "
+                f"(val_#L={ach_l:.3f}, disc={ach_d:.2f}, peak_#L={peak_l:.3f})",
+                flush=True,
+            )
+
+    hybrid_store = EntropyHybridStore(SurprisalChunkStore.merge([stores["train"], stores["validation"], stores["test"]]))
+    train_ds = EntropyHybridLatentDataset(
+        splits["train"],
+        tokenizer,
+        hybrid_store=hybrid_store,
+        theta_h=theta_h,
+        r_max=args.r_max,
+        is_nl=is_nl,
+        keep_empty=False,
+    )
+    loader = DataLoader(train_ds, batch_size=args.micro_batch_size, shuffle=True, collate_fn=collate_entropy_codec, drop_last=True)
+
+    grad_accum = max(1, args.batch_size // args.micro_batch_size)
+    total_updates = math.ceil(len(loader) / grad_accum) * args.epochs
+    snap_1, snap_2 = max(1, total_updates // 3), max(1, (2 * total_updates) // 3)
+
+    lora_cfg = LoraConfig(
+        task_type=TaskType.CAUSAL_LM,
+        r=args.lora_r,
+        lora_alpha=args.lora_alpha,
+        lora_dropout=0.05,
+        target_modules=["q_proj", "k_proj", "v_proj", "o_proj", "gate_proj", "up_proj", "down_proj"],
+    )
+
+    def _build_lora_llm():
+        m = AutoModelForCausalLM.from_pretrained(args.model_name, dtype=base_dtype)
+        m.config.use_cache = False
+        m = get_peft_model(m, lora_cfg)
+        for p in m.parameters():
+            if p.requires_grad:
+                p.data = p.data.to(torch.float32)
+        m.enable_input_require_grads()
+        m.gradient_checkpointing_enable()
+        return m
+
+    cfg = EntropyHybridCodecConfig(
+        model_name=args.model_name,
+        R=5,
+        d_z=args.d_z,
+        max_cot_len=max_cot_len,
+        beta=args.beta,
+        free_bits=args.free_bits,
+        lora_r=args.lora_r,
+        lora_alpha=args.lora_alpha,
+        k_pool_queries=args.k_pool_queries,
+        r_max=args.r_max,
+        theta_h=theta_h,
+        is_nl=is_nl,
+    )
+    codec = EntropyHybridCodec(_build_lora_llm(), _build_lora_llm(), cfg).to(device)
+    optimizer = torch.optim.AdamW(codec.parameters(), lr=args.lr, weight_decay=0.01)
+    scaler = torch.amp.GradScaler("cuda", enabled=(device.type == "cuda" and not use_bf16))
+
+    update_step, log_window, tokens_seen, run_loss, run_rec = 0, 0, 0, 0.0, 0.0
+    t0 = time.time()
+    optimizer.zero_grad(set_to_none=True)
+
+    for _ in range(1, args.epochs + 1):
+        for micro_idx, batch in enumerate(loader, start=1):
+            flat_chunks = [ch for chs in batch["lat_chunks_per_ex"] for ch in chs]
+            tokens_seen += sum(len(ch) for ch in flat_chunks)
+            with torch.amp.autocast("cuda", dtype=amp_dtype, enabled=(device.type == "cuda")):
+                loss, rec_l, _ = codec.compute_chunk_local_loss(flat_chunks, pad_id=pad_id)
+                loss = loss / grad_accum
+            scaler.scale(loss).backward()
+            run_loss += float(loss.detach())
+            run_rec += float(rec_l) / grad_accum
+
+            if micro_idx % grad_accum == 0 or micro_idx == len(loader):
+                scaler.unscale_(optimizer)
+                torch.nn.utils.clip_grad_norm_(codec.parameters(), 1.0)
+                scaler.step(optimizer)
+                scaler.update()
+                optimizer.zero_grad(set_to_none=True)
+                update_step += 1
+                log_window += 1
+
+                if update_step % args.log_every == 0 or update_step == 1 or update_step == total_updates:
+                    denom = max(1, log_window)
+                    print(
+                        f"  [entropy_hybrid ds={args.dataset} th={theta_h:.3f}] upd {update_step:4d}/{total_updates} "
+                        f"| tokens={tokens_seen:,} | loss={run_loss/denom:.4f} | recon={run_rec/denom:.4f} | {(time.time()-t0)/60:.1f}m",
+                        flush=True,
+                    )
+                    run_loss, run_rec, log_window = 0.0, 0.0, 0
+
+                if update_step in (snap_1, snap_2):
+                    torch.save({"cfg": asdict(cfg), "state_dict": codec.state_dict()}, out_dir / f"codec_step_{update_step}.pt")
+
+    calibrate_entropy_codec_stats(codec, loader, device, amp_dtype)
+    dev_metrics = evaluate_entropy_codec_ceiling(codec, tokenizer, splits["validation"], hybrid_store, device, 16, amp_dtype)
+    test_metrics = evaluate_entropy_codec_ceiling(codec, tokenizer, splits["test"], hybrid_store, device, 16, amp_dtype)
+
+    gate_passed = (
+        dev_metrics["step_exact_accuracy"] >= args.gate_threshold
+        and dev_metrics["latent_chunk_exact_acc"] >= args.gate_threshold
+    )
+    torch.save({"cfg": asdict(cfg), "state_dict": codec.state_dict(), "gate_passed": gate_passed}, out_dir / "codec_final.pt")
+
+    report = {
+        "dataset": args.dataset,
+        "theta_h": theta_h,
+        "r_max": args.r_max,
+        "k_pool_queries": args.k_pool_queries,
+        "d_z": cfg.d_z,
+        "updates": update_step,
+        "batch_size": args.batch_size,
+        "tokens_seen": tokens_seen,
+        "gate_threshold": args.gate_threshold,
+        "gate_passed": gate_passed,
+        "dev_ceiling": dev_metrics,
+        "test_ceiling": test_metrics,
+    }
+    (out_dir / "codec_metrics.json").write_text(json.dumps(report, indent=2))
+    summary = (
+        f"EntropyHybrid Codec ({args.dataset}, theta_H={theta_h:.4f}, r_max={args.r_max}, K={args.k_pool_queries}) | Updates={update_step}\n"
+        f"Dev Ceiling : Step Exact = {dev_metrics['step_exact_accuracy']*100:.2f}% | LatentChunkExact = {dev_metrics['latent_chunk_exact_acc']*100:.2f}% | #L={dev_metrics['mean_gold_latents']:.2f} | Disc={dev_metrics['mean_discrete_tokens']:.2f} | Gate: {'PASS' if gate_passed else 'FAIL'}\n"
+        f"Test Ceiling: Step Exact = {test_metrics['step_exact_accuracy']*100:.2f}% | LatentChunkExact = {test_metrics['latent_chunk_exact_acc']*100:.2f}% | #L={test_metrics['mean_gold_latents']:.2f} | Disc={test_metrics['mean_discrete_tokens']:.2f}\n"
+    )
+    print("\n" + summary, flush=True)
+    (out_dir / "summary.txt").write_text(summary)
+    if not gate_passed and not args.allow_gate_fail:
+        raise SystemExit(2)
+
+
+if __name__ == "__main__":
+    main()

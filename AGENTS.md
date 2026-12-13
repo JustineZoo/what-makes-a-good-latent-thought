@@ -46,6 +46,7 @@ Compute runs execute on the Cornell CAC Slurm cluster via `ssh aida` (repository
 1. **Sync & verify checksums before acting:** Local workspace edits do **not** automatically appear on `aida`. Always sync updated files explicitly (`scp`/`rsync`) and verify `md5sum` parity (and `git status`) before launching jobs or auditing what a running job executed.
 2. **Never run heavy compute on the login node:**
    - Use `sbatch` for training/evals and `srun` for quick CPU/data checks.
+   - Always submit to `-p full` with `--qos=normal` (`-A allaccess`); do NOT submit to `regular` (account access is restricted to `full`).
    - Follow existing `.sbatch` headers in the repo for environment setup (CUDA module loading, virtualenv activation, scratch/mirror model paths, `PYTHONUNBUFFERED=1`, offline env vars, and allocator flags).
 3. **Inspect cluster capacity before submitting:**
    - Check `sinfo -N -o '%N %P %T %G %m %e'`, `scontrol show node <node>` (`CfgTRES` vs. `AllocTRES`), and `squeue` to see which GPUs/MIG slices/CPU nodes are actually free or congested.
