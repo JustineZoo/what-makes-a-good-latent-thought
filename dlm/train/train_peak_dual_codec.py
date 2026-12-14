@@ -18,6 +18,7 @@ from dlm.data.peak_dual import MODE_COMMIT, PeakDualChunkStore, calibrate_peak_d
 from dlm.data.surprisal_chunking import SurprisalChunkStore, compute_causal_token_nlls, surprisal_cache_filename
 from dlm.eval.gsm8k_metrics import compute_step_decodability, score_prediction, summarize_decodability, summarize_results
 from dlm.models.peak_dual_codec import PeakDualCodecConfig, PeakDualLatentCodec
+from dlm.train.resume_utils import load_epoch_resume, save_epoch_resume, should_skip_completed, time_budget_exceeded
 
 
 class PeakDualDataset(Dataset):
@@ -198,6 +199,8 @@ def build_argparser():
     p.add_argument("--clause-delimited", action="store_true")
     p.add_argument("--clause-min-comma", type=int, default=12)
     p.add_argument("--calibrate-only", action="store_true")
+    p.add_argument("--resume", action="store_true")
+    p.add_argument("--max-run-minutes", type=float, default=0.0)
     p.add_argument("--seed", type=int, default=0)
     p.add_argument("--log-every", type=int, default=50)
     p.add_argument("--out-dir", required=True)
@@ -295,6 +298,10 @@ def main(argv=None):
 
     out_dir = Path(args.out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
+    if args.resume and should_skip_completed(out_dir, ("codec_final.pt", "codec_metrics.json", "summary.txt")):
+        print(f"[resume] {out_dir}/summary.txt already exists; skipping completed Stage-1 run.")
+        return
+    wall_t0 = time.time()
 
     from peft import LoraConfig, TaskType, get_peft_model
     from transformers import AutoModelForCausalLM, AutoTokenizer
@@ -464,14 +471,19 @@ def main(argv=None):
         clause_min_comma=args.clause_min_comma,
     )
     codec = PeakDualLatentCodec(_build_lora_llm(), _build_lora_llm(), cfg).to(device)
+    trainable_names = {n for n, p in codec.named_parameters() if p.requires_grad}
     optimizer = torch.optim.AdamW(codec.parameters(), lr=args.lr, weight_decay=0.01)
     scaler = torch.amp.GradScaler("cuda", enabled=(device.type == "cuda" and not use_bf16))
 
     update_step, log_window, tokens_seen, run_loss, run_rec, run_macc = 0, 0, 0, 0.0, 0.0, 0.0
+    resume_path = out_dir / "resume_latest.pt"
+    start_epoch = 1
+    if args.resume:
+        start_epoch, update_step, tokens_seen, _ = load_epoch_resume(resume_path, codec, optimizer, scaler)
     t0 = time.time()
     optimizer.zero_grad(set_to_none=True)
 
-    for _ in range(1, args.epochs + 1):
+    for epoch in range(start_epoch, args.epochs + 1):
         for micro_idx, batch in enumerate(loader, start=1):
             flat_chunks = [ch for chs in batch["chunks_per_ex"] for ch in chs]
             flat_modes = [m for ms in batch["modes_per_ex"] for m in ms]
@@ -505,6 +517,12 @@ def main(argv=None):
 
                 if update_step in (snap_1, snap_2):
                     torch.save({"cfg": asdict(cfg), "state_dict": codec.state_dict()}, out_dir / f"codec_step_{update_step}.pt")
+
+        if args.resume or args.max_run_minutes > 0:
+            save_epoch_resume(resume_path, codec, trainable_names, optimizer, scaler, epoch, update_step, tokens_seen)
+            if epoch < args.epochs and time_budget_exceeded(wall_t0, args.max_run_minutes):
+                print(f"[resume] Time budget {args.max_run_minutes}m reached after epoch {epoch}; exiting 0 for next slice.", flush=True)
+                return
 
     calibrate_peak_dual_stats(codec, loader, device, amp_dtype)
     dev_metrics = evaluate_peak_dual_ceiling(codec, tokenizer, splits["validation"], peak_store, device, 16, amp_dtype)

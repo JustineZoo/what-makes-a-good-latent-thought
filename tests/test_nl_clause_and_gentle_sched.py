@@ -31,6 +31,7 @@ from dlm.models.peak_dual_codec import (
     PeakDualCodecTargetCoLaR,
     PeakDualLatentCodec,
 )
+from dlm.train.resume_utils import load_epoch_resume, save_epoch_resume, should_skip_completed
 from dlm.train.train_sched_stop import compute_sched_stop_loss, linear_ss_prob, validate_distinct_out_dir
 from tests.test_icml_wave12 import _TinyGenCausalLM
 from tests.test_tail_surprisal import _SubwordTokenizer
@@ -267,3 +268,22 @@ def test_gentle_sched_guard_schedule_and_stop_weights(tmp_path: Path):
     )
     assert out_grad["total_loss"].requires_grad
     out_grad["total_loss"].backward()
+
+
+def test_stage1_peak_dual_resume_roundtrip(tmp_path: Path):
+    tok = _make_nl_tok()
+    vsize = len(tok.vocab) + 128
+    cfg = PeakDualCodecConfig(d_z=16, max_cot_len=64, k_pool_queries=6, r_min=2, r_commit_max=6, r_setup_max=20, r_max=20)
+    codec = PeakDualLatentCodec(_TinyGenCausalLM(vsize, hidden_size=32), _TinyGenCausalLM(vsize, hidden_size=32), cfg)
+    trainable = {n for n, p in codec.named_parameters() if p.requires_grad}
+    opt = torch.optim.AdamW(codec.parameters(), lr=1e-4)
+    res_path = tmp_path / "resume_latest.pt"
+    assert not should_skip_completed(tmp_path, ("codec_final.pt", "codec_metrics.json", "summary.txt"))
+    save_epoch_resume(res_path, codec, trainable, opt, None, epoch=1, update_step=1507, tokens_seen=12345)
+
+    codec2 = PeakDualLatentCodec(_TinyGenCausalLM(vsize, hidden_size=32), _TinyGenCausalLM(vsize, hidden_size=32), cfg)
+    opt2 = torch.optim.AdamW(codec2.parameters(), lr=1e-4)
+    start_ep, upd, toks, _ = load_epoch_resume(res_path, codec2, opt2, None)
+    assert (start_ep, upd, toks) == (2, 1507, 12345)
+    for name in trainable:
+        assert torch.equal(codec.state_dict()[name], codec2.state_dict()[name])

@@ -8,9 +8,9 @@
 #SBATCH --nodes=1
 #SBATCH --ntasks-per-node=1
 #SBATCH --cpus-per-task=4
-#SBATCH --gres=gpu:3g.40gb:1
+#SBATCH --gres=gpu:v100:1
 #SBATCH --mem=32G
-#SBATCH --time=1-12:00:00
+#SBATCH --time=12:00:00
 
 set -e
 module load cuda/12.6
@@ -50,5 +50,7 @@ python -m dlm.train.train_peak_dual_codec \
   --micro-batch-size 8 \
   --lr 1e-4 \
   --gate-threshold 0.95 \
+  --resume \
+  --max-run-minutes 300 \
   --seed 0 \
   --out-dir outputs/nl_clause_pd_s1_s0

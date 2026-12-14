@@ -10,7 +10,7 @@
 #SBATCH --cpus-per-task=4
 #SBATCH --gres=gpu:v100:1
 #SBATCH --mem=32G
-#SBATCH --time=1-12:00:00
+#SBATCH --time=14:00:00
 
 set -e
 module load cuda/12.6
@@ -63,5 +63,6 @@ python -m dlm.train.train_peak_dual_gen \
   --lr 1e-4 \
   --seed 0 \
   --resume \
+  --max-run-minutes 420 \
   --run-bs1-eff \
   --out-dir "$GEN_OUT"
