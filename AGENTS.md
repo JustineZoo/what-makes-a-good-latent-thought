@@ -59,11 +59,14 @@ Compute runs execute on the Cornell CAC Slurm cluster via `ssh aida` (repository
 
 ---
 
-## 4. Four-Way Synchronization Invariant
+## 4. Synchronization Invariant (With Plan-Verified Gate for the Clean Public Repo)
 
-Keep all four artifacts continuously synchronized at the end of every coding change, script addition, or completed experiment check:
+Keep artifacts synchronized at the end of every coding change, script addition, or completed experiment check under the following conditional rule:
 
-1. **Local dev repo (`/home/justin/what-makes-a-good-latent-thought`):** All code, tests, `.sbatch` scripts, `AGENTS.md`, and `results_log.md` live here; commit intentional changes cleanly (never stage local scratch/packaging/plot clutter) and push to `origin main`.
-2. **Clean public repo (`/home/justin/good-latent-thought`):** Port shared code/tests/scripts/configs with cluster-specific paths, `.sbatch` scripts, internal tracking files, and `results_log.md` kept excluded/stripped; update `README.md` with verified results, verify `pytest -q`, commit, and push to `origin main`.
-3. **Remote cluster (`aida:~/what-makes-a-good-latent-thought`):** Mirror all updated Python source, tests, `.sbatch` scripts, `AGENTS.md`, and `results_log.md` with exact `md5sum` parity.
-4. **Canonical log (`results_log.md`):** Record every verified result (`Changelog`, `Tables`, and `Claim Ledger`) in both the local dev repo and `aida`, keeping numbers identical across `results_log.md`, `good-latent-thought/README.md`, and actual cluster JSON outputs.
+1. **Local dev repo (`/home/justin/what-makes-a-good-latent-thought`):** Always sync here. All code, tests, `.sbatch` scripts, `AGENTS.md`, and `results_log.md` live here; commit intentional changes cleanly (never stage local scratch/packaging/plot clutter) and push to `origin main`.
+2. **Clean public repo (`/home/justin/good-latent-thought` — CONDITIONAL, Plan-Verified Only):**
+   - **Pre-sync verification gate:** Before syncing ANY code, test, script, config, or `README.md` result to `/home/justin/good-latent-thought`, **verify against Yingheng's canonical experiment plan markdowns and emails in NotebookLM (`Research` notebook)** that the change or result is **explicitly part of Yingheng's plan** (not a personal test, exploratory diagnostic, unapproved pilot, or paused track).
+   - **If verified as part of Yingheng's plan:** Port only the plan-verified shared code/tests/scripts/configs (keeping cluster-specific paths, `.sbatch` scripts, internal tracking files, and `results_log.md` excluded/stripped), update `README.md` with those verified results, verify `pytest -q`, commit, and push to `origin main`.
+   - **If NOT verified as part of Yingheng's plan (or if it is an exploratory test/pilot on your end):** **Do NOT sync to `/home/justin/good-latent-thought`** — sync everywhere else (local dev repo, `aida`, and `results_log.md`) and leave `/home/justin/good-latent-thought` untouched.
+3. **Remote cluster (`aida:~/what-makes-a-good-latent-thought`):** Always mirror all updated Python source, tests, `.sbatch` scripts, `AGENTS.md`, and `results_log.md` with exact `md5sum` parity.
+4. **Canonical log (`results_log.md`):** Always record every verified result (`Changelog`, `Tables`, and `Claim Ledger`) in both the local dev repo and `aida`, keeping numbers identical across `results_log.md`, actual cluster JSON outputs, and (for plan-verified results only) `good-latent-thought/README.md`.
