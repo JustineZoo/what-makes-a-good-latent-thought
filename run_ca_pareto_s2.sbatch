@@ -8,7 +8,7 @@
 #SBATCH --nodes=1
 #SBATCH --ntasks-per-node=1
 #SBATCH --cpus-per-task=4
-#SBATCH --gres=gpu:v100:1
+#SBATCH --gres=gpu:2g.20gb:1
 #SBATCH --mem=32G
 #SBATCH --time=36:00:00
 #SBATCH --array=0-2%2
@@ -65,7 +65,7 @@ PY
 
 echo "================================================================="
 echo " Rank 4 Stage 2: compute_aware(${C_EXPR},${C_RES}) | seed=0 | 7-mod LoRA"
-echo " Node: $(hostname) | GPU: V100 FP16 | Out: ${GEN_OUT}"
+echo " Node: $(hostname) | GPU: A100-2g.20gb BF16 | Out: ${GEN_OUT}"
 echo "================================================================="
 
 python -m dlm.train.train_colar_codec_gen \

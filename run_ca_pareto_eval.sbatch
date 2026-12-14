@@ -8,7 +8,7 @@
 #SBATCH --nodes=1
 #SBATCH --ntasks-per-node=1
 #SBATCH --cpus-per-task=4
-#SBATCH --gres=gpu:v100:1
+#SBATCH --gres=gpu:2g.20gb:1
 #SBATCH --mem=32G
 #SBATCH --time=02:00:00
 
@@ -27,7 +27,7 @@ MODEL="/mnt/beegfs/bulk/mirror/jsz45/colar/models/llms/Llama-3.2-1B-Instruct"
 
 echo "================================================================="
 echo " Rank 4 Unified Evaluation & Pareto Frontier Summary (s0, 3 ep)"
-echo " Node: $(hostname) | GPU: V100 FP16"
+echo " Node: $(hostname) | GPU: A100-2g.20gb BF16"
 echo "================================================================="
 
 python -m scripts.eval_compute_aware_pareto \
