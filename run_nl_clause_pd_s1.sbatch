@@ -47,7 +47,7 @@ python -m dlm.train.train_peak_dual_codec \
   --lora-alpha 32 \
   --epochs 3 \
   --batch-size 256 \
-  --micro-batch-size 8 \
+  --micro-batch-size 4 \
   --lr 1e-4 \
   --gate-threshold 0.95 \
   --resume \
