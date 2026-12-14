@@ -8,13 +8,13 @@ import random
 import time
 from dataclasses import asdict
 from pathlib import Path
-from typing import Dict, List, Tuple
+from typing import Dict, List, Sequence, Tuple
 
 import torch
 from torch.utils.data import DataLoader, Dataset
 
 from dlm.data.gsm8k_aug import GSM8KExample, load_gsm8k_aug_splits, load_gsm8k_nl_splits
-from dlm.data.peak_dual import PeakDualChunkStore, calibrate_peak_dual_taus
+from dlm.data.peak_dual import MODE_COMMIT, PeakDualChunkStore, calibrate_peak_dual_taus
 from dlm.data.surprisal_chunking import SurprisalChunkStore, compute_causal_token_nlls, surprisal_cache_filename
 from dlm.eval.gsm8k_metrics import compute_step_decodability, score_prediction, summarize_decodability, summarize_results
 from dlm.models.peak_dual_codec import PeakDualCodecConfig, PeakDualLatentCodec
@@ -33,6 +33,8 @@ class PeakDualDataset(Dataset):
         r_setup_max: int,
         is_nl: bool,
         keep_empty: bool = False,
+        clause_delimited: bool = False,
+        clause_min_comma: int = 12,
     ):
         self.items: List[Tuple[List[List[int]], List[int], GSM8KExample]] = []
         for ex in examples:
@@ -46,6 +48,8 @@ class PeakDualDataset(Dataset):
                 r_commit_max=r_commit_max,
                 r_setup_max=r_setup_max,
                 is_nl=is_nl,
+                clause_delimited=clause_delimited,
+                clause_min_comma=clause_min_comma,
             )
             if chunks or keep_empty:
                 self.items.append((chunks, modes, ex))
@@ -112,6 +116,8 @@ def evaluate_peak_dual_ceiling(
         r_setup_max=int(codec.cfg.r_setup_max),
         is_nl=bool(codec.cfg.surprisal_is_nl),
         keep_empty=True,
+        clause_delimited=bool(getattr(codec.cfg, "clause_delimited", False)),
+        clause_min_comma=int(getattr(codec.cfg, "clause_min_comma", 12)),
     )
     loader = DataLoader(ds, batch_size=batch_size, shuffle=False, collate_fn=collate_peak_dual)
     pad_id = tokenizer.pad_token_id if tokenizer.pad_token_id is not None else 0
@@ -189,10 +195,85 @@ def build_argparser():
     p.add_argument("--mode-loss-weight", type=float, default=0.1)
     p.add_argument("--gate-threshold", type=float, default=0.95)
     p.add_argument("--allow-gate-fail", action="store_true")
+    p.add_argument("--clause-delimited", action="store_true")
+    p.add_argument("--clause-min-comma", type=int, default=12)
+    p.add_argument("--calibrate-only", action="store_true")
     p.add_argument("--seed", type=int, default=0)
     p.add_argument("--log-every", type=int, default=50)
     p.add_argument("--out-dir", required=True)
     return p
+
+
+def log_calibration_sanity(
+    examples: Sequence[GSM8KExample],
+    peak_store: PeakDualChunkStore,
+    tokenizer,
+    tau_tail: float,
+    tau_setup: float,
+    r_min: int,
+    r_commit_max: int,
+    r_setup_max: int,
+    is_nl: bool,
+    clause_delimited: bool,
+    clause_min_comma: int,
+    n_print: int = 5,
+) -> Dict[str, object]:
+    """Audit dev split segmentation stats (zero >r_setup_max overflow, 0 step crossing) and print sample traces."""
+    tot_chunks = 0
+    max_len = 0
+    overflows = 0
+    step_crossings = 0
+    commit_cnt = 0
+    sample_traces = []
+    for idx, ex in enumerate(examples):
+        c_ids, spans, chunks, modes, step_cuts, _ = peak_store.get_spans_chunks_modes(
+            ex.prompt,
+            ex.steps,
+            tokenizer=tokenizer,
+            tau_tail=tau_tail,
+            tau_setup=tau_setup,
+            r_min=r_min,
+            r_commit_max=r_commit_max,
+            r_setup_max=r_setup_max,
+            is_nl=is_nl,
+            clause_delimited=clause_delimited,
+            clause_min_comma=clause_min_comma,
+        )
+        tot_chunks += len(spans)
+        for (sa, sb), m in zip(spans, modes):
+            L = sb - sa
+            if L > max_len:
+                max_len = L
+            if L > r_setup_max:
+                overflows += 1
+            if any(sa < sc < sb for sc in step_cuts):
+                step_crossings += 1
+            if m == MODE_COMMIT:
+                commit_cnt += 1
+        if idx < n_print:
+            parts = []
+            for (sa, sb), m in zip(spans, modes):
+                tag = "C" if m == MODE_COMMIT else "S"
+                parts.append(f"[{tag}:{sb - sa}] {tokenizer.decode(c_ids[sa:sb])!r}")
+            sample_traces.append({"idx": idx, "n_chunks": len(spans), "formatted": " | ".join(parts)})
+    n_ex = max(1, len(examples))
+    stats = {
+        "n_examples": len(examples),
+        "mean_latents": tot_chunks / n_ex,
+        "max_chunk_len": max_len,
+        "overflow_gt_r_setup": overflows,
+        "step_crossings": step_crossings,
+        "step_crossing_rate": step_crossings / max(1, tot_chunks),
+        "commit_fraction": commit_cnt / max(1, tot_chunks),
+    }
+    print(
+        f"[peak_dual_cal] n={len(examples)} | #L={stats['mean_latents']:.3f} | max_len={max_len} "
+        f"| overflow(>{r_setup_max})={overflows} | step_cross={step_crossings} | commit_frac={stats['commit_fraction']*100:.1f}%",
+        flush=True,
+    )
+    for tr in sample_traces:
+        print(f"  [dev trace {tr['idx']} (#L={tr['n_chunks']})] {tr['formatted']}", flush=True)
+    return {**stats, "sample_traces": sample_traces}
 
 
 def main(argv=None):
@@ -274,15 +355,53 @@ def main(argv=None):
             r_min=args.r_min,
             r_commit_max=args.r_commit_max,
             r_setup_max=r_setup_max,
+            clause_delimited=args.clause_delimited,
+            clause_min_comma=args.clause_min_comma,
         )
         print(
             f"[peak_dual] Dev calibrated on {args.dataset}: tau_tail={tau_tail:.6f}, tau_setup={tau_setup:.6f}, "
-            f"val_#L={ach_val_l:.3f} (target={target_val_l:.2f}, r_commit={args.r_commit_max}, r_setup={r_setup_max})",
+            f"val_#L={ach_val_l:.3f} (target={target_val_l:.2f}, r_commit={args.r_commit_max}, r_setup={r_setup_max}, "
+            f"K={args.k_pool_queries}, clause_delimited={args.clause_delimited})",
             flush=True,
         )
 
     merged_base = SurprisalChunkStore.merge([stores["train"], stores["validation"], stores["test"]])
     peak_store = PeakDualChunkStore(merged_base)
+
+    if args.clause_delimited or args.calibrate_only:
+        cal_stats = log_calibration_sanity(
+            splits["validation"],
+            peak_store=peak_store,
+            tokenizer=tokenizer,
+            tau_tail=tau_tail,
+            tau_setup=tau_setup,
+            r_min=args.r_min,
+            r_commit_max=args.r_commit_max,
+            r_setup_max=r_setup_max,
+            is_nl=is_nl,
+            clause_delimited=args.clause_delimited,
+            clause_min_comma=args.clause_min_comma,
+            n_print=5,
+        )
+        if args.calibrate_only:
+            (out_dir / "calibration_summary.json").write_text(
+                json.dumps(
+                    {
+                        "dataset": args.dataset,
+                        "r_min": args.r_min,
+                        "r_commit_max": args.r_commit_max,
+                        "r_setup_max": r_setup_max,
+                        "k_pool_queries": args.k_pool_queries,
+                        "clause_delimited": args.clause_delimited,
+                        "clause_min_comma": args.clause_min_comma,
+                        "tau_tail": tau_tail,
+                        "tau_setup": tau_setup,
+                        **cal_stats,
+                    },
+                    indent=2,
+                )
+            )
+            return
 
     train_ds = PeakDualDataset(
         splits["train"],
@@ -295,6 +414,8 @@ def main(argv=None):
         r_setup_max=r_setup_max,
         is_nl=is_nl,
         keep_empty=False,
+        clause_delimited=args.clause_delimited,
+        clause_min_comma=args.clause_min_comma,
     )
     loader = DataLoader(train_ds, batch_size=args.micro_batch_size, shuffle=True, collate_fn=collate_peak_dual, drop_last=True)
 
@@ -339,6 +460,8 @@ def main(argv=None):
         surprisal_tau_setup=tau_setup,
         surprisal_is_nl=is_nl,
         mode_loss_weight=args.mode_loss_weight,
+        clause_delimited=args.clause_delimited,
+        clause_min_comma=args.clause_min_comma,
     )
     codec = PeakDualLatentCodec(_build_lora_llm(), _build_lora_llm(), cfg).to(device)
     optimizer = torch.optim.AdamW(codec.parameters(), lr=args.lr, weight_decay=0.01)
@@ -395,6 +518,9 @@ def main(argv=None):
         "r_min": args.r_min,
         "r_commit_max": args.r_commit_max,
         "r_setup_max": r_setup_max,
+        "k_pool_queries": cfg.k_pool_queries,
+        "clause_delimited": cfg.clause_delimited,
+        "clause_min_comma": cfg.clause_min_comma,
         "tau_tail": tau_tail,
         "tau_setup": tau_setup,
         "d_z": cfg.d_z,

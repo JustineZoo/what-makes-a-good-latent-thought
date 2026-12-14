@@ -4,6 +4,7 @@ from __future__ import annotations
 import argparse
 import json
 import math
+import os
 import random
 import time
 from pathlib import Path
@@ -66,6 +67,9 @@ def main(argv=None):
     base_dtype = amp_dtype if device.type == "cuda" else torch.float32
 
     out_dir = Path(args.out_dir)
+    assert os.path.realpath(str(out_dir)) != os.path.realpath(str(Path(args.codec_ckpt).parent)), (
+        f"Safety lock violated: out_dir ({out_dir}) must differ from codec_ckpt parent"
+    )
     out_dir.mkdir(parents=True, exist_ok=True)
     if args.resume and should_skip_completed(out_dir):
         print(f"[resume] {out_dir}/summary.txt already exists; skipping completed run.")

@@ -340,6 +340,9 @@ def main(argv=None):
     args = build_argparser().parse_args(argv)
     init_dir = Path(args.init_dir)
     out_dir = Path(args.out_dir)
+    assert os.path.realpath(str(out_dir)) != os.path.realpath(str(init_dir)), (
+        f"Safety lock violated: out_dir ({out_dir}) must differ from init_dir ({init_dir})"
+    )
     validate_distinct_out_dir(init_dir, out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
 

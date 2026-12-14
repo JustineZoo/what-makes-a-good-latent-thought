@@ -38,6 +38,8 @@ class PeakDualCodecConfig:
     surprisal_tau_setup: float = 37.0
     surprisal_is_nl: bool = False
     mode_loss_weight: float = 0.1
+    clause_delimited: bool = False
+    clause_min_comma: int = 12
 
 
 class PeakDualLatentCodec(nn.Module):
@@ -301,6 +303,8 @@ class PeakDualCodecTargetCoLaR(CodecTargetCoLaR):
         r_commit = int(self.codec.cfg.r_commit_max)
         r_setup = int(self.codec.cfg.r_setup_max)
         is_nl = bool(self.codec.cfg.surprisal_is_nl)
+        clause_delimited = bool(getattr(self.codec.cfg, "clause_delimited", False))
+        clause_min_comma = int(getattr(self.codec.cfg, "clause_min_comma", 12))
 
         chunk_id_lists: List[List[List[int]]] = []
         for b, s in enumerate(steps_list):
@@ -316,6 +320,8 @@ class PeakDualCodecTargetCoLaR(CodecTargetCoLaR):
                 r_commit_max=r_commit,
                 r_setup_max=r_setup,
                 is_nl=is_nl,
+                clause_delimited=clause_delimited,
+                clause_min_comma=clause_min_comma,
             )
             chunk_id_lists.append(chs)
 

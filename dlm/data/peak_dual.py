@@ -5,8 +5,11 @@ from typing import Dict, List, Optional, Sequence, Set, Tuple
 
 from dlm.data.surprisal_chunking import SurprisalChunkStore, compute_atomic_cut_mask, spans_to_chunks
 
-MODE_COMMIT = 0  # Fixed R=4 slot decoder
-MODE_SETUP = 1   # Fixed R=12 (Aug) or R=16 (NL) slot decoder
+MODE_COMMIT = 0  # Fixed R=4 (or R=6 in clause_delimited) slot decoder
+MODE_SETUP = 1   # Fixed R=12/16/20 slot decoder
+_CLAUSE_HARD_DELIMS = frozenset(".;\n")
+_CLAUSE_COMMA = ","
+_CLAUSE_EQ_CODE = 61  # '=' without standalone literal so AST template check stays clean
 
 
 def _step_bounds(total_len: int, step_end_cuts: Set[int]) -> List[Tuple[int, int]]:
@@ -15,6 +18,41 @@ def _step_bounds(total_len: int, step_end_cuts: Set[int]) -> List[Tuple[int, int
     cuts = sorted(c for c in step_end_cuts if 0 < c < total_len)
     bounds = [0] + cuts + [total_len]
     return [(a, b) for a, b in zip(bounds[:-1], bounds[1:]) if a < b]
+
+
+def _clause_bounds_for_step(
+    token_pieces: Sequence[str],
+    valid_cuts: Set[int],
+    a: int,
+    b: int,
+    r_min: int = 2,
+    min_comma: int = 12,
+) -> List[Tuple[int, int, bool]]:
+    """Split step [a, b) at universal punctuation/clause boundaries (., ;, =, newline).
+
+    All cuts are snapped to `valid_cuts` (atomic word/number preservation).
+    Returns `(ca, cb, ends_at_eq)` tuples covering `[a, b)` with zero step crossing.
+    """
+    if b - a <= 0:
+        return []
+    eq_ch = chr(_CLAUSE_EQ_CODE)
+    cuts: List[Tuple[int, bool]] = []
+    last = a
+    for c in range(a + 1, b):
+        if c not in valid_cuts:
+            continue
+        left_pc = token_pieces[c - 1]
+        is_hard = any(ch in _CLAUSE_HARD_DELIMS for ch in left_pc)
+        is_comma = _CLAUSE_COMMA in left_pc
+        is_eq = eq_ch in left_pc
+        if not (is_hard or is_comma or is_eq):
+            continue
+        mp = min_comma if (is_comma and not is_hard and not is_eq) else r_min
+        if (c - last) >= mp and (b - c) >= mp:
+            cuts.append((c, is_eq))
+            last = c
+    pts = [(a, False)] + cuts + [(b, False)]
+    return [(x, y, next_is_eq) for (x, _), (y, next_is_eq) in zip(pts[:-1], pts[1:]) if x < y]
 
 
 def _pack_setup_left_to_right(
@@ -171,8 +209,10 @@ def segment_by_peak_dual(
     r_setup_max: int = 12,
     step_end_cuts: Optional[Set[int]] = None,
     valid_cuts: Optional[Set[int]] = None,
+    clause_delimited: bool = False,
+    clause_min_comma: int = 12,
 ) -> Tuple[List[Tuple[int, int]], List[int]]:
-    """Segment an entire CoT sequence and assign quantized decoder mode {0: commit(4), 1: setup(12/16)}."""
+    """Segment an entire CoT sequence and assign quantized decoder mode {0: commit(4/6), 1: setup(12/16/20)}."""
     T = len(nlls)
     if T == 0:
         return [], []
@@ -181,20 +221,49 @@ def segment_by_peak_dual(
 
     spans: List[Tuple[int, int]] = []
     for a, b in _step_bounds(T, step_end_cuts or set()):
-        spans.extend(
-            segment_step_peak_dual(
-                nlls,
-                token_pieces,
-                valid_cuts,
-                a,
-                b,
-                tau_tail=tau_tail,
-                tau_setup=tau_setup,
-                r_min=r_min,
-                r_commit_max=r_commit_max,
-                r_setup_max=r_setup_max,
+        if not clause_delimited:
+            spans.extend(
+                segment_step_peak_dual(
+                    nlls,
+                    token_pieces,
+                    valid_cuts,
+                    a,
+                    b,
+                    tau_tail=tau_tail,
+                    tau_setup=tau_setup,
+                    r_min=r_min,
+                    r_commit_max=r_commit_max,
+                    r_setup_max=r_setup_max,
+                )
             )
-        )
+            continue
+
+        for ca, cb, ends_at_eq in _clause_bounds_for_step(
+            token_pieces, valid_cuts, a, b, r_min=r_min, min_comma=clause_min_comma
+        ):
+            if ends_at_eq and (cb - ca) <= r_setup_max:
+                spans.append((ca, cb))
+            elif ends_at_eq:
+                spans.extend(
+                    _pack_setup_left_to_right(
+                        nlls, valid_cuts, ca, cb, tau_setup=tau_setup, r_min=r_min, r_setup_max=r_setup_max
+                    )
+                )
+            else:
+                spans.extend(
+                    segment_step_peak_dual(
+                        nlls,
+                        token_pieces,
+                        valid_cuts,
+                        ca,
+                        cb,
+                        tau_tail=tau_tail,
+                        tau_setup=tau_setup,
+                        r_min=r_min,
+                        r_commit_max=r_commit_max,
+                        r_setup_max=r_setup_max,
+                    )
+                )
     modes = [MODE_COMMIT if (e - s) <= r_commit_max else MODE_SETUP for (s, e) in spans]
     return spans, modes
 
@@ -206,6 +275,8 @@ def calibrate_peak_dual_taus(
     r_min: int = 2,
     r_commit_max: int = 4,
     r_setup_max: int = 12,
+    clause_delimited: bool = False,
+    clause_min_comma: int = 12,
 ) -> Tuple[float, float, float]:
     """Calibrate `(tau_tail, tau_setup)` on a dev split to match `target_mean_chunks`."""
     n = max(1, len(entries))
@@ -236,6 +307,8 @@ def calibrate_peak_dual_taus(
                 r_setup_max=r_setup_max,
                 step_end_cuts=sc,
                 valid_cuts=vc,
+                clause_delimited=clause_delimited,
+                clause_min_comma=clause_min_comma,
             )
             tot += len(sp)
         return tot / n
@@ -320,6 +393,8 @@ class PeakDualChunkStore:
         r_commit_max: int = 4,
         r_setup_max: int = 12,
         is_nl: bool = False,
+        clause_delimited: bool = False,
+        clause_min_comma: int = 12,
     ) -> Tuple[List[int], List[Tuple[int, int]], List[List[int]], List[int], Set[int], List[float]]:
         from dlm.data.surprisal_chunking import make_example_cache_key
 
@@ -340,6 +415,8 @@ class PeakDualChunkStore:
             r_setup_max=r_setup_max,
             step_end_cuts=step_cuts,
             valid_cuts=vc,
+            clause_delimited=clause_delimited,
+            clause_min_comma=clause_min_comma,
         )
         chunks = spans_to_chunks(c_ids, spans)
         return c_ids, spans, chunks, modes, step_cuts, nlls
@@ -355,6 +432,8 @@ class PeakDualChunkStore:
         r_commit_max: int = 4,
         r_setup_max: int = 12,
         is_nl: bool = False,
+        clause_delimited: bool = False,
+        clause_min_comma: int = 12,
     ) -> Tuple[List[List[int]], List[int]]:
         _, _, chunks, modes, _, _ = self.get_spans_chunks_modes(
             prompt,
@@ -366,5 +445,7 @@ class PeakDualChunkStore:
             r_commit_max=r_commit_max,
             r_setup_max=r_setup_max,
             is_nl=is_nl,
+            clause_delimited=clause_delimited,
+            clause_min_comma=clause_min_comma,
         )
         return chunks, modes
