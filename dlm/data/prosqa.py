@@ -114,8 +114,11 @@ def audit_prosqa_shortcuts(examples: Sequence[ProsQAExample]) -> Dict[str, objec
         # Count occurrences in the premise portion before the final question sentence
         premise = ex.question.rsplit(".", 1)[0].lower()
         counts = [len(re.findall(rf"\b{re.escape(c.lower())}\b", premise)) for c in cands]
-        if counts and max(counts) > 0 and cand_lower[counts.index(max(counts))] == gt_match:
-            freq_hits += 1
+        if counts and max(counts) > 0:
+            m_cnt = max(counts)
+            tied = [cand_lower[i] for i, c in enumerate(counts) if c == m_cnt]
+            if gt_match in tied:
+                freq_hits += 1.0 / len(tied)
 
     chance = chance_sum / n
     first_acc = first_cand_hits / n
@@ -133,3 +136,50 @@ def audit_prosqa_shortcuts(examples: Sequence[ProsQAExample]) -> Dict[str, objec
         "shortcut_gap": max_heuristic - chance,
         "shortcut_free": (max_heuristic - chance) <= 0.05,
     }
+
+
+def check_split_disjointness(
+    splits: Dict[str, Sequence[object]],
+    min_train_unique_ratio: float = 0.95,
+) -> Dict[str, object]:
+    """Compute cross-split normalized-question overlaps and train uniqueness ratio."""
+    def _norm(s: str) -> str:
+        return re.sub(r"\s+", " ", s.strip().lower())
+
+    counts = {k: len(v) for k, v in splits.items()}
+    sets = {k: {_norm(getattr(e, "question")) for e in v} for k, v in splits.items()}
+    unique_counts = {k: len(s) for k, s in sets.items()}
+    overlaps: Dict[str, int] = {}
+    names = list(sets)
+    for i in range(len(names)):
+        for j in range(i + 1, len(names)):
+            a, b = names[i], names[j]
+            overlaps[f"{a}__{b}"] = len(sets[a] & sets[b])
+    train_unique_ratio = (
+        unique_counts["train"] / counts["train"]
+        if "train" in counts and counts["train"] > 0
+        else 1.0
+    )
+    disjoint_ok = all(v == 0 for v in overlaps.values()) and (train_unique_ratio >= min_train_unique_ratio)
+    return {
+        "counts": counts,
+        "unique_counts": unique_counts,
+        "overlaps": overlaps,
+        "train_unique_ratio": train_unique_ratio,
+        "min_train_unique_ratio": min_train_unique_ratio,
+        "disjoint_ok": disjoint_ok,
+    }
+
+
+def assert_disjoint_splits(splits: Dict[str, Sequence[object]], min_train_unique_ratio: float = 0.95) -> None:
+    """Raise ValueError on cross-split question overlap or suspicious train tiling."""
+    report = check_split_disjointness(splits, min_train_unique_ratio=min_train_unique_ratio)
+    for pair, ov in report["overlaps"].items():
+        if ov > 0:
+            a, b = pair.split("__", 1)
+            raise ValueError(f"Split leakage detected: {ov} overlapping questions between {a} and {b}")
+    if "train" in report["counts"] and report["counts"]["train"] > 0:
+        if report["train_unique_ratio"] < min_train_unique_ratio:
+            raise ValueError(
+                f"Suspicious duplicate rate in train: {report['unique_counts']['train']}/{report['counts']['train']} unique"
+            )

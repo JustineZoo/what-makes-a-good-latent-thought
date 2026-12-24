@@ -11,7 +11,7 @@ from .base import Generator
 
 class GRUMemoryBuffer(nn.Module):
     """
-    Parameter-matched dense recurrent baseline (~427k parameters).
+    Dense recurrent baseline (526,848 parameters at d_model=256).
     Carries a single, unfactorized continuous hidden state across emissions.
     """
     def __init__(self, d_model: int = 256):
@@ -37,7 +37,7 @@ class GRUMemoryBuffer(nn.Module):
 
 class EntitySlotBuffer(nn.Module):
     """
-    Maintains explicit coordinate slots for permutation entities (~428k parameters).
+    Maintains explicit coordinate slots for permutation entities (693,509 parameters at d_model=256, n_slots=5).
     Initializes slots dynamically from prompt context and sharpens routing via tau=0.1.
     """
     def __init__(self, d_model: int = 256, n_slots: int = 5, n_heads: int = 4, tau: float = 0.1):

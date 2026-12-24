@@ -198,8 +198,15 @@ class LLMLatentCodec(nn.Module):
         logvar = self.to_logvar(pooled.to(self.to_logvar.weight.dtype)).float().clamp(-8.0, 8.0)
         std = torch.exp(0.5 * logvar)
         z = mu + std * torch.randn_like(std) if self.training else mu
+        # Mask empty [] chunks out of KL and latent outputs to match residual_colar handling.
+        if not active.all():
+            act_f = active.unsqueeze(-1).float()
+            z = z * act_f
+            mu = mu * act_f
         kl_elem = 0.5 * (mu.pow(2) + logvar.exp() - 1.0 - logvar)
-        kl_loss = torch.clamp(kl_elem, min=self.cfg.free_bits).mean()
+        act_kl = kl_elem[active] if active.any() else kl_elem
+        # Per-element mean KL (matches per-dim free_bits clamp; differs from rate.py's sum-over-dims by d_z).
+        kl_loss = torch.clamp(act_kl, min=self.cfg.free_bits).mean()
         zero = torch.tensor(0.0, device=device)
         return z, mu, {"reg_loss": self.cfg.beta * kl_loss, "kl_loss": kl_loss.detach(), "res_ratio": zero}
 

@@ -311,6 +311,7 @@ def run_cot_sft_seed(
                             "question": str(ex.question),
                             "gold": str(ex.answer).strip(),
                             "pred": pred_str,
+                            "pred_text": pred_text,
                             "correct": bool(res.answer_correct),
                         }
                     )

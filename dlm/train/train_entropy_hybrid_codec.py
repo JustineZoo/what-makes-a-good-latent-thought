@@ -359,7 +359,10 @@ def main(argv=None):
                     run_loss, run_rec, log_window = 0.0, 0.0, 0
 
                 if update_step in (snap_1, snap_2):
-                    torch.save({"cfg": asdict(cfg), "state_dict": codec.state_dict()}, out_dir / f"codec_step_{update_step}.pt")
+                    torch.save(
+                        {"cfg": asdict(cfg), "state_dict": codec.state_dict(), "gate_passed": False},
+                        out_dir / f"codec_step_{update_step}.pt",
+                    )
 
     calibrate_entropy_codec_stats(codec, loader, device, amp_dtype)
     dev_metrics = evaluate_entropy_codec_ceiling(codec, tokenizer, splits["validation"], hybrid_store, device, 16, amp_dtype)

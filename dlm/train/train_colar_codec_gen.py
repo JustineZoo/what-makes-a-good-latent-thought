@@ -14,7 +14,7 @@ from torch.utils.data import DataLoader, Dataset
 
 from dlm.data.gsm8k_aug import load_gsm8k_aug_splits, load_gsm8k_nl_splits
 from dlm.data.ood_math import load_ood_math_split
-from dlm.data.prontoqa_nl import load_prontoqa_nl_split
+from dlm.data.prontoqa_nl import assert_disjoint_splits, load_prontoqa_nl_split
 from dlm.data.prosqa import load_prosqa_split
 from dlm.data.surprisal_chunking import SurprisalChunkStore, surprisal_cache_filename
 from dlm.eval.eval_phase2_suite import benchmark_bs1_latency
@@ -317,12 +317,14 @@ def main(argv=None):
             "validation": load_prosqa_split("valid", local_path=args.prosqa_val),
             "test": load_prosqa_split("test", local_path=args.prosqa_test),
         }
+        assert_disjoint_splits(splits)
     elif args.dataset == "prontoqa":
         splits = {
             "train": load_prontoqa_nl_split("train", local_path=args.prontoqa_train),
             "validation": load_prontoqa_nl_split("valid", local_path=args.prontoqa_val),
             "test": load_prontoqa_nl_split("test", local_path=args.prontoqa_test),
         }
+        assert_disjoint_splits(splits)
     elif args.dataset == "gsm8k_nl":
         splits = load_gsm8k_nl_splits(local_dir=args.gsm8k_nl_dir, mode="cot", seed=args.seed)
     else:

@@ -91,3 +91,26 @@ def test_prosqa_full_sentence_audit_and_logic_chunking():
     r_exact = score_prediction(" ".join(examples[0].steps), examples[0].steps, examples[0].answer)
     r_bad = score_prediction("Sally is a wrong.", examples[0].steps, examples[0].answer)
     assert r_exact.step_exact_acc == 1.0 and r_bad.step_exact_acc < 1.0
+
+
+def test_prosqa_tie_breaking_and_disjoint_guard():
+    import pytest
+    from dlm.data.prosqa import assert_disjoint_splits
+
+    recs = [
+        {
+            "question": "A is b. A is c. Is A a b or c?",
+            "steps": ["A is b."],
+            "answer": "b",
+        },
+        {
+            "question": "X is y. X is z. Is X a y or z?",
+            "steps": ["X is z."],
+            "answer": "z",
+        },
+    ]
+    exs = [parse_prosqa_record(r) for r in recs]
+    assert audit_prosqa_shortcuts(exs)["premise_frequency_acc"] == 0.5
+    assert_disjoint_splits({"train": [exs[0]], "test": [exs[1]]})
+    with pytest.raises(ValueError, match="Split leakage"):
+        assert_disjoint_splits({"train": [exs[0]], "test": [exs[0]]})

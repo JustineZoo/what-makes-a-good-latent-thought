@@ -65,7 +65,10 @@ def compute_sched_stop_loss(
     step_lists: Optional[List[List[str]]] = None,
     rng: Optional[random.Random] = None,
 ) -> Dict[str, torch.Tensor]:
-    """Forward pass with scheduled sampling prefix mixing and weighted terminal '###' loss."""
+    """Forward pass with single-step teacher-forced scheduled-sampling prefix mixing and weighted '###' loss.
+
+    Note: replaces latent inputs using single-step TF predictions (not full multi-step autoregressive rollouts).
+    """
     emb_layer = model.llm.get_input_embeddings()
     dtype = emb_layer.weight.dtype
     device = emb_layer.weight.device

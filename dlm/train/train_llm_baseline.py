@@ -13,7 +13,7 @@ import torch
 from torch.utils.data import DataLoader, Dataset
 
 from dlm.data.gsm8k_aug import GSM8KExample, load_gsm8k_aug_splits
-from dlm.data.prontoqa_nl import load_prontoqa_nl_split
+from dlm.data.prontoqa_nl import assert_disjoint_splits, load_prontoqa_nl_split
 from dlm.data.prosqa import load_prosqa_split
 from dlm.eval.gsm8k_metrics import score_prediction, summarize_results
 from dlm.train.resume_utils import (
@@ -70,7 +70,11 @@ def evaluate_split(
     max_new_tokens: int = 160,
     amp_dtype=torch.float16,
     grad_ckpt: bool = True,
+    save_preds_path: str | None = None,
 ) -> Dict[str, object]:
+    import json as _json
+    from dlm.eval.gsm8k_metrics import extract_final_answer
+
     model.eval()
     model.gradient_checkpointing_disable()
     model.config.use_cache = True
@@ -78,6 +82,7 @@ def evaluate_split(
     tokenizer.padding_side = "left"
 
     results = []
+    raw_rows = []
     for start in range(0, len(examples), batch_size):
         chunk = examples[start : start + batch_size]
         prompts = [ex.prompt for ex in chunk]
@@ -93,9 +98,28 @@ def evaluate_split(
                 eos_token_id=tokenizer.eos_token_id,
             )
 
-        for row_ids, ex in zip(gen_ids[:, prompt_len:], chunk):
+        for offset, (row_ids, ex) in enumerate(zip(gen_ids[:, prompt_len:], chunk)):
             pred_text = tokenizer.decode(row_ids, skip_special_tokens=True)
-            results.append(score_prediction(pred_text, ex.steps, ex.answer))
+            sc = score_prediction(pred_text, ex.steps, ex.answer)
+            results.append(sc)
+            if save_preds_path is not None:
+                raw_rows.append(
+                    {
+                        "idx": start + offset,
+                        "question": ex.question,
+                        "gold": ex.answer,
+                        "pred_text": pred_text,
+                        "extracted_pred": extract_final_answer(pred_text),
+                        "answer_correct": bool(sc.answer_correct),
+                        "step_exact_acc": float(sc.step_exact_acc),
+                        "error_type": sc.error_type,
+                    }
+                )
+
+    if save_preds_path is not None:
+        sp = Path(save_preds_path)
+        sp.parent.mkdir(parents=True, exist_ok=True)
+        sp.write_text("".join(_json.dumps(r) + "\n" for r in raw_rows))
 
     tokenizer.padding_side = orig_side
     model.config.use_cache = False
@@ -167,12 +191,14 @@ def main(argv=None):
             "validation": load_prosqa_split("valid", local_path=args.prosqa_val),
             "test": load_prosqa_split("test", local_path=args.prosqa_test),
         }
+        assert_disjoint_splits(splits)
     elif args.dataset == "prontoqa":
         splits = {
             "train": load_prontoqa_nl_split("train", local_path=args.prontoqa_train),
             "validation": load_prontoqa_nl_split("valid", local_path=args.prontoqa_val),
             "test": load_prontoqa_nl_split("test", local_path=args.prontoqa_test),
         }
+        assert_disjoint_splits(splits)
     else:
         splits = load_gsm8k_aug_splits(mode=args.mode, seed=args.seed)
     if args.dataset in ("prosqa", "prontoqa") and args.mode == "no_cot":

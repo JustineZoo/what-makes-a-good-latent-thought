@@ -102,7 +102,19 @@ def eval_baseline_dir(
         if not ood_splits_cache:
             for ods in ("svamp", "gsm_hard", "multiarith"):
                 ood_splits_cache[ods] = load_ood_math_split(ods)
-        ood_res = {ds: evaluate_split(model, tok, exs, device, 32, max_gen, dtype) for ds, exs in ood_splits_cache.items()}
+        ood_res = {
+            ds: evaluate_split(
+                model,
+                tok,
+                exs,
+                device,
+                32,
+                max_gen,
+                dtype,
+                save_preds_path=str(d / f"preds_ood_{ds}.jsonl"),
+            )
+            for ds, exs in ood_splits_cache.items()
+        }
         _atomic_write_text(d / "metrics_ood.json", json.dumps(ood_res, indent=2))
 
     test_200 = _get_splits(splits_cache, ds_name)["test"][:200]

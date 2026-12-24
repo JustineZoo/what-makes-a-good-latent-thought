@@ -150,3 +150,18 @@ def test_chunk_local_codec_isolation_and_colar_target_generator():
     mu_pa, _ = codec_r4.encode_posterior(cot_pad_a, cot_mask)
     mu_pb, _ = codec_r4.encode_posterior(cot_pad_b, cot_mask)
     assert torch.allclose(mu_pa, mu_pb, atol=1e-6)
+
+
+def test_vae_empty_chunk_masked():
+    torch.manual_seed(0)
+    codec = LLMLatentCodec(
+        _tiny_llama(),
+        _tiny_llama(),
+        LLMCodecConfig(model_name="tiny", R=4, d_z=16, max_cot_len=16, chunk_local=True, chunk_local_decode=True),
+    ).eval()
+    z_clean, mu_clean, stats_clean = codec.encode_chunk_list([[10, 11], [12, 13]])
+    z_empty, mu_empty, stats_empty = codec.encode_chunk_list([[10, 11], [], [12, 13]])
+    assert torch.allclose(z_empty[1], torch.zeros_like(z_empty[1]), atol=1e-6)
+    assert torch.allclose(mu_empty[1], torch.zeros_like(mu_empty[1]), atol=1e-6)
+    assert torch.allclose(mu_empty[[0, 2]], mu_clean, atol=1e-6)
+    assert torch.allclose(stats_empty["kl_loss"], stats_clean["kl_loss"], atol=1e-6)

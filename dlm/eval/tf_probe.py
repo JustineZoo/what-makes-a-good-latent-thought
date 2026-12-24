@@ -40,7 +40,10 @@ def probe(path: str, depth: int, n: int, device, seed: int = 31415):
     # teacher-forced hidden states aligned to each target position (fit_step's alignment)
     bos = gen.bos.expand(B, 1, d)
     seq = torch.cat([cond, bos, target[:, :-1]], dim=1)
-    h = gen._hidden(seq)[:, -mt:, :]
+    if getattr(gen, "two_pass", False):
+        h = gen._hidden_two_pass_train(seq, mc=cond.shape[1], mt=mt)
+    else:
+        h = gen._hidden(seq)[:, -mt:, :]
     if getattr(gen, "use_slot_buffer", False):
         slots = gen.slot_buffer.init_slots(cond)
         h_cond = []

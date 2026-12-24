@@ -81,3 +81,18 @@ def test_logic_step_decodability_adjectives_and_negation():
     assert flipped["valid_pred_steps"] == 3
     assert flipped["value_matches"] == 2
     assert flipped["all_steps_value_match"] is False
+
+
+def test_final_hash_regex_without_dollar():
+    assert extract_final_answer("<<2+2=4>>\n#### 18") == 18.0
+    assert extract_final_answer("<<2+2=4>>\n#### -4") == -4.0
+    assert extract_final_answer("<<2+2=4>>\n#### +4") == 4.0
+    assert extract_final_answer("<<2+2=4>>\n#### $18") == 18.0
+    assert extract_final_answer("<<2+2=4>>\n#### -$18") == -18.0
+    assert extract_final_answer("<<2+2=4>>\n#### $-18") == -18.0
+    assert extract_final_answer("<<1000+234=1234>>\n#### 1,234.50") == 1234.5
+    assert extract_final_answer("#### .5") == 0.5
+    assert extract_final_answer("#### -.5") == -0.5
+    assert extract_final_answer("<<2+2=4>> #### 4\n#### 18") == 18.0
+    assert extract_final_answer("#### 18\n####") == 18.0
+    assert score_prediction("<<2+2=4>>\n#### 18", ["<<2+2=4>>"], "18").answer_correct is True

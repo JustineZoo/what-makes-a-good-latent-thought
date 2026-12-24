@@ -21,7 +21,7 @@ from torch.utils.data import DataLoader, Dataset
 
 from dlm.data.gsm8k_aug import GSM8KExample, load_gsm8k_aug_splits, load_gsm8k_nl_splits
 from dlm.data.ood_math import load_ood_math_split
-from dlm.data.prontoqa_nl import load_prontoqa_nl_split
+from dlm.data.prontoqa_nl import assert_disjoint_splits, load_prontoqa_nl_split
 from dlm.data.prosqa import load_prosqa_split
 from dlm.data.surprisal_chunking import (
     SurprisalChunkStore,
@@ -490,12 +490,14 @@ def main():
             "validation": load_prosqa_split("valid", local_path=args.prosqa_val),
             "test": load_prosqa_split("test", local_path=args.prosqa_test),
         }
+        assert_disjoint_splits(splits)
     elif args.dataset == "prontoqa":
         splits = {
             "train": load_prontoqa_nl_split("train", local_path=args.prontoqa_train),
             "validation": load_prontoqa_nl_split("valid", local_path=args.prontoqa_val),
             "test": load_prontoqa_nl_split("test", local_path=args.prontoqa_test),
         }
+        assert_disjoint_splits(splits)
     elif args.dataset == "gsm8k_nl":
         splits = load_gsm8k_nl_splits(local_dir=args.gsm8k_nl_dir, mode="cot", seed=args.seed)
     else:
@@ -551,6 +553,8 @@ def main():
 
         for epoch in range(start_epoch, args.epochs + 1):
             for micro_idx, batch in enumerate(loader, start=1):
+                # Historical key name kept for resume_latest.pt compatibility; tracks examples seen
+                # (true token count is computed by eval_phase2_suite.estimate_colar_tokens_seen).
                 tokens_seen += len(batch["question"])
                 prompts = [ex.prompt for ex in batch["example"]]
                 step_lists = [ex.steps for ex in batch["example"]]
@@ -672,6 +676,7 @@ def main():
         ds_res["updates"] = update_step
         ds_res["batch_size"] = args.batch_size
         ds_res["tokens_seen"] = tokens_seen
+        ds_res["examples_seen"] = tokens_seen
         (out_dir / f"metrics_{args.dataset}.json").write_text(json.dumps(ds_res, indent=2))
         eff_line = ""
         if args.run_bs1_eff:
@@ -714,6 +719,7 @@ def main():
         gsm8k_res["updates"] = update_step
         gsm8k_res["batch_size"] = args.batch_size
         gsm8k_res["tokens_seen"] = tokens_seen
+        gsm8k_res["examples_seen"] = tokens_seen
         (out_dir / "metrics_gsm8k.json").write_text(json.dumps(gsm8k_res, indent=2))
 
     eff_line = ""

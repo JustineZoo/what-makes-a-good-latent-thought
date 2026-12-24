@@ -11,7 +11,7 @@ from typing import Dict, List, Optional, Sequence, Tuple
 _STEP_RE = re.compile(r"(?:<<|«)\s*([^<>«»=]+?)\s*=\s*([^<>«»]+?)\s*(?:>>|»)")
 _TEXT_STEP_RE = re.compile(r"[^.?!\n]+[.?!]?")
 _LOGIC_TAIL_RE = re.compile(r"\b(?:is|are)\s+(not\s+)?(?:(?:a|an|the)\s+)?([^\s.?!]+)", re.I)
-_FINAL_HASH_RE = re.compile(r"####\s*((?:[-+]?\$|\$[-+]?)\d[\d,]*(?:\.\d+)?)")
+_FINAL_HASH_RE = re.compile(r"####\s*((?:[-+]?\$|\$[-+]?|[-+])?(?:\d[\d,]*(?:\.\d+)?|\.\d+))")
 _FINAL_HASH_TEXT_RE = re.compile(r"####\s*([^\n\r]+)")
 _NUM_RE = re.compile(r"[-+]?\d[\d,]*(?:\.\d+)?")
 
@@ -93,9 +93,9 @@ def extract_steps(text_or_steps: str | Sequence[str]) -> List[Tuple[str, str, Op
 
 def extract_final_answer(text: str) -> Optional[float]:
     """Extract final numeric answer after '####', falling back to last step/number."""
-    m = _FINAL_HASH_RE.search(text)
-    if m:
-        return parse_number(m.group(1))
+    matches = _FINAL_HASH_RE.findall(text)
+    if matches:
+        return parse_number(matches[-1])
     steps = extract_steps(text)
     if steps and steps[-1][2] is not None:
         return steps[-1][2]

@@ -83,3 +83,72 @@ def test_prontoqa_nl_parse_load_audit_and_scoring(tmp_path):
     leaked_audit = audit_prontoqa_nl_shortcuts(leaked)
     assert leaked_audit["predicate_mention_acc"] == 1.0
     assert leaked_audit["shortcut_free"] is False
+
+
+def test_prontoqa_nl_disjoint_and_tiling_guard(tmp_path):
+    import pytest
+    from dlm.data.prontoqa_nl import assert_disjoint_splits, check_split_disjointness
+
+    def _rec(i: int, ans: str = "True"):
+        return {
+            "question": f"Every alpha{i} is a beta{i}. Entity{i} is a alpha{i}. True or false: Entity{i} is a beta{i}.",
+            "steps": [f"Entity{i} is a alpha{i}. Every alpha{i} is a beta{i}."],
+            "answer": ans,
+        }
+
+    clean = {
+        "train": [parse_prontoqa_nl_record(_rec(i)) for i in range(20)],
+        "valid": [parse_prontoqa_nl_record(_rec(i)) for i in range(20, 25)],
+        "test": [parse_prontoqa_nl_record(_rec(i)) for i in range(25, 30)],
+    }
+    assert check_split_disjointness(clean)["disjoint_ok"] is True
+    assert_disjoint_splits(clean)
+
+    # Cross-split overlap must fail
+    overlap = {
+        "train": clean["train"],
+        "valid": clean["valid"],
+        "test": [clean["train"][0]] + clean["test"][1:],
+    }
+    with pytest.raises(ValueError, match="Split leakage"):
+        assert_disjoint_splits(overlap)
+
+    # Verbatim tiling of train must fail uniqueness check
+    tiled = {
+        "train": [clean["train"][i % 5] for i in range(20)],
+        "valid": clean["valid"],
+        "test": clean["test"],
+    }
+    with pytest.raises(ValueError, match="Suspicious duplicate rate"):
+        assert_disjoint_splits(tiled)
+
+    # CLI audit script must exit non-zero on overlapping splits and 0 on clean disjoint splits
+    import subprocess, sys
+    def _write_split_dir(d, sp_dict):
+        d.mkdir(parents=True, exist_ok=True)
+        for name, exs in sp_dict.items():
+            (d / f"prontoqa_{name}.json").write_text(
+                json.dumps([{"question": e.question, "steps": e.steps, "answer": e.answer} for e in exs])
+            )
+
+    clean_bal = {
+        "train": [parse_prontoqa_nl_record(_rec(i, "True" if i % 2 == 0 else "False")) for i in range(20)],
+        "valid": [parse_prontoqa_nl_record(_rec(i, "True" if i % 2 == 0 else "False")) for i in range(20, 24)],
+        "test": [parse_prontoqa_nl_record(_rec(i, "True" if i % 2 == 0 else "False")) for i in range(24, 30)],
+    }
+    cdir = tmp_path / "clean_ds"
+    _write_split_dir(cdir, clean_bal)
+    r_ok = subprocess.run(
+        [sys.executable, "-m", "scripts.audit_prontoqa_shortcut", "--split", "test", "--local-path", str(cdir / "prontoqa_test.json"), "--out", str(tmp_path / "ok.txt")],
+        capture_output=True, text=True,
+    )
+    assert r_ok.returncode == 0, r_ok.stderr + r_ok.stdout
+
+    ldir = tmp_path / "leak_ds"
+    _write_split_dir(ldir, overlap)
+    r_bad = subprocess.run(
+        [sys.executable, "-m", "scripts.audit_prontoqa_shortcut", "--split", "test", "--local-path", str(ldir / "prontoqa_test.json"), "--out", str(tmp_path / "bad.txt")],
+        capture_output=True, text=True,
+    )
+    assert r_bad.returncode != 0
+    assert "FAIL" in r_bad.stdout

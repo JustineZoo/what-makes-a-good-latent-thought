@@ -55,3 +55,33 @@ def test_concept_ar_two_pass_non_leaking_and_aligned():
     loss.backward()
     out = gen.eval().sample(cond, n_target=3)
     assert out.shape == (1, 3, 32)
+
+
+def test_tf_probe_supports_two_pass(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    import dlm.eval.tf_probe as tf_probe
+
+    torch.manual_seed(0)
+    gen = ConceptAR(d_concept=32, n_layers=2, n_heads=4, max_concepts=16, two_pass=True).eval()
+
+    class _FakeAE:
+        R = 1
+        def encode(self, x, sample=False):
+            return torch.randn(x.shape[0], x.shape[1], 32)
+        def decode(self, z, out_len):
+            return torch.randn(z.shape[0], out_len, 10)
+
+    class _FakeTask:
+        n = 1
+        answer_len = 3
+        def sample(self, n, depth, rng):
+            import numpy as np
+            return SimpleNamespace(
+                prompt=np.zeros((n, 4), dtype=np.int64),
+                answer=np.zeros((n, 3), dtype=np.int64),
+            )
+
+    monkeypatch.setattr(tf_probe, "load_generator", lambda path, device: (gen, _FakeAE(), _FakeAE(), {}))
+    monkeypatch.setattr(tf_probe, "_task_from_meta", lambda ckpt: _FakeTask())
+    res = tf_probe.probe("dummy.pt", depth=2, n=2, device=torch.device("cpu"))
+    assert res["m_answer"] == 3 and len(res["per_span"]) == 3

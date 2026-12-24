@@ -15,7 +15,7 @@ from torch.utils.data import DataLoader, Dataset
 
 from dlm.data.chunking import build_codec_chunks
 from dlm.data.gsm8k_aug import GSM8KExample, load_gsm8k_aug_splits, load_gsm8k_nl_splits
-from dlm.data.prontoqa_nl import load_prontoqa_nl_split
+from dlm.data.prontoqa_nl import assert_disjoint_splits, load_prontoqa_nl_split
 from dlm.data.prosqa import load_prosqa_split
 from dlm.data.surprisal_chunking import (
     SurprisalChunkStore,
@@ -374,12 +374,14 @@ def main(argv=None):
             "validation": load_prosqa_split("valid", local_path=args.prosqa_val),
             "test": load_prosqa_split("test", local_path=args.prosqa_test),
         }
+        assert_disjoint_splits(splits)
     elif args.dataset == "prontoqa":
         splits = {
             "train": load_prontoqa_nl_split("train", local_path=args.prontoqa_train),
             "validation": load_prontoqa_nl_split("valid", local_path=args.prontoqa_val),
             "test": load_prontoqa_nl_split("test", local_path=args.prontoqa_test),
         }
+        assert_disjoint_splits(splits)
     elif args.dataset == "gsm8k_nl":
         splits = load_gsm8k_nl_splits(local_dir=args.gsm8k_nl_dir, mode="cot", seed=args.seed)
     else:
@@ -612,7 +614,10 @@ def main(argv=None):
                     run_loss, run_rec, run_res, log_window = 0.0, 0.0, 0.0, 0
 
                 if update_step in (snap_1, snap_2):
-                    torch.save({"cfg": asdict(cfg), "state_dict": codec.state_dict()}, out_dir / f"codec_step_{update_step}.pt")
+                    torch.save(
+                        {"cfg": asdict(cfg), "state_dict": codec.state_dict(), "gate_passed": False},
+                        out_dir / f"codec_step_{update_step}.pt",
+                    )
 
     if use_chunk_local_decode:
         calibrate_chunk_local_stats(codec, loader, device, amp_dtype)

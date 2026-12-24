@@ -516,7 +516,10 @@ def main(argv=None):
                     run_loss, run_rec, run_macc, log_window = 0.0, 0.0, 0.0, 0
 
                 if update_step in (snap_1, snap_2):
-                    torch.save({"cfg": asdict(cfg), "state_dict": codec.state_dict()}, out_dir / f"codec_step_{update_step}.pt")
+                    torch.save(
+                        {"cfg": asdict(cfg), "state_dict": codec.state_dict(), "gate_passed": False},
+                        out_dir / f"codec_step_{update_step}.pt",
+                    )
 
         if args.resume or args.max_run_minutes > 0:
             save_epoch_resume(resume_path, codec, trainable_names, optimizer, scaler, epoch, update_step, tokens_seen)
