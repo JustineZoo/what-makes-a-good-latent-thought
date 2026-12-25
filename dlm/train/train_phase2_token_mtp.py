@@ -116,7 +116,7 @@ def evaluate_phase2_token_mtp(
 
         for ex, p_str in zip(batch["example"], pred_strs):
             ans_extracted = _extract_answer_str(p_str)
-            res = score_prediction(f"#### {ans_extracted}", ex.steps, ex.answer)
+            res = score_prediction(f"#### {ans_extracted}", ex.steps, ex.answer, answer_only=True)
             all_res.append(res)
             if len(raw_samples) < 5:
                 raw_samples.append(

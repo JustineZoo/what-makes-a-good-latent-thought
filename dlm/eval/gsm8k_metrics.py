@@ -111,7 +111,7 @@ class TraceEvalResult:
     n_gold_steps: int
     n_pred_steps: int
     first_error_pos: int      # 0-indexed first failing step, or -1 if all gold steps match
-    error_type: str           # 'none' | 'arithmetic_error' | 'wrong_operand' | 'malformed_step'
+    error_type: str           # 'none' | 'arithmetic_error' | 'wrong_operand' | 'malformed_step' | 'wrong_answer'
 
 
 def _split_clean_sentences(steps_or_text: Sequence[str] | str) -> List[str]:
@@ -127,11 +127,9 @@ def score_prediction(
     pred_text: str,
     gold_steps: Sequence[str],
     gold_answer: str,
+    answer_only: bool = False,
 ) -> TraceEvalResult:
     """Evaluate one generated trace against gold <<expr=value>> steps and final answer."""
-    gold_parsed = extract_steps(gold_steps)
-    pred_parsed = extract_steps(pred_text)
-
     gold_ans_val = parse_number(gold_answer)
     if gold_ans_val is not None:
         pred_ans_val = extract_final_answer(pred_text)
@@ -147,6 +145,20 @@ def score_prediction(
         else:
             words = [w.strip(".,;:?!'\"()[]{}").lower() for w in pred_text.split() if w.strip()]
             answer_correct = bool(words and words[-1] == gold_clean)
+
+    if answer_only:
+        return TraceEvalResult(
+            answer_correct=answer_correct,
+            step_exact_acc=1.0 if answer_correct else 0.0,
+            arithmetic_consistency=1.0 if answer_correct else 0.0,
+            n_gold_steps=0,
+            n_pred_steps=0,
+            first_error_pos=-1 if answer_correct else 0,
+            error_type="none" if answer_correct else "wrong_answer",
+        )
+
+    gold_parsed = extract_steps(gold_steps)
+    pred_parsed = extract_steps(pred_text)
 
     # Arithmetic consistency across all emitted steps: does expr evaluate to value?
     if pred_parsed:

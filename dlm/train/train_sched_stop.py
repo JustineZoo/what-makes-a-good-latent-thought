@@ -247,7 +247,7 @@ def evaluate_stop_horizon_breakdown(
             n_gold = len(gold_chunks)
             n_pred = n_lat_list[b]
             ans_extracted = extract_colar_pred_answer(pred_strs[b])
-            res = score_prediction(f"#### {ans_extracted}", ex.steps, ex.answer)
+            res = score_prediction(f"#### {ans_extracted}", ex.steps, ex.answer, answer_only=True)
             records.append(
                 {
                     "n_gold": n_gold,

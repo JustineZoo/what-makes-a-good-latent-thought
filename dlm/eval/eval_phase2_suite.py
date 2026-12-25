@@ -133,7 +133,7 @@ def eval_colar_with_kv(
         kv_lens.extend(int(x) for x in kv_cot.cpu().tolist())
         for ex, p_str in zip(batch["example"], pred_strs):
             ans_extracted = _extract_answer_str(p_str)
-            all_res.append(score_prediction(f"#### {ans_extracted}", ex.steps, ex.answer))
+            all_res.append(score_prediction(f"#### {ans_extracted}", ex.steps, ex.answer, answer_only=True))
 
     elapsed = time.perf_counter() - t0
     summary = summarize_results(all_res)

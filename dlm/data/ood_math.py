@@ -1,8 +1,8 @@
 """Phase 2d: Out-of-distribution final-answer math loaders (SVAMP, GSM-Hard, MultiArith)."""
 from __future__ import annotations
 
+from decimal import Decimal, InvalidOperation
 import json
-import re
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
@@ -16,16 +16,23 @@ _DATASET_SPECS: Dict[str, Tuple[str, str]] = {
 
 
 def _clean_numeric_answer(raw: object) -> str:
+    if isinstance(raw, bool):
+        return str(raw)
     s = str(raw).strip().replace(",", "").replace("$", "")
+    if not s:
+        return ""
     try:
-        val = float(s)
-        if val.is_integer():
-            return str(int(val))
-        if 1e-4 <= abs(val) < 1e15:
-            return f"{val:.6f}".rstrip("0").rstrip(".")
-        return f"{val:.12g}"
-    except ValueError:
+        d = Decimal(s)
+    except InvalidOperation:
         return s
+    if not d.is_finite() or (d != 0 and abs(d.adjusted()) > 200):
+        return s
+    out = format(d, "f")
+    if "." in out:
+        out = out.rstrip("0").rstrip(".")
+    if out in ("", "-0"):
+        return "0"
+    return out
 
 
 def _normalize_record(rec: Dict[str, object], dataset_name: str) -> Optional[GSM8KExample]:

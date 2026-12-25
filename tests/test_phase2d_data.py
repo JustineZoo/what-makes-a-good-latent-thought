@@ -114,3 +114,63 @@ def test_prosqa_tie_breaking_and_disjoint_guard():
     assert_disjoint_splits({"train": [exs[0]], "test": [exs[1]]})
     with pytest.raises(ValueError, match="Split leakage"):
         assert_disjoint_splits({"train": [exs[0]], "test": [exs[0]]})
+
+
+def test_clean_numeric_answer_exact_decimal():
+    from dlm.data.ood_math import _clean_numeric_answer
+
+    cases = [
+        (0.0016791648, "0.0016791648"),
+        (5.3333333333, "5.3333333333"),
+        (388.8315555556, "388.8315555556"),
+        (2.0107e-06, "0.0000020107"),
+        (123456789012345678, "123456789012345678"),
+        (-0.0016791648, "-0.0016791648"),
+        ("$1,234.50", "1234.5"),
+        ("$1,234.00", "1234"),
+        (-0.0, "0"),
+        ("-0.00", "0"),
+        ("NaN", "NaN"),
+        ("Infinity", "Infinity"),
+        (True, "True"),
+        ("2.0107e-06", "0.0000020107"),
+    ]
+    for raw, expected in cases:
+        got = _clean_numeric_answer(raw)
+        assert got == expected, f"{raw!r} -> {got!r} != {expected!r}"
+        assert "e" not in got.lower() or expected.lower() in ("nan", "infinity", "true")
+
+
+def test_prosqa_shortcut_cli_exits_nonzero_on_shortcut_fail(tmp_path: Path):
+    import subprocess
+    import sys
+
+    # All examples have gold == first candidate -> disjoint_ok=True, shortcut_free=False
+    def _rec(i: int):
+        return {
+            "question": f"Every a{i} is b{i}. Entity{i} is a{i}. Is Entity{i} a b{i} or c{i}?",
+            "steps": [f"Entity{i} is a{i}.", f"Entity{i} is b{i}."],
+            "answer": f"b{i}",
+        }
+
+    ds = tmp_path / "prosqa_biased"
+    ds.mkdir()
+    (ds / "prosqa_train.json").write_text(json.dumps([_rec(i) for i in range(10)]))
+    (ds / "prosqa_test.json").write_text(json.dumps([_rec(i) for i in range(10, 20)]))
+    r = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "scripts.audit_prosqa_shortcut",
+            "--split",
+            "test",
+            "--local-path",
+            str(ds / "prosqa_test.json"),
+            "--out",
+            str(tmp_path / "out.txt"),
+        ],
+        capture_output=True,
+        text=True,
+    )
+    assert r.returncode != 0
+    assert "FAIL" in r.stdout

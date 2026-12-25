@@ -1,5 +1,7 @@
 # What Makes a Good Latent Thought for Reasoning?
 
+> **Status notice (stale since 2026-12-11):** This dev repository `README.md` is not updated automatically with newer results, audit fixes, or ProntoQA-NL v2 replacements. For canonical up-to-date tables, errata, and audit status see [results_log.md](results_log.md); for the clean public benchmark summary see the `good-latent-thought` repository's `README.md`.
+
 Research codebase studying continuous and discrete latent reasoning codecs, latent autoregressive generators, step-decodability probes, and prompt-shortcut diagnostics across GSM8K-Aug, OOD math (SVAMP, GSM-Hard, MultiArith), natural-language ProntoQA, ProsQA, and controlled synthetic reasoning benchmarks.
 
 ## Key Ideas

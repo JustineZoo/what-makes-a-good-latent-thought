@@ -77,7 +77,7 @@ def evaluate_entropy_hybrid_gen(
 
         for b, (ex, p_str, d_str) in enumerate(zip(batch["example"], pred_strs, fr_strs)):
             ans_extracted = extract_colar_pred_answer(p_str)
-            res = score_prediction(f"#### {ans_extracted}", ex.steps, ex.answer)
+            res = score_prediction(f"#### {ans_extracted}", ex.steps, ex.answer, answer_only=True)
             e2e_res.append(res)
             fr_res.append(score_prediction(d_str, ex.steps, ex.answer))
             dec_records.append(compute_step_decodability(d_str, ex.steps))

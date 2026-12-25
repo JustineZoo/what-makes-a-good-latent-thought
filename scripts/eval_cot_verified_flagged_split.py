@@ -28,8 +28,11 @@ LOGGED_COT_SFT_PER_SEED: Dict[str, float] = {
     "s1": 0.5579984836997726,
     "s2": 0.5769522365428355,
 }
-LOGGED_COT_SFT_MEAN = 0.5631
-LOGGED_COT_SFT_STD = 0.0090
+LOGGED_COT_SFT_MEAN = sum(LOGGED_COT_SFT_PER_SEED.values()) / len(LOGGED_COT_SFT_PER_SEED)
+LOGGED_COT_SFT_STD = math.sqrt(
+    sum((v - LOGGED_COT_SFT_MEAN) ** 2 for v in LOGGED_COT_SFT_PER_SEED.values())
+    / (len(LOGGED_COT_SFT_PER_SEED) - 1)
+)
 
 LOGGED_RB_RISK_COV_DEFAULT: Dict[str, Dict[str, float]] = {
     "s0": {
@@ -407,13 +410,27 @@ def load_logged_rb_targets(rb_risk_cov_path: Optional[Path]) -> Dict[str, Dict[s
 
 
 def load_logged_cot_targets(cot_dirs: Sequence[Path]) -> Dict[str, float]:
+    """Return per-seed CoT SFT targets.
+
+    WARNING: if ``<dir>/metrics.json`` exists on disk, it overrides the fixed-regex
+    A100 BF16 defaults in ``LOGGED_COT_SFT_PER_SEED`` (Job 1149504). Older V100 FP16
+    ``metrics.json`` files written under the pre-fix ``_FINAL_HASH_RE`` regex
+    (e.g., s1=55.27%, s2=56.79%) will trigger a warning below.
+    """
     out = dict(LOGGED_COT_SFT_PER_SEED)
     for idx, d in enumerate(cot_dirs):
         s = _seed_tag(d, idx)
         mp = d / "metrics.json"
         if mp.exists():
             data = json.loads(mp.read_text())
-            out[s] = float(data["test"]["answer_accuracy"])
+            val = float(data["test"]["answer_accuracy"])
+            if s in out and abs(val - out[s]) > 1e-4:
+                print(
+                    f"[WARN] load_logged_cot_targets: {mp} overrides {s} "
+                    f"({out[s]*100:.2f}% -> {val*100:.2f}%); may be pre-fix V100 FP16 metrics.json",
+                    flush=True,
+                )
+            out[s] = val
     return out
 
 
@@ -521,7 +538,7 @@ def _slice_stats(
         "delta_accepted": rb_acc - cot_acc,
         "delta_flagged": rb_flag - cot_flag,
         "empirical_cascade_acc": emp_cascade,
-        "proxy_cascade_logged_05631": proxy_logged,
+        "proxy_cascade_logged_cot_mean": proxy_logged,
         "proxy_cascade_seed_cot": proxy_seed_cot,
         "empirical_minus_proxy_logged": emp_cascade - proxy_logged,
         "cot_flagged_minus_cot_all": cot_flag - cot_all,
@@ -685,7 +702,7 @@ def format_report(report: Mapping[str, object]) -> str:
                 f"{s:<8s} | {int(ps['n_accepted']):3d}/{int(ps['n_flagged']):3d} ({int(ps['n_zero_decoded_steps']):2d})   | "
                 f"{ps['coverage']*100:5.2f}% | {ps['rb_acc_accepted']*100:6.2f}% | {ps['cot_acc_accepted']*100:6.2f}% | "
                 f"{ps['delta_accepted']*100:+7.2f}  | {ps['rb_acc_flagged']*100:6.2f}% | {ps['cot_acc_flagged']*100:6.2f}% | "
-                f"{ps['delta_flagged']*100:+7.2f}  | {ps['empirical_cascade_acc']*100:6.2f}% | {ps['proxy_cascade_logged_05631']*100:6.2f}%"
+                f"{ps['delta_flagged']*100:+7.2f}  | {ps['empirical_cascade_acc']*100:6.2f}% | {ps['proxy_cascade_logged_cot_mean']*100:6.2f}%"
             )
         lines.append("-" * 126)
         lines.append(
@@ -702,7 +719,7 @@ def format_report(report: Mapping[str, object]) -> str:
             f"CoT_flg={sm['cot_acc_flagged']['mean']*100:.2f}±{sm['cot_acc_flagged']['std']*100:.2f}% | "
             f"dFlg={sm['delta_flagged']['mean']*100:+.2f}±{sm['delta_flagged']['std']*100:.2f} pp | "
             f"EmpCasc={sm['empirical_cascade_acc']['mean']*100:.2f}±{sm['empirical_cascade_acc']['std']*100:.2f}% | "
-            f"Proxy(0.5631)={sm['proxy_cascade_logged_05631']['mean']*100:.2f}±{sm['proxy_cascade_logged_05631']['std']*100:.2f}% "
+            f"Proxy({LOGGED_COT_SFT_MEAN:.4f})={sm['proxy_cascade_logged_cot_mean']['mean']*100:.2f}±{sm['proxy_cascade_logged_cot_mean']['std']*100:.2f}% "
             f"(diff={sm['empirical_minus_proxy_logged']['mean']*100:+.2f} pp)"
         )
 
@@ -757,7 +774,7 @@ def format_report(report: Mapping[str, object]) -> str:
         f"CoT verified (accepted): {p100['cot_acc_accepted']['mean']*100:.2f} ± {p100['cot_acc_accepted']['std']*100:.2f}% "
         f"(vs Route B {p100['rb_acc_accepted']['mean']*100:.2f} ± {p100['rb_acc_accepted']['std']*100:.2f}%, delta {p100['delta_accepted']['mean']*100:+.2f} pp)",
         f"CoT flagged (escalated): {p100['cot_acc_flagged']['mean']*100:.2f} ± {p100['cot_acc_flagged']['std']*100:.2f}% "
-        f"(empirical cascade {p100['empirical_cascade_acc']['mean']*100:.2f} ± {p100['empirical_cascade_acc']['std']*100:.2f}% vs proxy {p100['proxy_cascade_logged_05631']['mean']*100:.2f}%)",
+        f"(empirical cascade {p100['empirical_cascade_acc']['mean']*100:.2f} ± {p100['empirical_cascade_acc']['std']*100:.2f}% vs proxy {p100['proxy_cascade_logged_cot_mean']['mean']*100:.2f}%)",
         "=" * 126,
     ])
     return "\n".join(lines) + "\n"

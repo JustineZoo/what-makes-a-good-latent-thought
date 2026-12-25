@@ -118,7 +118,7 @@ def evaluate_phase2_colar(
         for ex, p_str in zip(batch["example"], pred_strs):
             ans_extracted = extract_colar_pred_answer(p_str)
             # Pass extracted answer in canonical #### format for exact grading
-            res = score_prediction(f"#### {ans_extracted}", ex.steps, ex.answer)
+            res = score_prediction(f"#### {ans_extracted}", ex.steps, ex.answer, answer_only=True)
             all_res.append(res)
             if len(raw_samples) < 5:
                 raw_samples.append({"gold": ex.answer, "raw_pred": p_str, "extracted": ans_extracted, "correct": res.answer_correct})

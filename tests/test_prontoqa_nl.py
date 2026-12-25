@@ -152,3 +152,18 @@ def test_prontoqa_nl_disjoint_and_tiling_guard(tmp_path):
     )
     assert r_bad.returncode != 0
     assert "FAIL" in r_bad.stdout
+
+    # Disjoint but shortcut-biased (all-True) split must also exit non-zero
+    sdir = tmp_path / "shortcut_ds"
+    biased_disjoint = {
+        "train": [parse_prontoqa_nl_record(_rec(i, "True")) for i in range(20)],
+        "valid": [parse_prontoqa_nl_record(_rec(i, "True")) for i in range(20, 24)],
+        "test": [parse_prontoqa_nl_record(_rec(i, "True")) for i in range(24, 30)],
+    }
+    _write_split_dir(sdir, biased_disjoint)
+    r_sc = subprocess.run(
+        [sys.executable, "-m", "scripts.audit_prontoqa_shortcut", "--split", "test", "--local-path", str(sdir / "prontoqa_test.json"), "--out", str(tmp_path / "sc.txt")],
+        capture_output=True, text=True,
+    )
+    assert r_sc.returncode != 0
+    assert "FAIL" in r_sc.stdout

@@ -160,6 +160,7 @@ case "$TASK" in
     ;;
   codi)
     python -m dlm.train.train_codi \
+      --recipe legacy \
       --dataset "$DATASET" \
       --model-name "$MODEL" --n-latents 6 --kd-weight 20.0 \
       --epochs "$EPOCHS" --batch-size 256 --micro-batch-size "${MICRO_BS:-${CODI_MICRO_BS:-2}}" --eval-batch-size "$EVAL_BS" \

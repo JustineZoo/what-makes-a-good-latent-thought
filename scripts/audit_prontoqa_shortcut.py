@@ -86,7 +86,7 @@ def main():
     out_path.parent.mkdir(parents=True, exist_ok=True)
     out_path.write_text(report)
     out_path.with_suffix(".json").write_text(json.dumps(res, indent=2))
-    if not disjoint_ok:
+    if not passed:
         sys.exit(1)
 
 

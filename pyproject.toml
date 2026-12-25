@@ -34,4 +34,5 @@ hub = ["huggingface_hub>=0.26"]
 include = ["dlm*", "reproduce*", "scripts*"]
 
 [tool.pytest.ini_options]
+pythonpath = ["."]
 testpaths = ["tests"]

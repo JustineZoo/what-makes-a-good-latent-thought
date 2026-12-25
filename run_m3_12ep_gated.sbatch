@@ -163,6 +163,7 @@ case "$METHOD" in
     ;;
   codi)
     python -m dlm.train.train_codi \
+      --recipe legacy \
       --model-name "$MODEL" \
       --n-latents 6 \
       --kd-weight 20.0 \

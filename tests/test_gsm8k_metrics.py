@@ -96,3 +96,37 @@ def test_final_hash_regex_without_dollar():
     assert extract_final_answer("<<2+2=4>> #### 4\n#### 18") == 18.0
     assert extract_final_answer("#### 18\n####") == 18.0
     assert score_prediction("<<2+2=4>>\n#### 18", ["<<2+2=4>>"], "18").answer_correct is True
+
+
+def test_answer_only_logic_scoring():
+    steps = ["Max is a tumpus.", "Tumpuses are not wooden.", "Max is not wooden."]
+    r_ok = score_prediction("#### False", steps, "False", answer_only=True)
+    assert r_ok.answer_correct is True
+    assert r_ok.step_exact_acc == 1.0
+    assert r_ok.arithmetic_consistency == 1.0
+    assert r_ok.n_gold_steps == 0 and r_ok.n_pred_steps == 0
+    assert r_ok.first_error_pos == -1
+    assert r_ok.error_type == "none"
+
+    r_bad = score_prediction("#### True", steps, "False", answer_only=True)
+    assert r_bad.answer_correct is False
+    assert r_bad.step_exact_acc == 0.0
+    assert r_bad.arithmetic_consistency == 0.0
+    assert r_bad.first_error_pos == 0
+    assert r_bad.error_type == "wrong_answer"
+
+    summary = summarize_results([r_ok, r_bad])
+    assert summary["answer_accuracy"] == 0.5
+    assert summary["error_type_counts"]["none"] == 1
+    assert summary["error_type_counts"]["wrong_answer"] == 1
+    assert summary["error_type_counts"]["malformed_step"] == 0
+
+    # Default answer_only=False keeps legacy GSM8K summary keys unchanged
+    gsm_res = score_prediction("<<2+2=4>>\n#### 4", ["<<2+2=4>>"], "4")
+    gsm_summary = summarize_results([gsm_res])
+    assert set(gsm_summary["error_type_counts"].keys()) == {
+        "none",
+        "arithmetic_error",
+        "wrong_operand",
+        "malformed_step",
+    }

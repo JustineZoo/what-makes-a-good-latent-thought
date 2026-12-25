@@ -49,6 +49,7 @@ echo " Node: $(hostname) | Out: ${OUT_DIR} | MicroBS=${MICRO_BS} | NoGradCkpt=${
 echo "================================================================="
 
 python -m dlm.train.train_codi \
+  --recipe legacy \
   --model-name "$MODEL" \
   --n-latents 6 \
   --kd-weight 20.0 \
