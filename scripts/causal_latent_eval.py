@@ -982,7 +982,9 @@ def canonical_pred_str(raw_pred: str, dataset: str) -> Tuple[str, Optional[float
             return str(int(round(val))), float(val)
         return f"{val:.8g}", float(val)
     s = str(raw_pred).strip().strip("#").strip()
-    if "Answer:" in s:
+    if "The answer is:" in s:
+        s = s.split("The answer is:")[-1].strip()
+    elif "Answer:" in s:
         s = s.split("Answer:")[-1].strip()
     elif "####" in s:
         s = s.split("####")[-1].strip()
@@ -1132,7 +1134,14 @@ class BaseCausalAdapter:
         assert logits.shape[0] == len(ans_ids), f"TF logit length mismatch: {logits.shape[0]} vs {len(ans_ids)}"
         return logits
 
-    def _split_answer_tail_and_target(self, tok, answer_str: str, is_joined_colon: bool) -> Tuple[List[int], List[int]]:
+    def _split_answer_tail_and_target(
+        self,
+        tok,
+        answer_str: str,
+        is_joined_colon: bool,
+        answer_prefix: str = "Answer:",
+        leading_space_answer: bool = False,
+    ) -> Tuple[List[int], List[int]]:
         """Return `(tail_ids_after_sep, gold_ans_ids_including_eos)` honoring exact Llama-3.2 BPE merges."""
         eos_id = int(tok.eos_token_id)
         if is_joined_colon:
@@ -1146,9 +1155,11 @@ class BaseCausalAdapter:
             tail = joined[:common] if common > 0 else pref_only[:1]
             target = joined[common:] + [eos_id]
             return tail, target
-        # CODI uses separated prefix_ids = tok("Answer:") followed by tok(answer_str) + [eos]
-        tail = list(tok.encode("Answer:", add_special_tokens=False))
-        target = list(tok.encode(str(answer_str).strip(), add_special_tokens=False)) + [eos_id]
+        # CODI uses separated prefix_ids = tok(answer_prefix) followed by optional leading-space answer + [eos].
+        tail = list(tok.encode(answer_prefix, add_special_tokens=False))
+        ans_clean = str(answer_str).strip()
+        ans_text = f" {ans_clean}" if leading_space_answer else ans_clean
+        target = list(tok.encode(ans_text, add_special_tokens=False)) + [eos_id]
         return tail, target
 
     def decode_chunks_from_z(self, z_list: Sequence[torch.Tensor]) -> Tuple[List[str], str]:
@@ -1806,7 +1817,7 @@ class Phase2CoLaRAdapter(BaseCausalAdapter):
 
 
 class CODIAdapter(BaseCausalAdapter):
-    """Adapter for CODI (fixed k=6 continuous thoughts, answer_prefix='Answer:')."""
+    """Adapter for CODI (fixed k=6 continuous thoughts; honors legacy and faithful recipes)."""
 
     def __init__(self, model_key: str, spec: Mapping[str, Any], model_name: str, device: torch.device, dtype: torch.dtype):
         super().__init__(model_key, spec, device, dtype)
@@ -1829,6 +1840,12 @@ class CODIAdapter(BaseCausalAdapter):
         self.n_latents = int(self.model.n_latents)
         self.max_k_cap = self.n_latents
         self.pref_t = torch.tensor(self.model.prefix_ids, device=device, dtype=torch.long).unsqueeze(0)
+        self.generate_from_eot = bool(getattr(self.model, "generate_from_eot", False))
+        self.logit_limit = (
+            getattr(self.model, "orig_vocab_size", None)
+            if self.generate_from_eot
+            else None
+        )
 
     def _prefix_embeds(self, question: str) -> torch.Tensor:
         if hasattr(self.model, "_encode_question"):
@@ -1842,8 +1859,25 @@ class CODIAdapter(BaseCausalAdapter):
 
     def _tail_embeds(self) -> torch.Tensor:
         eot = self.model.eot_embed.to(self.dtype)
+        if getattr(self.model, "generate_from_eot", False):
+            return eot
         pref_emb = self.emb_layer(self.pref_t)
         return torch.cat([eot, pref_emb], dim=1)
+
+    def _tf_tail_embeds(self) -> torch.Tensor:
+        """Teacher-forced answer prefix tail (always includes prefix_ids so candidate logP excludes shared prefix)."""
+        eot = self.model.eot_embed.to(self.dtype)
+        pref_emb = self.emb_layer(self.pref_t)
+        return torch.cat([eot, pref_emb], dim=1)
+
+    def _encode_codi_target_ids(self, answer_str: str) -> List[int]:
+        eos_id = int(self.tok.eos_token_id)
+        if hasattr(self.model, "_encode_answer_with_distill_offset"):
+            a_core, _ = self.model._encode_answer_with_distill_offset(answer_str)
+            return list(a_core) + [eos_id]
+        ans_clean = str(answer_str).strip()
+        ans_text = f" {ans_clean}" if bool(getattr(self.model, "leading_space_answer", False)) else ans_clean
+        return list(self.tok.encode(ans_text, add_special_tokens=False)) + [eos_id]
 
     @torch.no_grad()
     def _rollout_internal(
@@ -1947,6 +1981,8 @@ class CODIAdapter(BaseCausalAdapter):
                 gen_tokens: List[int] = []
                 for _ in range(self.max_new_tokens):
                     logits_last = out.logits[0, -1].float()
+                    if self.logit_limit is not None:
+                        logits_last = logits_last[: self.logit_limit]
                     if do_sample_answer:
                         probs = F.softmax(logits_last / max(1e-6, answer_temperature), dim=-1)
                         nxt = int(torch.multinomial(probs, 1).item())
@@ -2044,8 +2080,8 @@ class CODIAdapter(BaseCausalAdapter):
 
     @torch.no_grad()
     def answer_tf_logits(self, prefix_embeds: torch.Tensor, answer_str: str) -> Tuple[torch.Tensor, List[int]]:
-        tail = self._tail_embeds()
-        tgt_ids = list(self.tok.encode(str(answer_str).strip(), add_special_tokens=False)) + [int(self.tok.eos_token_id)]
+        tail = self._tf_tail_embeds()
+        tgt_ids = self._encode_codi_target_ids(answer_str)
         return self._compute_tf_answer_logits(self.model.llm, self.emb_layer, prefix_embeds, tail, tgt_ids), tgt_ids
 
     @torch.no_grad()

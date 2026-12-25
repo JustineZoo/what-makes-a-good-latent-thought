@@ -948,8 +948,11 @@ def load_frozen_entropy_hybrid_codec(
     allow_failed_gate: bool = False,
 ) -> EntropyHybridCodec:
     payload = torch.load(ckpt_path, map_location="cpu", weights_only=False)
-    if payload.get("gate_passed") is False and not allow_failed_gate:
-        raise RuntimeError(f"EntropyHybrid codec {ckpt_path} failed reconstruction gate (gate_passed=False).")
+    if payload.get("gate_passed") is not True and not allow_failed_gate:
+        raise RuntimeError(
+            f"EntropyHybrid codec {ckpt_path} did not pass reconstruction gate "
+            f"(gate_passed={payload.get('gate_passed')!r})."
+        )
     cfg = EntropyHybridCodecConfig(**payload["cfg"])
     if model_name_override:
         cfg.model_name = model_name_override

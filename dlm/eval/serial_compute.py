@@ -57,7 +57,15 @@ def serial_compute(
 ) -> int:
     """Dispatch a paradigm to its critical-path serial-call count.
 
-    paradigm in {"concept_ar", "concept_diffusion", "token_ar", "token_diffusion"}.
+    paradigm in {
+        "concept_ar",
+        "concept_diffusion",
+        "token_ar",
+        "token_diffusion",
+        "token_uniform_diffusion",
+        "token_mtp",
+        "concept_ar_refine",
+    }.
     """
     if paradigm == "token_ar":
         assert n_answer_tokens is not None

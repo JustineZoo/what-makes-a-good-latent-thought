@@ -323,8 +323,9 @@ def refresh_codi(d: Path, device: torch.device, base_dtype, model_name: str = DE
     res = evaluate_codi(model, splits["test"], batch_size=int(cfg.get("eval_batch_size", 16)))
     (d / f"metrics_{ds_name}.json").write_text(json.dumps(res, indent=2))
     ds_label = "ProsQA" if ds_name == "prosqa" else "ProntoQA"
+    recipe = cfg.get("recipe", "legacy")
     summary = (
-        f"M3 CODI {ds_label} (k={cfg.get('n_latents', 6)}, ep={cfg.get('epochs', 15)}, s={cfg.get('seed', 0)})\n"
+        f"M3 CODI {ds_label} (recipe={recipe}, k={cfg.get('n_latents', 6)}, ep={cfg.get('epochs', 15)}, s={cfg.get('seed', 0)})\n"
         f"{ds_label} Test Ans Acc : {res['answer_accuracy']*100:.2f}% (#L={res['mean_n_latent_forward']:.2f}, KV={res['mean_kv_kb']:.1f} KB)\n"
     )
     (d / "summary.txt").write_text(summary)

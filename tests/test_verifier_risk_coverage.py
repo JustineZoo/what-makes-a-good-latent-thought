@@ -52,9 +52,9 @@ def test_risk_coverage_and_cascade_math():
     assert t100["escalation_rate"] == pytest.approx(0.75)
     assert t100["selective_accuracy"] == pytest.approx(1.00)
     assert t100["rejected_route_b_accuracy"] == pytest.approx(1.0 / 3.0)
-    assert t100["hybrid_expected_accuracy"] == pytest.approx(0.25 * 1.0 + 0.75 * 0.5631)
-    assert t100["hybrid_cascade_latency_ms"] == pytest.approx(311.8 + 0.75 * 933.6)
-    assert t100["hybrid_expected_kv_kb"] == pytest.approx(0.25 * 2626.6 + 0.75 * 2985.4)
+    assert t100["hybrid_expected_accuracy"] == pytest.approx(0.25 * 1.0 + 0.75 * 0.5679)
+    assert t100["hybrid_cascade_latency_ms"] == pytest.approx(267.4 + 0.75 * 695.8)
+    assert t100["hybrid_expected_kv_kb"] == pytest.approx(0.25 * 2626.7 + 0.75 * 2987.5)
 
     t75 = rep["thresholds"]["valid_frac_ge_0.75"]
     assert t75["n_accepted"] == 2

@@ -352,7 +352,9 @@ def canonical_pred_str(raw_pred: str, dataset: str) -> Tuple[str, Optional[float
         return f"{val:.8g}", float(val), False
     if dataset == "prosqa":
         s = str(raw_pred or "").strip().strip("#").strip()
-        if "Answer:" in s:
+        if "The answer is:" in s:
+            s = s.split("The answer is:")[-1].strip()
+        elif "Answer:" in s:
             s = s.split("Answer:")[-1].strip()
         elif "####" in s:
             s = s.split("####")[-1].strip()
@@ -1944,9 +1946,21 @@ class CODIStandaloneAdapter:
         self.eos_id = int(self.tok.eos_token_id)
         self.bias_norm = 0.0
         self.hook_description = "post-prj thought vector z at fixed slots t=1..6 between <bot> and <eot>"
+        self.generate_from_eot = bool(getattr(self.model, "generate_from_eot", False))
+        self.logit_limit = (
+            getattr(self.model, "orig_vocab_size", None)
+            if self.generate_from_eot
+            else None
+        )
+        k0_tail_desc = (
+            "eot_embed (generate_from_eot=True; no answer prefix appended)"
+            if self.generate_from_eot
+            else f"eot_embed, emb({self.model.answer_prefix!r})"
+        )
         self.delimiter_note = (
-            f"CODI uses learned nn.Parameter bot_embed/eot_embed and answer_prefix={self.model.answer_prefix!r}. "
-            "k0_strip feeds [Q, bot_embed, eot_embed, emb('Answer:')] directly (0 thought forward passes, 0 thought vectors)."
+            f"CODI uses nn.Parameter bot_embed/eot_embed and answer_prefix={self.model.answer_prefix!r} "
+            f"(recipe={getattr(self.model, 'recipe', 'legacy')}, generate_from_eot={self.generate_from_eot}). "
+            f"k0_strip feeds [Q, bot_embed, {k0_tail_desc}] directly (0 thought forward passes, 0 thought vectors)."
         )
         self.expected_acc = float(spec["expected_acc"][seed])
         self.no_cot_ref_acc = float(spec["no_cot_ref_acc"])
@@ -1969,8 +1983,16 @@ class CODIStandaloneAdapter:
 
     def _tail_embeds(self) -> torch.Tensor:
         eot = self.model.eot_embed.to(self.dtype)
+        if getattr(self.model, "generate_from_eot", False):
+            return eot
         pref_emb = self.emb_layer(self.pref_t)
         return torch.cat([eot, pref_emb], dim=1)
+
+    def _pick_next_logits(self, step_logits: torch.Tensor) -> torch.Tensor:
+        limit = getattr(self, "logit_limit", None)
+        if limit is not None:
+            return step_logits[..., :limit]
+        return step_logits
 
     def compute_n_gold_latents(self, example: Any) -> int:
         return self.n_latents
@@ -2003,7 +2025,7 @@ class CODIStandaloneAdapter:
         first_logits = out.logits[0, -1, :].detach().float().cpu() if return_first_logits else None
 
         gen_tokens: List[int] = []
-        nxt = int(out.logits[0, -1].argmax().item())
+        nxt = int(self._pick_next_logits(out.logits[0, -1]).argmax().item())
         gen_tokens.append(nxt)
         if nxt != self.eos_id:
             for _ in range(self.max_new_tokens - 1):
@@ -2018,7 +2040,7 @@ class CODIStandaloneAdapter:
                     use_cache=True,
                 )
                 past_kv = out.past_key_values
-                nxt = int(out.logits[0, -1].argmax().item())
+                nxt = int(self._pick_next_logits(out.logits[0, -1]).argmax().item())
                 gen_tokens.append(nxt)
                 if nxt == self.eos_id:
                     break
@@ -2189,7 +2211,7 @@ class CODIStandaloneAdapter:
         first_logits = out.logits[:, -1, :].detach().float().cpu() if return_first_logits else None
 
         gen_cols: List[torch.Tensor] = []
-        nxt = out.logits[:, -1].argmax(dim=-1, keepdim=True)
+        nxt = self._pick_next_logits(out.logits[:, -1]).argmax(dim=-1, keepdim=True)
         finished = nxt == self.eos_id
         gen_cols.append(nxt)
         pad_id = int(self.tok.pad_token_id) if self.tok.pad_token_id is not None else self.eos_id
@@ -2207,7 +2229,7 @@ class CODIStandaloneAdapter:
                 use_cache=True,
             )
             past_kv = out.past_key_values
-            nxt = out.logits[:, -1].argmax(dim=-1, keepdim=True)
+            nxt = self._pick_next_logits(out.logits[:, -1]).argmax(dim=-1, keepdim=True)
             nxt = torch.where(finished, torch.full_like(nxt, pad_id), nxt)
             gen_cols.append(nxt)
             finished = finished | (nxt == self.eos_id)
@@ -2334,7 +2356,7 @@ class CODIStandaloneAdapter:
             past_kv = out.past_key_values
             pos_last = cur_pos[:, -1:]
             gen_tokens: List[int] = []
-            nxt = int(out.logits[0, -1].argmax().item())
+            nxt = int(self._pick_next_logits(out.logits[0, -1]).argmax().item())
             gen_tokens.append(nxt)
             if nxt != self.eos_id:
                 for _ in range(self.max_new_tokens - 1):
@@ -2349,7 +2371,7 @@ class CODIStandaloneAdapter:
                         use_cache=True,
                     )
                     past_kv = out.past_key_values
-                    nxt = int(out.logits[0, -1].argmax().item())
+                    nxt = int(self._pick_next_logits(out.logits[0, -1]).argmax().item())
                     gen_tokens.append(nxt)
                     if nxt == self.eos_id:
                         break
@@ -2358,16 +2380,23 @@ class CODIStandaloneAdapter:
             self.model.llm.config.use_cache = was_cache
 
         roll_out = self._wrap_output(pred_raw, example, 0, [], None)
+        gen_from_eot = bool(getattr(self, "generate_from_eot", getattr(self.model, "generate_from_eot", False)))
+        ans_prefix = getattr(self.model, "answer_prefix", "Answer:")
+        appended_pref = [] if gen_from_eot else self.pref_ids
         meta = {
-            "prompt_token_ids": q_ids + [-1, -2] + self.pref_ids,
+            "prompt_token_ids": q_ids + [-1, -2] + appended_pref,
             "prompt_decoded": (
                 self.tok.decode(q_ids, skip_special_tokens=False)
                 + "<BOT_EMBED><EOT_EMBED>"
-                + self.tok.decode(self.pref_ids, skip_special_tokens=False)
+                + ("" if gen_from_eot else self.tok.decode(self.pref_ids, skip_special_tokens=False))
             ),
             "n_latent_tokens": 0,
             "n_latent_forwards": 0,
-            "delimiters_kept": "learned bot_embed (-1) + eot_embed (-2) + 'Answer:' (no thought vectors)",
+            "delimiters_kept": (
+                "bot_embed (-1) + eot_embed (-2) only (generate_from_eot=True, no thought vectors)"
+                if gen_from_eot
+                else f"bot_embed (-1) + eot_embed (-2) + {ans_prefix!r} (no thought vectors)"
+            ),
         }
         return roll_out, meta
 

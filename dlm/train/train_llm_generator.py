@@ -26,9 +26,10 @@ def load_frozen_codec(
     allow_failed_gate: bool = False,
 ) -> LLMLatentCodec:
     payload = torch.load(ckpt_path, map_location="cpu", weights_only=False)
-    if payload.get("gate_passed") is False and not allow_failed_gate:
+    if payload.get("gate_passed") is not True and not allow_failed_gate:
         raise RuntimeError(
-            f"Codec checkpoint {ckpt_path} failed reconstruction gate (gate_passed=False). "
+            f"Codec checkpoint {ckpt_path} did not pass reconstruction gate "
+            f"(gate_passed={payload.get('gate_passed')!r}). "
             "Pass allow_failed_gate=True / --allow-failed-gate to override."
         )
     cfg = LLMCodecConfig(**payload["cfg"])

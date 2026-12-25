@@ -165,3 +165,23 @@ def test_vae_empty_chunk_masked():
     assert torch.allclose(mu_empty[1], torch.zeros_like(mu_empty[1]), atol=1e-6)
     assert torch.allclose(mu_empty[[0, 2]], mu_clean, atol=1e-6)
     assert torch.allclose(stats_empty["kl_loss"], stats_clean["kl_loss"], atol=1e-6)
+
+
+def test_load_frozen_codec_rejects_missing_or_failed_gate(tmp_path):
+    import pytest
+
+    from dlm.models.entropy_hybrid import load_frozen_entropy_hybrid_codec
+    from dlm.train.train_llm_generator import load_frozen_codec
+
+    bad_payloads = [
+        ("false.pt", {"cfg": {}, "gate_passed": False}),
+        ("none.pt", {"cfg": {}, "gate_passed": None}),
+        ("missing.pt", {"cfg": {}}),
+    ]
+    for fname, payload in bad_payloads:
+        p = tmp_path / fname
+        torch.save(payload, p)
+        with pytest.raises(RuntimeError, match="did not pass reconstruction gate"):
+            load_frozen_codec(str(p), torch.device("cpu"), torch.float32)
+        with pytest.raises(RuntimeError, match="did not pass reconstruction gate"):
+            load_frozen_entropy_hybrid_codec(str(p), torch.device("cpu"), torch.float32)

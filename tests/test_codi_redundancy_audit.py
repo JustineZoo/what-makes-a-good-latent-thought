@@ -605,3 +605,191 @@ def test_codi_cached_override_matches_closed_loop_incremental_steps():
     co_0 = ad.rollout_cached_override(ex, torch.zeros((0, d), dtype=torch.float32), return_first_logits=True)
     assert float((cl_0.first_answer_logits - co_0.first_answer_logits).abs().max().item()) == 0.0
     assert cl_0.pred_raw == co_0.pred_raw
+
+
+def test_faithful_and_legacy_codi_downstream_callers():
+    from types import SimpleNamespace
+    import torch
+    import torch.nn as nn
+
+    from scripts import causal_latent_eval as cle
+    from scripts import codi_redundancy_audit as cra
+    from scripts import eval_gsm8k_rq3_3seed as rq3
+
+    class _SpaceTok:
+        eos_token_id = 9
+        pad_token_id = 0
+
+        def __init__(self):
+            self.vocab = {
+                "The": 1,
+                " answer": 2,
+                " is": 3,
+                ":": 4,
+                "Answer:": 5,
+                " ": 6,
+                "42": 7,
+                " -": 8,
+                "12": 10,
+                " True": 11,
+                " Tom": 12,
+                "42_ns": 13,
+                "True_ns": 14,
+                "q": 15,
+            }
+            self.inv = {v: k for k, v in self.vocab.items()}
+
+        def encode(self, text, add_special_tokens=False):
+            if text == "The answer is:":
+                return [1, 2, 3, 4]
+            if text == "Answer:":
+                return [5]
+            if text == " 42":
+                return [6, 7]
+            if text == " -12":
+                return [8, 10]
+            if text == " True":
+                return [11]
+            if text == " Tom":
+                return [12]
+            if text == "42":
+                return [13]
+            if text == "True":
+                return [14]
+            if text == "0":
+                return [13]
+            if text == " 0":
+                return [6, 13]
+            return [15]
+
+        def decode(self, ids, skip_special_tokens=False):
+            return "".join(self.inv.get(int(i), f"<{i}>") for i in ids)
+
+    class _FakeLLM(nn.Module):
+        def __init__(self, vocab_size=20, d=4):
+            super().__init__()
+            self.config = SimpleNamespace(use_cache=False)
+            self.emb = nn.Embedding(vocab_size, d)
+            self.vocab_size = vocab_size
+
+        def forward(self, inputs_embeds, attention_mask=None, position_ids=None, past_key_values=None, use_cache=True, output_hidden_states=False):
+            B, L, _ = inputs_embeds.shape
+            logits = torch.zeros((B, L, self.vocab_size))
+            # Put highest raw logit on reserved token >= orig_vocab_size (16) to verify logit_limit slicing.
+            logits[:, :, 18] = 100.0
+            logits[:, :, 9] = 10.0  # EOS token inside orig vocab
+            out = SimpleNamespace(logits=logits, past_key_values=("kv",))
+            if output_hidden_states:
+                out.hidden_states = (inputs_embeds,)
+            return out
+
+    def _make_codi_model(faithful: bool):
+        tok = _SpaceTok()
+        llm = _FakeLLM(vocab_size=20, d=4)
+
+        def _enc_ans_off(ans):
+            s = str(ans).strip()
+            ids = tok.encode(f" {s}" if faithful else s, add_special_tokens=False)
+            off = 1 if (faithful and len(ids) >= 2 and tok.decode([ids[0]]).strip() == "") else 0
+            return ids, off
+
+        return SimpleNamespace(
+            llm=llm,
+            tokenizer=tok,
+            recipe="faithful" if faithful else "legacy",
+            answer_prefix="The answer is:" if faithful else "Answer:",
+            prefix_ids=[1, 2, 3, 4] if faithful else [5],
+            generate_from_eot=faithful,
+            leading_space_answer=faithful,
+            orig_vocab_size=16,
+            n_latents=6,
+            use_bos=faithful,
+            question_template="{}" if faithful else "Question: {} Let's think step by step:",
+            bot_embed=torch.zeros(1, 1, 4),
+            eot_embed=torch.ones(1, 1, 4),
+            prj=lambda x: x,
+            _encode_question=lambda q: [15],
+            _encode_answer_with_distill_offset=_enc_ans_off,
+        )
+
+    # 1. String extractors handle both faithful and legacy prefixes
+    assert cra.canonical_pred_str("The answer is: Tom", "prosqa") == ("Tom", None, False)
+    assert cra.canonical_pred_str("Answer:Tom", "prosqa") == ("Tom", None, False)
+    assert cra.canonical_pred_str("The answer is: 42", "gsm8k") == ("42", 42.0, False)
+    assert cle.canonical_pred_str("The answer is: Tom", "prosqa") == ("Tom", None)
+    assert cle.canonical_pred_str("Answer:Tom", "prosqa") == ("Tom", None)
+
+    # 2. codi_redundancy_audit adapter: faithful vs legacy tail + logit_limit + k0_strip meta
+    ex = SimpleNamespace(question="q", steps=[], answer="42", candidates=["tom", "sam"])
+    for faithful in (True, False):
+        m = _make_codi_model(faithful)
+        ad = object.__new__(cra.CODIStandaloneAdapter)
+        ad.model = m
+        ad.tok = m.tokenizer
+        ad.emb_layer = m.llm.emb
+        ad.device = torch.device("cpu")
+        ad.dtype = torch.float32
+        ad.dataset = "gsm8k"
+        ad.eos_id = 9
+        ad.max_new_tokens = 4
+        ad.n_latents = 6
+        ad.pref_ids = list(m.prefix_ids)
+        ad.pref_t = torch.tensor(ad.pref_ids, dtype=torch.long).unsqueeze(0)
+        ad.generate_from_eot = m.generate_from_eot
+        ad.logit_limit = m.orig_vocab_size if m.generate_from_eot else None
+
+        tail = ad._tail_embeds()
+        assert tail.shape[1] == (1 if faithful else 2)
+        _, meta = ad.rollout_k0_strip(ex)
+        if faithful:
+            assert meta["prompt_token_ids"] == [15, -1, -2]
+            assert "The answer is:" not in meta["prompt_decoded"]
+            assert ad._pick_next_logits(torch.zeros(20)).shape[-1] == 16
+        else:
+            assert meta["prompt_token_ids"] == [15, -1, -2, 5]
+            assert ad._pick_next_logits(torch.zeros(20)).shape[-1] == 20
+
+    # 3. causal_latent_eval adapter + helper: faithful vs legacy
+    base_ad = object.__new__(cle.BaseCausalAdapter)
+    tok = _SpaceTok()
+    assert base_ad._split_answer_tail_and_target(tok, "42", False) == ([5], [13, 9])
+    assert base_ad._split_answer_tail_and_target(tok, "42", False, answer_prefix="The answer is:", leading_space_answer=True) == ([1, 2, 3, 4], [6, 7, 9])
+    for faithful in (True, False):
+        m = _make_codi_model(faithful)
+        cad = object.__new__(cle.CODIAdapter)
+        cad.model = m
+        cad.tok = m.tokenizer
+        cad.emb_layer = m.llm.emb
+        cad.device = torch.device("cpu")
+        cad.dtype = torch.float32
+        cad.dataset = "gsm8k"
+        cad.max_new_tokens = 4
+        cad.n_latents = 6
+        cad.pref_t = torch.tensor(m.prefix_ids, dtype=torch.long).unsqueeze(0)
+        cad.generate_from_eot = m.generate_from_eot
+        cad.logit_limit = m.orig_vocab_size if m.generate_from_eot else None
+
+        assert cad._tail_embeds().shape[1] == (1 if faithful else 2)
+        assert cad._tf_tail_embeds().shape[1] == (5 if faithful else 2)
+        tgt_42 = cad._encode_codi_target_ids("42")
+        assert tgt_42 == ([6, 7, 9] if faithful else [13, 9])
+        # logit_limit slices reserved token 18 out during faithful rollout -> stops cleanly on EOS 9
+        ro, _ = cad._rollout_internal("q", force_stop_k=0, generate_answer=True, save_latents=False)
+        assert cad.logit_limit == (16 if faithful else None)
+        assert ro.n_latent == 0
+
+    # 4. eval_gsm8k_rq3_3seed helper: faithful leading-space vs legacy stripped
+    mf = _make_codi_model(True)
+    ml = _make_codi_model(False)
+    tail_f_gen, _ = rq3.codi_tail_embeds_and_target_ids(mf, mf.llm.emb, "42", torch.float32, torch.device("cpu"), for_generation=True)
+    tail_f_tf, tgt_f_42 = rq3.codi_tail_embeds_and_target_ids(mf, mf.llm.emb, "42", torch.float32, torch.device("cpu"), for_generation=False)
+    _, tgt_f_neg = rq3.codi_tail_embeds_and_target_ids(mf, mf.llm.emb, "-12", torch.float32, torch.device("cpu"), for_generation=False)
+    _, tgt_f_true = rq3.codi_tail_embeds_and_target_ids(mf, mf.llm.emb, "True", torch.float32, torch.device("cpu"), for_generation=False)
+    _, tgt_f_tom = rq3.codi_tail_embeds_and_target_ids(mf, mf.llm.emb, "Tom", torch.float32, torch.device("cpu"), for_generation=False)
+    assert tail_f_gen.shape[1] == 1 and tail_f_tf.shape[1] == 5
+    assert tgt_f_42 == [6, 7, 9] and tgt_f_neg == [8, 10, 9] and tgt_f_true == [11, 9] and tgt_f_tom == [12, 9]
+
+    tail_l_gen, tgt_l_42 = rq3.codi_tail_embeds_and_target_ids(ml, ml.llm.emb, "42", torch.float32, torch.device("cpu"), for_generation=True)
+    tail_l_tf, tgt_l_true = rq3.codi_tail_embeds_and_target_ids(ml, ml.llm.emb, "True", torch.float32, torch.device("cpu"), for_generation=False)
+    assert tail_l_gen.shape[1] == 2 and tail_l_tf.shape[1] == 2
+    assert tgt_l_42 == [13, 9] and tgt_l_true == [14, 9]

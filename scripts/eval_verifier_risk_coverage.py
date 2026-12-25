@@ -23,13 +23,14 @@ from scripts.eval_verifier_bon import aggregate_bon_metrics, score_rollout_trace
 
 DEFAULT_MODEL = "meta-llama/Llama-3.2-1B-Instruct"
 
-# Logged 3-seed M3 10-epoch baselines on GSM8K-Aug Test (n=1,319) from results_log.md Table 8
-LOGGED_COT_SFT_ACC = 0.5631
-LOGGED_COT_SFT_LAT_MS = 933.6
-LOGGED_COT_SFT_KV_KB = 2985.4
+# Logged 3-seed M3 10-epoch baselines on GSM8K-Aug Test (n=1,319) from
+# outputs/cot_rescore_fixed_regex/summary.json and outputs/m3_gsm8k_bs1_a100_matched.json (c0019 A100 BF16).
+LOGGED_COT_SFT_ACC = 0.5679  # raw mean 0.5678544351781653
+LOGGED_COT_SFT_LAT_MS = 695.8  # raw mean 695.7678 ms/ex
+LOGGED_COT_SFT_KV_KB = 2987.5  # raw mean 2987.52 KB
 LOGGED_ROUTE_B_ACC = 0.4200
-LOGGED_ROUTE_B_LAT_MS = 311.8
-LOGGED_ROUTE_B_KV_KB = 2626.6
+LOGGED_ROUTE_B_LAT_MS = 267.4  # raw mean 267.4248 ms/ex
+LOGGED_ROUTE_B_KV_KB = 2626.7  # raw mean 2626.72 KB
 
 DEFAULT_THRESHOLDS: Tuple[Tuple[str, Callable[[Dict[str, object]], bool]], ...] = (
     ("all", lambda r: True),

@@ -282,6 +282,41 @@ def evaluate_route_b_3seed(
     return records
 
 
+def codi_tail_embeds_and_target_ids(
+    model: Any,
+    emb_layer: torch.nn.Module,
+    answer_str: str,
+    dtype: torch.dtype,
+    device: torch.device,
+    *,
+    for_generation: bool = False,
+) -> Tuple[torch.Tensor, List[int]]:
+    """Build CODI answer-prefix tail embeddings and target IDs for both legacy and faithful recipes.
+
+    - For free-running generation (`for_generation=True`), returns `[eot]` only when
+      `model.generate_from_eot=True` (faithful CODI emits `'The answer is:'` itself).
+    - For teacher-forced candidate scoring (`for_generation=False`), always appends `model.prefix_ids`
+      to `tail_emb` so candidate log-prob excludes the shared prefix, and encodes `answer_str` with
+      a leading space whenever `model.leading_space_answer=True`.
+    """
+    eot = model.eot_embed.to(device=device, dtype=dtype)
+    if for_generation and bool(getattr(model, "generate_from_eot", False)):
+        tail_emb = eot
+    else:
+        pref_t = torch.tensor(model.prefix_ids, device=device, dtype=torch.long).unsqueeze(0)
+        tail_emb = torch.cat([eot, emb_layer(pref_t).to(dtype)], dim=1)
+
+    eos_id = int(model.tokenizer.eos_token_id)
+    if hasattr(model, "_encode_answer_with_distill_offset"):
+        a_core, _ = model._encode_answer_with_distill_offset(answer_str)
+        tgt_ids = list(a_core) + [eos_id]
+    else:
+        ans_clean = str(answer_str).strip()
+        ans_text = f" {ans_clean}" if bool(getattr(model, "leading_space_answer", False)) else ans_clean
+        tgt_ids = list(model.tokenizer.encode(ans_text, add_special_tokens=False)) + [eos_id]
+    return tail_emb, tgt_ids
+
+
 @torch.no_grad()
 def evaluate_codi_3seed(
     items: Sequence[Dict[str, Any]],
@@ -306,8 +341,9 @@ def evaluate_codi_3seed(
     tok = model.tokenizer
     emb_layer = model.get_input_embeddings()
     eos_id = int(tok.eos_token_id)
-    pref_t = torch.tensor(model.prefix_ids, device=device, dtype=torch.long).unsqueeze(0)
-    tail_emb = torch.cat([model.eot_embed.to(dtype), emb_layer(pref_t)], dim=1)
+    # Teacher-forced candidate scoring always places model.prefix_ids in tail_emb so shared prefix
+    # does not dilute candidate mean_logp; faithful target IDs preserve the leading space.
+    tail_emb, _ = codi_tail_embeds_and_target_ids(model, emb_layer, "0", dtype, device, for_generation=False)
     n_lat = int(model.n_latents)
 
     records: List[Dict[str, Any]] = []
@@ -343,8 +379,8 @@ def evaluate_codi_3seed(
             if step_idx < n_lat:
                 z = model.prj(out.hidden_states[-1][:, -1:, :].float()).to(dtype)
 
-        tgt_a = list(tok.encode(str(it["cand_A"]).strip(), add_special_tokens=False)) + [eos_id]
-        tgt_b = list(tok.encode(str(it["cand_B"]).strip(), add_special_tokens=False)) + [eos_id]
+        _, tgt_a = codi_tail_embeds_and_target_ids(model, emb_layer, it["cand_A"], dtype, device, for_generation=False)
+        _, tgt_b = codi_tail_embeds_and_target_ids(model, emb_layer, it["cand_B"], dtype, device, for_generation=False)
 
         steps_data: List[Dict[str, Any]] = []
         for t in range(0, n_lat + 1):

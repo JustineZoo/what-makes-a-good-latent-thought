@@ -3,8 +3,8 @@
 #SBATCH --output=logs/%x_%j.out
 #SBATCH --error=logs/%x_%j.err
 #SBATCH -A allaccess
-#SBATCH -p regular,full
-#SBATCH --qos=high
+#SBATCH -p full
+#SBATCH --qos=normal
 #SBATCH --nodes=1
 #SBATCH --ntasks-per-node=1
 #SBATCH --cpus-per-task=2
