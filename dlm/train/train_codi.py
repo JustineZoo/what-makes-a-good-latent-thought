@@ -1,4 +1,9 @@
-"""M3 Baseline: Train and evaluate CODI on Llama-3.2-1B-Instruct (7-module LoRA, matched setup)."""
+"""M3 Baseline: Train and evaluate CODI on Llama-3.2-1B-Instruct (7-module LoRA).
+
+Defaults to `--recipe faithful` matching Shen et al. (2025, arXiv:2502.21074v3) and official
+`zhenyi4/codi` (`2c23146`), while retaining `recipe="legacy"` in `build_codi_model` for
+backward-compatible loading of earlier checkpoints.
+"""
 from __future__ import annotations
 
 import argparse
@@ -7,7 +12,7 @@ import math
 import random
 import time
 from pathlib import Path
-from typing import Dict, List, Optional, Sequence
+from typing import Any, Dict, List, Mapping, Optional, Sequence
 
 import torch
 from torch.utils.data import DataLoader
@@ -24,8 +29,93 @@ from dlm.train.resume_utils import (
     should_skip_completed,
     time_budget_exceeded,
 )
-from dlm.train.train_phase2_colar import CoLaRQSADataset, collate_qsa, extract_colar_pred_answer
+from dlm.train.train_phase2_colar import CoLaRQSADataset, collate_qsa
 from dlm.train.train_phase2_token_mtp import compute_kv_cache_kb
+
+
+def extract_codi_pred_answer(raw_text: str) -> str:
+    """Parse CODI output ('The answer is: 42', 'The answer is: True', 'Answer:18', or '#### 18')."""
+    s = raw_text.strip().strip("#").strip()
+    if "The answer is:" in s:
+        s = s.split("The answer is:")[-1].strip()
+    elif "Answer:" in s:
+        s = s.split("Answer:")[-1].strip()
+    elif "####" in s:
+        s = s.split("####")[-1].strip()
+    return s
+
+
+def codi_build_kwargs_from_cfg(cfg: Mapping[str, Any]) -> Dict[str, Any]:
+    """Extract backward-compatible `build_codi_model` kwargs from a saved checkpoint `cfg` dict."""
+    mods_raw = cfg.get("target_modules", "q_proj,k_proj,v_proj,o_proj,gate_proj,up_proj,down_proj")
+    mods = [m.strip() for m in str(mods_raw).split(",") if m.strip()]
+    recipe = str(cfg.get("recipe", "legacy"))
+    kw: Dict[str, Any] = {
+        "n_latents": int(cfg.get("n_latents", 6)),
+        "student_weight": float(cfg.get("student_weight", 1.0)),
+        "teacher_weight": float(cfg.get("teacher_weight", 1.0)),
+        "kd_weight": float(cfg.get("kd_weight", 20.0)),
+        "use_proj": not bool(cfg.get("no_proj", False)),
+        "lora_r": int(cfg.get("lora_r", 128)),
+        "lora_alpha": int(cfg.get("lora_alpha", 32)),
+        "target_modules": mods,
+        "recipe": recipe,
+    }
+    for key in (
+        "answer_prefix",
+        "include_last_cot",
+        "use_bos",
+        "per_layer_std",
+        "include_embed_layer_kd",
+        "prj_dim",
+        "prj_dropout",
+        "prj_no_ln",
+        "freeze_special_embeds",
+        "use_newline_delims",
+        "leading_space_answer",
+        "generate_from_eot",
+        "lora_dropout",
+    ):
+        if key in cfg and cfg[key] is not None:
+            kw[key] = cfg[key]
+    return kw
+
+
+def filter_codi_train_examples(
+    examples: Sequence[object],
+    tokenizer,
+    max_token_num: int = 0,
+    skip_non_digit_answer: bool = False,
+    use_newline_delims: bool = False,
+) -> List[object]:
+    """Match official `zhenyi4/codi` train.py filtering (`max_token_num`, non-digit-start answers)."""
+    if max_token_num <= 0 and not skip_non_digit_answer:
+        return list(examples)
+    kept: List[object] = []
+    n_non_digit = 0
+    n_too_long = 0
+    sep = " " if use_newline_delims else ""
+    for ex in examples:
+        ans = str(ex.answer).strip()
+        if skip_non_digit_answer and (not ans or not ans[0].isdigit()):
+            n_non_digit += 1
+            continue
+        if max_token_num > 0:
+            cot = "\n".join(s.strip() for s in ex.steps if s.strip()) if use_newline_delims else " ".join(s.strip() for s in ex.steps if s.strip())
+            if use_newline_delims:
+                text = f"{ex.question.strip()}\n{sep}{cot}\n{sep}The answer is: {ans}"
+            else:
+                text = f"{ex.question.strip()}{cot}The answer is: {ans}"
+            if len(tokenizer.encode(text)) > max_token_num:
+                n_too_long += 1
+                continue
+        kept.append(ex)
+    print(
+        f"[codi-filter] kept {len(kept)}/{len(examples)} "
+        f"(dropped non_digit={n_non_digit}, max_token_num={max_token_num}: {n_too_long})",
+        flush=True,
+    )
+    return kept
 
 
 def build_codi_model(
@@ -37,29 +127,59 @@ def build_codi_model(
     use_proj: bool = True,
     lora_r: int = 128,
     lora_alpha: int = 32,
+    lora_dropout: Optional[float] = None,
     base_dtype: torch.dtype = torch.bfloat16,
     device: torch.device = torch.device("cpu"),
     gradient_checkpointing: bool = False,
     target_modules: Optional[List[str]] = None,
+    recipe: str = "legacy",
+    answer_prefix: Optional[str] = None,
+    include_last_cot: Optional[bool] = None,
+    use_bos: Optional[bool] = None,
+    per_layer_std: Optional[bool] = None,
+    include_embed_layer_kd: Optional[bool] = None,
+    prj_dim: Optional[int] = None,
+    prj_dropout: float = 0.0,
+    prj_no_ln: bool = False,
+    freeze_special_embeds: Optional[bool] = None,
+    use_newline_delims: Optional[bool] = None,
+    leading_space_answer: Optional[bool] = None,
+    generate_from_eot: Optional[bool] = None,
 ) -> CODI:
     from peft import LoraConfig, TaskType, get_peft_model
     from transformers import AutoModelForCausalLM, AutoTokenizer
 
-    tokenizer = AutoTokenizer.from_pretrained(model_name)
-    tokenizer.add_special_tokens({"pad_token": "[PAD]"})
+    if recipe not in ("legacy", "faithful"):
+        raise ValueError(f"Unsupported CODI recipe: {recipe!r}")
+    faithful = recipe == "faithful"
 
+    tokenizer = AutoTokenizer.from_pretrained(model_name)
     base_llm = AutoModelForCausalLM.from_pretrained(model_name, dtype=base_dtype)
-    base_llm.resize_token_embeddings(len(tokenizer))
+    orig_vocab_size: Optional[int] = None
+    explicit_pad_id: Optional[int] = None
+
+    if faithful:
+        orig_vocab_size = int(base_llm.config.vocab_size)
+        base_llm.resize_token_embeddings(orig_vocab_size + 3)  # pad, bot, eot (official src/model.py)
+        explicit_pad_id = orig_vocab_size
+        if tokenizer.pad_token_id is None:
+            tokenizer.add_special_tokens({"pad_token": "[PAD]"})
+        tokenizer.pad_token_id = orig_vocab_size
+    else:
+        tokenizer.add_special_tokens({"pad_token": "[PAD]"})
+        base_llm.resize_token_embeddings(len(tokenizer))
+
     base_llm.config.use_cache = False
     base_llm.generation_config.pad_token_id = tokenizer.pad_token_id
     base_llm.generation_config.eos_token_id = tokenizer.eos_token_id
 
+    eff_lora_dropout = (0.1 if faithful else 0.05) if lora_dropout is None else float(lora_dropout)
     mods = target_modules or ["q_proj", "k_proj", "v_proj", "o_proj", "gate_proj", "up_proj", "down_proj"]
     lora_cfg = LoraConfig(
         task_type=TaskType.CAUSAL_LM,
         r=lora_r,
         lora_alpha=lora_alpha,
-        lora_dropout=0.05,
+        lora_dropout=eff_lora_dropout,
         target_modules=mods,
     )
     llm = get_peft_model(base_llm, lora_cfg)
@@ -79,6 +199,21 @@ def build_codi_model(
         teacher_weight=teacher_weight,
         kd_weight=kd_weight,
         use_proj=use_proj,
+        answer_prefix=answer_prefix,
+        recipe=recipe,
+        include_last_cot=include_last_cot,
+        use_bos=use_bos,
+        per_layer_std=per_layer_std,
+        include_embed_layer_kd=include_embed_layer_kd,
+        prj_dim=prj_dim,
+        prj_dropout=prj_dropout,
+        prj_no_ln=prj_no_ln,
+        freeze_special_embeds=freeze_special_embeds,
+        use_newline_delims=use_newline_delims,
+        leading_space_answer=leading_space_answer,
+        generate_from_eot=generate_from_eot,
+        orig_vocab_size=orig_vocab_size,
+        pad_token_id=explicit_pad_id,
     ).to(device)
 
 
@@ -87,8 +222,10 @@ def evaluate_codi(
     model: CODI,
     examples: Sequence[object],
     batch_size: int = 32,
-    max_new_tokens: int = 24,
+    max_new_tokens: Optional[int] = None,
 ) -> Dict[str, object]:
+    if max_new_tokens is None:
+        max_new_tokens = 32 if getattr(model, "generate_from_eot", False) else 24
     model.eval()
     ds = CoLaRQSADataset(examples)
     loader = DataLoader(ds, batch_size=batch_size, shuffle=False, collate_fn=collate_qsa)
@@ -109,7 +246,7 @@ def evaluate_codi(
         kv_lens.extend(int(x) for x in kv_tok.cpu().tolist())
 
         for ex, p_str in zip(batch["example"], pred_strs):
-            ans_extracted = extract_colar_pred_answer(p_str)
+            ans_extracted = extract_codi_pred_answer(p_str)
             res = score_prediction(f"#### {ans_extracted}", ex.steps, ex.answer)
             all_res.append(res)
             if len(raw_samples) < 5:
@@ -133,10 +270,11 @@ def evaluate_codi(
 
 @torch.no_grad()
 def benchmark_codi_bs1_latency(model: CODI, examples: Sequence[object]) -> Dict[str, float]:
+    max_new = 32 if getattr(model, "generate_from_eot", False) else 24
     model.eval()
     device = next(model.llm.parameters()).device
     for ex in examples[:2]:
-        model.codi_generate([ex.question], max_new_tokens=24)
+        model.codi_generate([ex.question], max_new_tokens=max_new)
 
     if device.type == "cuda":
         torch.cuda.reset_peak_memory_stats(device)
@@ -145,7 +283,7 @@ def benchmark_codi_bs1_latency(model: CODI, examples: Sequence[object]) -> Dict[
     steps_tot, kv_tot = 0, 0
     t0 = time.perf_counter()
     for ex in examples:
-        _, n_lat, kv_tok = model.codi_generate([ex.question], max_new_tokens=24)
+        _, n_lat, kv_tok = model.codi_generate([ex.question], max_new_tokens=max_new)
         steps_tot += int(n_lat[0, 0].item())
         kv_tot += int(kv_tok[0].item())
 
@@ -179,26 +317,36 @@ def _compute_lr(step: int, total_updates: int, base_lr: float, warmup_frac: floa
 
 def build_argparser():
     p = argparse.ArgumentParser(description="M3 CODI Reproduction (Self-Distilled Continuous CoT)")
+    p.add_argument("--recipe", choices=["faithful", "legacy"], default="faithful")
     p.add_argument("--model-name", default="meta-llama/Llama-3.2-1B-Instruct")
     p.add_argument("--n-latents", type=int, default=6)
     p.add_argument("--student-weight", type=float, default=1.0)
     p.add_argument("--teacher-weight", type=float, default=1.0)
     p.add_argument("--kd-weight", type=float, default=20.0)
     p.add_argument("--no-proj", action="store_true")
+    p.add_argument("--prj-dim", type=int, default=None, help="Defaults to 2048 (faithful) or hidden_size (legacy)")
+    p.add_argument("--prj-dropout", type=float, default=0.0)
+    p.add_argument("--prj-no-ln", action="store_true")
+    p.add_argument("--include-last-cot", action="store_true", help="Keep last CoT step (paper Table 2 shows -12 pp drop)")
     p.add_argument("--lora-r", type=int, default=128)
     p.add_argument("--lora-alpha", type=int, default=32)
+    p.add_argument("--lora-dropout", type=float, default=None, help="Defaults to 0.1 (faithful) or 0.05 (legacy)")
     p.add_argument(
         "--target-modules",
         default="q_proj,k_proj,v_proj,o_proj,gate_proj,up_proj,down_proj",
         help="Comma-separated LoRA target modules",
     )
     p.add_argument("--epochs", type=int, default=10)
-    p.add_argument("--batch-size", type=int, default=256)
+    p.add_argument("--batch-size", type=int, default=None, help="Defaults to 128 (faithful) or 256 (legacy)")
     p.add_argument("--micro-batch-size", type=int, default=8)
     p.add_argument("--eval-batch-size", type=int, default=32)
     p.add_argument("--lr", type=float, default=8e-4)
+    p.add_argument("--weight-decay", type=float, default=None, help="Defaults to 0.1 (faithful) or 0.01 (legacy)")
+    p.add_argument("--max-grad-norm", type=float, default=None, help="Defaults to 2.0 (faithful) or 1.0 (legacy)")
     p.add_argument("--warmup-frac", type=float, default=0.03)
     p.add_argument("--no-cosine-decay", action="store_true")
+    p.add_argument("--max-token-num", type=int, default=None, help="Defaults to 200 (faithful gsm8k), 1000 (faithful logic), 0 (legacy)")
+    p.add_argument("--keep-non-digit-answer", action="store_true", help="Disable official GSM8K non-digit-start answer filter")
     p.add_argument("--seed", type=int, default=0)
     p.add_argument("--log-every", type=int, default=50)
     p.add_argument("--dataset", choices=["gsm8k", "prosqa", "prontoqa"], default="gsm8k")
@@ -216,8 +364,51 @@ def build_argparser():
     return p
 
 
+def _resolve_train_defaults(args: argparse.Namespace) -> Dict[str, Any]:
+    faithful = args.recipe == "faithful"
+    is_logic = args.dataset in ("prosqa", "prontoqa")
+    eff_bs = (128 if faithful else 256) if args.batch_size is None else int(args.batch_size)
+    weight_decay = (0.1 if faithful else 0.01) if args.weight_decay is None else float(args.weight_decay)
+    max_grad_norm = (2.0 if faithful else 1.0) if args.max_grad_norm is None else float(args.max_grad_norm)
+    lora_dropout = (0.1 if faithful else 0.05) if args.lora_dropout is None else float(args.lora_dropout)
+    prj_dim = 2048 if (faithful and args.prj_dim is None) else args.prj_dim
+    include_last_cot = True if (not faithful) else bool(args.include_last_cot)
+    use_newline_delims = bool(faithful and is_logic)
+    if args.max_token_num is not None:
+        max_token_num = int(args.max_token_num)
+    elif faithful:
+        max_token_num = 1000 if is_logic else 200
+    else:
+        max_token_num = 0
+    skip_non_digit = bool(faithful and not is_logic and not args.keep_non_digit_answer)
+
+    cfg = dict(vars(args))
+    cfg.update(
+        {
+            "batch_size": eff_bs,
+            "weight_decay": weight_decay,
+            "max_grad_norm": max_grad_norm,
+            "lora_dropout": lora_dropout,
+            "prj_dim": prj_dim,
+            "include_last_cot": include_last_cot,
+            "use_bos": faithful,
+            "per_layer_std": faithful,
+            "include_embed_layer_kd": faithful,
+            "freeze_special_embeds": faithful,
+            "use_newline_delims": use_newline_delims,
+            "leading_space_answer": faithful,
+            "generate_from_eot": faithful,
+            "answer_prefix": "The answer is:" if faithful else "Answer:",
+            "max_token_num": max_token_num,
+            "skip_non_digit_answer": skip_non_digit,
+        }
+    )
+    return cfg
+
+
 def main(argv=None):
     args = build_argparser().parse_args(argv)
+    resolved_cfg = _resolve_train_defaults(args)
     random.seed(args.seed)
     torch.manual_seed(args.seed)
     if torch.cuda.is_available():
@@ -225,30 +416,29 @@ def main(argv=None):
 
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     use_bf16 = device.type == "cuda" and torch.cuda.get_device_capability(device)[0] >= 8 and torch.cuda.is_bf16_supported()
+    if args.recipe == "faithful" and device.type == "cuda" and not use_bf16:
+        print(
+            "[WARN] Official CODI uses --bf16, but this GPU lacks BF16; falling back to FP16 + GradScaler.",
+            flush=True,
+        )
     amp_dtype = torch.bfloat16 if use_bf16 else torch.float16
     base_dtype = amp_dtype if device.type == "cuda" else torch.float32
 
-    out_dir = Path(args.out_dir or f"outputs/m3_codi_k{args.n_latents}_{args.epochs}ep_s{args.seed}")
+    suffix = "_faithful" if args.recipe == "faithful" else ""
+    out_dir = Path(args.out_dir or f"outputs/m3_codi{suffix}_k{args.n_latents}_{args.epochs}ep_s{args.seed}")
     out_dir.mkdir(parents=True, exist_ok=True)
     if args.resume and should_skip_completed(out_dir):
         print(f"[resume] {out_dir}/summary.txt already exists; skipping completed run.")
         return
     wall_t0 = time.time()
 
-    mods = [m.strip() for m in args.target_modules.split(",") if m.strip()]
+    build_kw = codi_build_kwargs_from_cfg(resolved_cfg)
     model = build_codi_model(
         model_name=args.model_name,
-        n_latents=args.n_latents,
-        student_weight=args.student_weight,
-        teacher_weight=args.teacher_weight,
-        kd_weight=args.kd_weight,
-        use_proj=not args.no_proj,
-        lora_r=args.lora_r,
-        lora_alpha=args.lora_alpha,
         base_dtype=base_dtype,
         device=device,
         gradient_checkpointing=(not args.no_grad_ckpt),
-        target_modules=mods,
+        **build_kw,
     )
 
     if args.dataset == "prosqa":
@@ -268,16 +458,25 @@ def main(argv=None):
     else:
         splits = load_gsm8k_aug_splits(mode="cot", seed=args.seed)
 
-    train_ds = CoLaRQSADataset(splits["train"])
+    train_examples = filter_codi_train_examples(
+        splits["train"],
+        model.tokenizer,
+        max_token_num=int(resolved_cfg["max_token_num"]),
+        skip_non_digit_answer=bool(resolved_cfg["skip_non_digit_answer"]),
+        use_newline_delims=bool(resolved_cfg["use_newline_delims"]),
+    )
+    train_ds = CoLaRQSADataset(train_examples)
     loader = DataLoader(train_ds, batch_size=args.micro_batch_size, shuffle=True, collate_fn=collate_qsa, drop_last=True)
-    grad_accum = max(1, args.batch_size // args.micro_batch_size)
+    eff_bs = int(resolved_cfg["batch_size"])
+    grad_accum = max(1, eff_bs // args.micro_batch_size)
     total_updates = math.ceil(len(loader) / grad_accum) * args.epochs
     snap_1, snap_2 = max(1, total_updates // 3), max(1, (2 * total_updates) // 3)
 
     trainable_names = {n for n, p in model.named_parameters() if p.requires_grad}
+    save_names = trainable_names | {"bot_embed", "eot_embed"}
     trainable = [p for p in model.parameters() if p.requires_grad]
     assert len(trainable) > 0, "No trainable parameters found!"
-    optimizer = torch.optim.AdamW(trainable, lr=args.lr, weight_decay=0.01)
+    optimizer = torch.optim.AdamW(trainable, lr=args.lr, weight_decay=float(resolved_cfg["weight_decay"]))
     scaler = torch.amp.GradScaler("cuda", enabled=(device.type == "cuda" and not use_bf16))
 
     update_step, log_window, run_loss, run_stu, run_tea, run_kd = 0, 0, 0.0, 0.0, 0.0, 0.0
@@ -292,8 +491,16 @@ def main(argv=None):
     optimizer.zero_grad(set_to_none=True)
 
     print("=================================================================")
-    print(f" M3 CODI Reproduction: k={args.n_latents} kd={args.kd_weight} (seed={args.seed})")
-    print(f" Updates={total_updates} | Micro={args.micro_batch_size} | Eff={args.batch_size} | LR={args.lr} | GradCkpt={not args.no_grad_ckpt}")
+    print(
+        f" M3 CODI ({args.recipe}): k={args.n_latents} kd={args.kd_weight} "
+        f"incl_last_cot={resolved_cfg['include_last_cot']} bos={resolved_cfg['use_bos']} "
+        f"per_layer_std={resolved_cfg['per_layer_std']} (seed={args.seed})"
+    )
+    print(
+        f" Updates={total_updates} | Micro={args.micro_batch_size} | Eff={eff_bs} "
+        f"| LR={args.lr} | WD={resolved_cfg['weight_decay']} | Clip={resolved_cfg['max_grad_norm']} "
+        f"| LoRADrop={resolved_cfg['lora_dropout']} | GradCkpt={not args.no_grad_ckpt} | dtype={amp_dtype}"
+    )
     print("=================================================================")
 
     for epoch in range(start_epoch, args.epochs + 1):
@@ -314,7 +521,7 @@ def main(argv=None):
                 for g in optimizer.param_groups:
                     g["lr"] = cur_lr
                 scaler.unscale_(optimizer)
-                torch.nn.utils.clip_grad_norm_(trainable, 1.0)
+                torch.nn.utils.clip_grad_norm_(trainable, float(resolved_cfg["max_grad_norm"]))
                 scaler.step(optimizer)
                 scaler.update()
                 optimizer.zero_grad(set_to_none=True)
@@ -333,7 +540,7 @@ def main(argv=None):
 
                 if update_step in (snap_1, snap_2):
                     torch.save(
-                        {"state_dict": {k: v.cpu() for k, v in model.state_dict().items() if k in trainable_names}, "cfg": vars(args), "step": update_step},
+                        {"state_dict": {k: v.cpu() for k, v in model.state_dict().items() if k in save_names}, "cfg": resolved_cfg, "step": update_step},
                         out_dir / f"ckpt_step_{update_step}.pt",
                     )
 
@@ -354,7 +561,7 @@ def main(argv=None):
         )
         if args.resume or args.max_run_minutes > 0:
             save_epoch_resume(
-                resume_path, model, trainable_names, optimizer, scaler, epoch, update_step, tokens_seen, extra={"epoch_history": epoch_history}
+                resume_path, model, save_names, optimizer, scaler, epoch, update_step, tokens_seen, extra={"epoch_history": epoch_history}
             )
             if epoch < args.epochs and time_budget_exceeded(wall_t0, args.max_run_minutes):
                 print(f"[resume] Time budget {args.max_run_minutes}m reached after epoch {epoch}; exiting 0 for next slice.", flush=True)
@@ -362,7 +569,7 @@ def main(argv=None):
 
     (out_dir / "epoch_history.json").write_text(json.dumps(epoch_history, indent=2))
     torch.save(
-        {"state_dict": {k: v.cpu() for k, v in model.state_dict().items() if k in trainable_names}, "cfg": vars(args), "step": update_step},
+        {"state_dict": {k: v.cpu() for k, v in model.state_dict().items() if k in save_names}, "cfg": resolved_cfg, "step": update_step},
         out_dir / "codi_final.pt",
     )
 
@@ -371,7 +578,7 @@ def main(argv=None):
         logic_res = evaluate_codi(model, splits["test"], batch_size=args.eval_batch_size)
         (out_dir / f"metrics_{args.dataset}.json").write_text(json.dumps(logic_res, indent=2))
         summary = (
-            f"M3 CODI {ds_label} (k={args.n_latents}, ep={args.epochs}, s={args.seed})\n"
+            f"M3 CODI {ds_label} ({args.recipe}, k={args.n_latents}, ep={args.epochs}, s={args.seed})\n"
             f"{ds_label} Test Ans Acc : {logic_res['answer_accuracy']*100:.2f}% (#L={logic_res['mean_n_latent_forward']:.2f}, KV={logic_res['mean_kv_kb']:.1f} KB)\n"
         )
         print("\n" + summary)
@@ -396,7 +603,7 @@ def main(argv=None):
 
     prosqa_acc = f"{ood_res['prosqa']['answer_accuracy']*100:.2f}%" if "prosqa" in ood_res else "N/A"
     summary = (
-        f"M3 CODI Baseline: k={args.n_latents}, kd={args.kd_weight}, ep={args.epochs}, seed={args.seed}\n"
+        f"M3 CODI Baseline ({args.recipe}): k={args.n_latents}, kd={args.kd_weight}, ep={args.epochs}, seed={args.seed}\n"
         f"GSM8K Test Ans Acc  : {gsm8k_res['answer_accuracy']*100:.2f}% (#L={gsm8k_res['mean_n_latent_forward']:.2f}, KV={gsm8k_res['mean_kv_tokens']:.1f} tok / {gsm8k_res['mean_kv_kb']:.1f} KB)\n"
         f"bs=1 Eff (n={bs1_eff['n_samples']}): Lat={bs1_eff['ms_per_sample']:.1f} ms/ex | KV={bs1_eff['mean_kv_kb']:.1f} KB\n"
         f"SVAMP Ans Acc       : {ood_res['svamp']['answer_accuracy']*100:.2f}%\n"

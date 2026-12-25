@@ -1,10 +1,20 @@
 """CODI: Compressing Chain-of-Thought into Continuous Space via Self-Distillation.
 
-Implements Shen et al. (2025, arXiv:2502.21074) for Llama-3.2-1B-Instruct with:
-  - Joint Teacher SFT (explicit CoT -> Answer) & Student SFT (<bot> -> n_latents -> <eot> -> Answer)
-  - 2-layer GELU + LayerNorm latent projector (`prj`) across continuous thought steps
-  - Multi-layer smooth-L1 hidden-state distillation on the final answer prompt token (':'),
-    normalized by teacher hidden-state standard deviation (with zero mid-sequence padding).
+Implements Shen et al. (2025, arXiv:2502.21074v3) and official `zhenyi4/codi` (`2c23146`) with two
+explicit recipes:
+  - `recipe="faithful"` (default for new training in `train_codi.py`):
+      * Excludes final CoT step (`include_last_cot=False`, paper §3.5 / Table 2)
+      * Per-layer teacher-std-normalized SmoothL1 distillation over all hidden states (incl. layer 0,
+        paper §3.5 / official `src/model.py`)
+      * BOS-prepended question prompt (`use_bos=True`), `"The answer is: {ans}"` with leading space,
+        dataset-matched newline delimiters (`use_newline_delims=True` on ProntoQA/ProsQA, `False` on GSM8K)
+      * Exact pre-answer distill token position: `' '` for numeric (`' 42' -> [' ', '42']`, matching
+        official `src/model.py`), `':'` for space-fused answers (`' True' -> [' True']`, matching
+        paper §3.4 / Fig. A1 and fixing official git's Llama-3.2 boolean position bug)
+      * Frozen resized `<bot>`/`<eot>` embeddings (`orig_vocab_size + 1, +2`) + 2-layer GELU + LayerNorm `prj`
+      * Greedy generation starting from `[<eot>]` (official `test.py`), slicing off dummy vocab tokens
+      * Preserves full `attention_mask` + explicit `position_ids` (equivalent to official `fix_attn_mask=True`)
+  - `recipe="legacy"` (default constructor arg for backward-compatible loading of earlier checkpoints).
 """
 from __future__ import annotations
 
@@ -29,35 +39,88 @@ class CODI(nn.Module):
         teacher_weight: float = 1.0,
         kd_weight: float = 20.0,
         use_proj: bool = True,
-        answer_prefix: str = "Answer:",
+        answer_prefix: Optional[str] = None,
+        recipe: str = "legacy",
+        include_last_cot: Optional[bool] = None,
+        use_bos: Optional[bool] = None,
+        per_layer_std: Optional[bool] = None,
+        include_embed_layer_kd: Optional[bool] = None,
+        prj_dim: Optional[int] = None,
+        prj_dropout: float = 0.0,
+        prj_no_ln: bool = False,
+        freeze_special_embeds: Optional[bool] = None,
+        use_newline_delims: Optional[bool] = None,
+        leading_space_answer: Optional[bool] = None,
+        generate_from_eot: Optional[bool] = None,
+        orig_vocab_size: Optional[int] = None,
+        pad_token_id: Optional[int] = None,
     ):
         super().__init__()
+        if recipe not in ("legacy", "faithful"):
+            raise ValueError(f"Unsupported CODI recipe: {recipe!r} (expected 'faithful' or 'legacy')")
+        faithful = recipe == "faithful"
+
         self.llm = llm
         self.tokenizer = tokenizer
+        self.recipe = recipe
         self.n_latents = max(1, int(n_latents))
         self.student_weight = float(student_weight)
         self.teacher_weight = float(teacher_weight)
         self.kd_weight = float(kd_weight)
         self.use_proj = bool(use_proj)
-        self.question_template = "Question: {} Let's think step by step:"
-        self.answer_prefix = answer_prefix
+        self.include_last_cot = (not faithful) if include_last_cot is None else bool(include_last_cot)
+        self.use_bos = faithful if use_bos is None else bool(use_bos)
+        self.per_layer_std = faithful if per_layer_std is None else bool(per_layer_std)
+        self.include_embed_layer_kd = faithful if include_embed_layer_kd is None else bool(include_embed_layer_kd)
+        self.prj_dropout = float(prj_dropout)
+        self.prj_no_ln = bool(prj_no_ln)
+        self.freeze_special_embeds = faithful if freeze_special_embeds is None else bool(freeze_special_embeds)
+        self.use_newline_delims = False if use_newline_delims is None else bool(use_newline_delims)
+        self.leading_space_answer = faithful if leading_space_answer is None else bool(leading_space_answer)
+        self.generate_from_eot = faithful if generate_from_eot is None else bool(generate_from_eot)
+        self._explicit_pad_token_id = int(pad_token_id) if pad_token_id is not None else None
+        self.orig_vocab_size = int(orig_vocab_size) if orig_vocab_size is not None else None
 
-        self.prefix_ids: List[int] = list(tokenizer.encode(answer_prefix, add_special_tokens=False))
-        assert len(self.prefix_ids) >= 1, f"Answer prefix {answer_prefix!r} must tokenize to >=1 token"
-        # Distillation probes the final prefix token (':') right before answer generation.
-        self.student_distill_offset = len(self.prefix_ids)  # relative to [<eot>, *prefix_ids, ...]
+        if faithful:
+            self.question_template = "{}\n" if self.use_newline_delims else "{}"
+            default_prefix = "The answer is:"
+        else:
+            self.question_template = "Question: {} Let's think step by step:"
+            default_prefix = "Answer:"
+        self.answer_prefix = default_prefix if answer_prefix is None else answer_prefix
+
+        self.prefix_ids: List[int] = list(tokenizer.encode(self.answer_prefix, add_special_tokens=False))
+        assert len(self.prefix_ids) >= 1, f"Answer prefix {self.answer_prefix!r} must tokenize to >=1 token"
+        # Legacy offset points to the final prefix token (':'); faithful computes per-example offset.
+        self.student_distill_offset = len(self.prefix_ids)
 
         hidden_size = int(llm.config.hidden_size)
-        self.bot_embed = nn.Parameter(torch.randn(1, 1, hidden_size, dtype=torch.float32) * 0.02)
-        self.eot_embed = nn.Parameter(torch.randn(1, 1, hidden_size, dtype=torch.float32) * 0.02)
+        self.prj_dim = hidden_size if prj_dim is None else int(prj_dim)
+
+        emb_weight = llm.get_input_embeddings().weight
+        if self.freeze_special_embeds and self.orig_vocab_size is not None and emb_weight.shape[0] >= self.orig_vocab_size + 3:
+            bot_init = emb_weight[self.orig_vocab_size + 1].detach().float().clone().view(1, 1, hidden_size)
+            eot_init = emb_weight[self.orig_vocab_size + 2].detach().float().clone().view(1, 1, hidden_size)
+        else:
+            bot_init = torch.randn(1, 1, hidden_size, dtype=torch.float32) * 0.02
+            eot_init = torch.randn(1, 1, hidden_size, dtype=torch.float32) * 0.02
+        self.bot_embed = nn.Parameter(bot_init, requires_grad=(not self.freeze_special_embeds))
+        self.eot_embed = nn.Parameter(eot_init, requires_grad=(not self.freeze_special_embeds))
 
         if self.use_proj:
-            self.prj: nn.Module = nn.Sequential(
-                nn.Linear(hidden_size, hidden_size),
-                nn.GELU(),
-                nn.Linear(hidden_size, hidden_size),
-                nn.LayerNorm(hidden_size),
+            layers: List[nn.Module] = []
+            if self.prj_dropout > 0.0:
+                layers.append(nn.Dropout(self.prj_dropout))
+            layers.extend(
+                [
+                    nn.Linear(hidden_size, self.prj_dim),
+                    nn.GELU(),
+                    nn.Linear(self.prj_dim, hidden_size),
+                ]
             )
+            if not self.prj_no_ln:
+                layers.append(nn.LayerNorm(hidden_size))
+            self.prj: nn.Module = nn.Sequential(*layers)
         else:
             self.prj = nn.Identity()
 
@@ -65,10 +128,50 @@ class CODI(nn.Module):
         return self.llm.get_input_embeddings()
 
     def _pad_id(self) -> int:
+        if self._explicit_pad_token_id is not None:
+            return self._explicit_pad_token_id
         return self.tokenizer.pad_token_id if self.tokenizer.pad_token_id is not None else 0
 
     def _eos_id(self) -> int:
         return self.tokenizer.eos_token_id if self.tokenizer.eos_token_id is not None else self._pad_id()
+
+    def _encode_question(self, question: str) -> List[int]:
+        q_text = self.question_template.format(question.strip())
+        ids = list(self.tokenizer.encode(q_text, add_special_tokens=self.use_bos))
+        if self.use_bos:
+            bos_id = getattr(self.tokenizer, "bos_token_id", None)
+            if bos_id is not None and (not ids or ids[0] != bos_id):
+                ids = [int(bos_id)] + ids
+        return ids
+
+    def _format_cot_text(self, step_str: str) -> str:
+        lines = [s.strip() for s in step_str.splitlines() if s.strip()]
+        if not self.include_last_cot:
+            lines = lines[:-1]
+        if not lines:
+            return ""
+        if self.use_newline_delims:
+            return "\n".join(lines) + "\n"
+        return " ".join(lines)
+
+    def _encode_answer_with_distill_offset(self, answer: str) -> Tuple[List[int], int]:
+        """Return `(answer_ids_without_eos, first_nonspace_offset)` after `self.prefix_ids`.
+
+        Under `leading_space_answer=True`:
+          - Numeric `'42'` -> `[' ', '42']` -> offset=1 (distills `' '`, predicting `'42'`,
+            matching official `zhenyi4/codi` `src/model.py`).
+          - Boolean `'True'` -> `[' True']` -> offset=0 (distills `':'`, predicting `' True'`,
+            matching paper §3.4 / Fig. A1 and fixing official git's Llama-3.2 boolean bug).
+        """
+        a_str = str(answer).strip()
+        text = f" {a_str}" if self.leading_space_answer else a_str
+        a_core = list(self.tokenizer.encode(text, add_special_tokens=False))
+        offset = 0
+        if self.leading_space_answer and len(a_core) >= 2:
+            # Skip standalone whitespace token(s) so distillation lands on the token predicting answer[0].
+            while offset < len(a_core) - 1 and self.tokenizer.decode([a_core[offset]]).strip() == "":
+                offset += 1
+        return a_core, offset
 
     def _build_teacher_inputs(
         self,
@@ -85,12 +188,13 @@ class CODI(nn.Module):
         distill_indices: List[int] = []
 
         for q_ids, step_str, ans in zip(q_ids_list, steps_list, answers):
-            s_clean = " ".join(s.strip() for s in step_str.splitlines() if s.strip())
+            s_clean = self._format_cot_text(step_str)
             s_ids = list(self.tokenizer.encode(s_clean, add_special_tokens=False)) if s_clean else []
-            a_ids = list(self.tokenizer.encode(str(ans).strip(), add_special_tokens=False)) + [eos_id]
+            a_core, ans_off = self._encode_answer_with_distill_offset(ans)
+            a_ids = a_core + [eos_id]
             seq = q_ids + s_ids + self.prefix_ids + a_ids
             lbl = ([-100] * len(q_ids)) + s_ids + self.prefix_ids + a_ids
-            distill_indices.append(len(q_ids) + len(s_ids) + len(self.prefix_ids) - 1)
+            distill_indices.append(len(q_ids) + len(s_ids) + len(self.prefix_ids) + ans_off - 1)
             seqs.append(seq)
             lbls.append(lbl)
 
@@ -127,14 +231,17 @@ class CODI(nn.Module):
         self,
         answers: List[str],
         device: torch.device,
-    ) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    ) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor, List[int]]:
         """Right-pad [prefix, answer, eos] (excluding <eot>) and labels matching it."""
         pad_id = self._pad_id()
         eos_id = self._eos_id()
-        seqs = [
-            self.prefix_ids + list(self.tokenizer.encode(str(a).strip(), add_special_tokens=False)) + [eos_id]
-            for a in answers
-        ]
+        seqs: List[List[int]] = []
+        distill_offsets: List[int] = []
+        for a in answers:
+            a_core, ans_off = self._encode_answer_with_distill_offset(a)
+            seqs.append(self.prefix_ids + a_core + [eos_id])
+            # Relative to [<eot>, *prefix_ids, *a_core, eos]: index of token predicting first nonspace answer token.
+            distill_offsets.append(len(self.prefix_ids) + ans_off)
         max_a = max(len(s) for s in seqs)
         B = len(seqs)
         a_ids = torch.full((B, max_a), pad_id, device=device, dtype=torch.long)
@@ -146,7 +253,7 @@ class CODI(nn.Module):
             a_ids[b, :n] = t
             a_mask[b, :n] = 1
             a_lbl[b, :n] = t
-        return a_ids, a_mask, a_lbl
+        return a_ids, a_mask, a_lbl, distill_offsets
 
     def _can_use_cache(self) -> bool:
         return not bool(getattr(self.llm, "is_gradient_checkpointing", False))
@@ -231,10 +338,7 @@ class CODI(nn.Module):
         device = emb_layer.weight.device
         dtype = emb_layer.weight.dtype
 
-        q_ids_list = [
-            list(self.tokenizer.encode(self.question_template.format(q.strip()), add_special_tokens=False))
-            for q in questions
-        ]
+        q_ids_list = [self._encode_question(q) for q in questions]
         q_ids, q_mask = self._left_pad_questions(q_ids_list, device=device)
         q_embeds = emb_layer(q_ids)
         bot = self.bot_embed.to(dtype).expand(B, 1, -1)
@@ -253,6 +357,22 @@ class CODI(nn.Module):
             self.llm.config.use_cache = was_cache
         return torch.cat(latents_out, dim=1) if latents_out else q_embeds[:, :0, :]
 
+    def _compute_kd_loss(self, s_distill: torch.Tensor, t_distill: torch.Tensor) -> torch.Tensor:
+        """Compute teacher-std-normalized SmoothL1 distillation `(B, n_layers, H)` -> scalar."""
+        t_det = t_distill.detach().float()
+        s_flt = s_distill.float()
+        if self.per_layer_std:
+            # Matches paper §3.5 and official `zhenyi4/codi` `src/model.py`: per-layer std normalization.
+            n_layers = t_det.shape[1]
+            kd_sum = s_flt.new_zeros(())
+            for j in range(n_layers):
+                t_j = t_det[:, j, :]
+                s_j = s_flt[:, j, :]
+                kd_sum = kd_sum + F.smooth_l1_loss(s_j, t_j) / t_j.std().clamp(min=1e-6)
+            return kd_sum / float(n_layers)
+        t_std = t_det.std().clamp(min=1e-6)
+        return F.smooth_l1_loss(s_flt, t_det) / t_std
+
     def forward(
         self,
         questions: List[str],
@@ -264,12 +384,9 @@ class CODI(nn.Module):
         device = emb_layer.weight.device
         dtype = emb_layer.weight.dtype
 
-        q_ids_list = [
-            list(self.tokenizer.encode(self.question_template.format(q.strip()), add_special_tokens=False))
-            for q in questions
-        ]
+        q_ids_list = [self._encode_question(q) for q in questions]
 
-        # 1. Teacher forward on [Q, steps, Answer:, ans, eos]
+        # 1. Teacher forward on [Q, steps, prefix, ans, eos]
         t_ids, t_mask, t_pos, t_lbl, t_distill_idx = self._build_teacher_inputs(
             q_ids_list, steps_list, answers, device=device
         )
@@ -282,12 +399,12 @@ class CODI(nn.Module):
             output_hidden_states=True,
         )
         teacher_loss = t_out.loss
-        # Hidden states across all transformer layers (exclude embedding layer 0): (B, n_layers, T, H)
-        t_stack = torch.stack(t_out.hidden_states[1:], dim=1)
+        hs_start = 0 if self.include_embed_layer_kd else 1
+        t_stack = torch.stack(t_out.hidden_states[hs_start:], dim=1)
         b_idx = torch.arange(B, device=device)
         t_distill = t_stack[b_idx, :, torch.tensor(t_distill_idx, device=device), :]  # (B, n_layers, H)
 
-        # 2. Student forward: [left-pad Q, <bot>] -> n_latents thoughts -> [<eot>, Answer:, ans, eos]
+        # 2. Student forward: [left-pad Q, <bot>] -> n_latents thoughts -> [<eot>, prefix, ans, eos]
         q_ids, q_mask = self._left_pad_questions(q_ids_list, device=device)
         q_embeds = emb_layer(q_ids)
         bot = self.bot_embed.to(dtype).expand(B, 1, -1)
@@ -305,7 +422,7 @@ class CODI(nn.Module):
                 prefix_embeds, prefix_mask, prefix_pos, dtype=dtype, use_cache=use_cache
             )
 
-            a_ids, a_mask, a_lbl = self._build_student_answer_inputs(answers, device=device)
+            a_ids, a_mask, a_lbl, s_distill_offsets = self._build_student_answer_inputs(answers, device=device)
             a_embeds = emb_layer(a_ids)
             eot = self.eot_embed.to(dtype).expand(B, 1, -1)
             stu_tail_embeds = torch.cat([eot, a_embeds], dim=1)
@@ -324,7 +441,7 @@ class CODI(nn.Module):
                     use_cache=False,
                     output_hidden_states=True,
                 )
-                s_distill_pos = self.student_distill_offset
+                s_distill_idx = torch.tensor(s_distill_offsets, device=device, dtype=torch.long)
             else:
                 assert full_embeds is not None
                 prefix_thought_len = full_embeds.shape[1]
@@ -344,18 +461,18 @@ class CODI(nn.Module):
                     use_cache=False,
                     output_hidden_states=True,
                 )
-                s_distill_pos = prefix_thought_len + self.student_distill_offset
+                s_distill_idx = torch.tensor(
+                    [prefix_thought_len + off for off in s_distill_offsets], device=device, dtype=torch.long
+                )
         finally:
             self.llm.config.use_cache = was_cache
 
         student_loss = s_out.loss
-        s_stack = torch.stack(s_out.hidden_states[1:], dim=1)
-        s_distill = s_stack[:, :, s_distill_pos, :]
+        s_stack = torch.stack(s_out.hidden_states[hs_start:], dim=1)
+        s_distill = s_stack[b_idx, :, s_distill_idx, :]
 
-        # 3. Teacher-normalized smooth-L1 distillation across all non-embedding layers
-        t_det = t_distill.detach().float()
-        t_std = t_det.std().clamp(min=1e-6)
-        kd_loss = F.smooth_l1_loss(s_distill.float(), t_det) / t_std
+        # 3. Teacher-normalized smooth-L1 distillation
+        kd_loss = self._compute_kd_loss(s_distill, t_distill)
 
         total_loss = (
             self.student_weight * student_loss
@@ -373,18 +490,22 @@ class CODI(nn.Module):
     def codi_generate(
         self,
         questions: List[str],
-        max_new_tokens: int = 24,
+        max_new_tokens: Optional[int] = None,
     ) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
-        """Greedy student rollout: [Q, <bot>] -> n_latents thoughts -> [<eot>, Answer:] -> greedy answer."""
+        """Greedy student rollout.
+
+        - Faithful (`generate_from_eot=True`): [Q, <bot>] -> n_latents -> [<eot>] -> greedy decode
+          (matching official `test.py` with `remove_eos=True`, slicing off dummy resized vocab tokens).
+        - Legacy (`generate_from_eot=False`): [Q, <bot>] -> n_latents -> [<eot>, Answer:] -> greedy decode.
+        """
+        if max_new_tokens is None:
+            max_new_tokens = 32 if self.generate_from_eot else 24
         B = len(questions)
         emb_layer = self.get_input_embeddings()
         device = emb_layer.weight.device
         dtype = emb_layer.weight.dtype
 
-        q_ids_list = [
-            list(self.tokenizer.encode(self.question_template.format(q.strip()), add_special_tokens=False))
-            for q in questions
-        ]
+        q_ids_list = [self._encode_question(q) for q in questions]
         q_ids, q_mask = self._left_pad_questions(q_ids_list, device=device)
         q_embeds = emb_layer(q_ids)
         bot = self.bot_embed.to(dtype).expand(B, 1, -1)
@@ -399,9 +520,11 @@ class CODI(nn.Module):
                 prefix_embeds, prefix_mask, prefix_pos, dtype=dtype, use_cache=True
             )
             eot = self.eot_embed.to(dtype).expand(B, 1, -1)
-            pref_t = torch.tensor(self.prefix_ids, device=device, dtype=torch.long).unsqueeze(0).expand(B, -1)
-            pref_embeds = emb_layer(pref_t)
-            prompt_tail_embeds = torch.cat([eot, pref_embeds], dim=1)
+            if self.generate_from_eot:
+                prompt_tail_embeds = eot
+            else:
+                pref_t = torch.tensor(self.prefix_ids, device=device, dtype=torch.long).unsqueeze(0).expand(B, -1)
+                prompt_tail_embeds = torch.cat([eot, emb_layer(pref_t)], dim=1)
             tail_len = prompt_tail_embeds.shape[1]
             tail_mask = torch.ones((B, tail_len), device=device, dtype=torch.long)
             cur_mask = torch.cat([cur_mask, tail_mask], dim=1)
@@ -416,14 +539,20 @@ class CODI(nn.Module):
             )
             past_kv = out.past_key_values
             cur_pos = tail_pos[:, -1:]
-            # Match CoLaR/Token-MTP KV-cache accounting: count prompt + latents + answer prefix before decoding answer tokens.
+            # Match CoLaR/Token-MTP KV-cache accounting: count prompt + latents + pre-decode tail.
             pre_answer_kv_lens = cur_mask.sum(dim=1)
 
             eos_id = self._eos_id()
             pad_id = self._pad_id()
+            logit_limit = self.orig_vocab_size if (self.generate_from_eot and self.orig_vocab_size is not None) else None
+
+            def _pick_next(step_logits: torch.Tensor) -> torch.Tensor:
+                sl = step_logits[:, :logit_limit] if logit_limit is not None else step_logits
+                return sl.argmax(dim=-1, keepdim=True)
+
             gen_tokens: List[torch.Tensor] = []
             finished = torch.zeros((B, 1), device=device, dtype=torch.bool)
-            next_tok = out.logits[:, -1].argmax(dim=-1, keepdim=True)
+            next_tok = _pick_next(out.logits[:, -1])
             gen_tokens.append(next_tok)
             finished = finished | (next_tok == eos_id)
 
@@ -441,7 +570,7 @@ class CODI(nn.Module):
                     use_cache=True,
                 )
                 past_kv = out.past_key_values
-                next_tok = out.logits[:, -1].argmax(dim=-1, keepdim=True)
+                next_tok = _pick_next(out.logits[:, -1])
                 next_tok = torch.where(finished, torch.full_like(next_tok, pad_id), next_tok)
                 gen_tokens.append(next_tok)
                 finished = finished | (next_tok == eos_id)

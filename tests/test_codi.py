@@ -189,3 +189,178 @@ def test_codi_extract_latents_and_unified_probe(tmp_path):
     assert "problem_full_step_decodability" in res["free_running_decodability"]
     assert "full_step_decodability" in res["free_running_decodability"]
     assert "valid_step_rate" in res["free_running_decodability"]
+
+
+class _LlamaLikeTok:
+    """Mimics Llama-3.2 BPE behavior: BOS=128000->2, EOS=3, ' 42'->[' ','42'], ' True'->[' True']."""
+
+    def __init__(self):
+        self.vocab = {"[PAD]": 0, "<eos>": 1, "<bos>": 2, " ": 3, "42": 4, " True": 5, " False": 6, "The": 7, " answer": 8, " is": 9, ":": 10, "\n": 11, "-3": 12}
+        self.pad_token_id = 0
+        self.eos_token_id = 1
+        self.bos_token_id = 2
+
+    def _add(self, tok: str) -> int:
+        if tok not in self.vocab:
+            self.vocab[tok] = len(self.vocab)
+        return self.vocab[tok]
+
+    def encode(self, text: str, add_special_tokens: bool = False):
+        ids = [self.bos_token_id] if add_special_tokens else []
+        if text == "The answer is:":
+            return ids + [7, 8, 9, 10]
+        if text == " 42":
+            return ids + [3, 4]
+        if text == " True":
+            return ids + [5]
+        if text == " False":
+            return ids + [6]
+        if text == " -3":
+            return ids + [12]
+        for piece in text.replace("\n", " \n ").split(" "):
+            if piece:
+                ids.append(self._add(piece))
+        return ids
+
+    def decode(self, ids, skip_special_tokens=True):
+        inv = {v: k for k, v in self.vocab.items()}
+        out = []
+        for t in ids:
+            ti = int(t)
+            if skip_special_tokens and ti in (0, 1, 2):
+                continue
+            out.append(inv.get(ti, "?"))
+        return "".join(out)
+
+    def batch_decode(self, ids, skip_special_tokens=True):
+        return [self.decode(r, skip_special_tokens=skip_special_tokens) for r in ids]
+
+
+def test_codi_faithful_recipe_matches_paper_and_official_git():
+    from dlm.train.train_codi import (
+        _resolve_train_defaults,
+        build_argparser,
+        codi_build_kwargs_from_cfg,
+        extract_codi_pred_answer,
+        filter_codi_train_examples,
+    )
+
+    torch.manual_seed(1)
+    tok = _LlamaLikeTok()
+    orig_vocab = 64
+    llm = _MiniLlama(vocab_size=orig_vocab + 3, hidden_size=32)
+    with torch.no_grad():
+        llm.emb.weight[orig_vocab + 1].fill_(0.25)
+        llm.emb.weight[orig_vocab + 2].fill_(-0.5)
+
+    model = CODI(
+        llm=llm,
+        tokenizer=tok,
+        n_latents=6,
+        kd_weight=20.0,
+        recipe="faithful",
+        use_newline_delims=True,
+        orig_vocab_size=orig_vocab,
+        pad_token_id=orig_vocab,
+    )
+    # 1. Frozen special embeddings initialized from resized vocab rows (orig+1, orig+2)
+    assert not model.bot_embed.requires_grad and not model.eot_embed.requires_grad
+    assert torch.allclose(model.bot_embed, torch.full((1, 1, 32), 0.25))
+    assert torch.allclose(model.eot_embed, torch.full((1, 1, 32), -0.5))
+    assert model._pad_id() == orig_vocab
+
+    # 2. BOS prepended to Q; last CoT step dropped; newline delimiters; exact distill positions
+    questions = ["Q1", "Q2 longer"]
+    steps = ["step1\nstep2\nLAST_STEP", "a1\nLAST_A"]
+    answers = ["42", "True"]
+    q_ids = [model._encode_question(q) for q in questions]
+    assert all(q[0] == tok.bos_token_id for q in q_ids)
+    assert q_ids[0][-1] == tok.vocab["\n"]
+
+    # Pre-register sentinel tokens so checking absence truly tests dropping last CoT step.
+    last_step_id = tok._add("LAST_STEP")
+    last_a_id = tok._add("LAST_A")
+    t_ids, t_mask, _, t_lbl, t_idx = model._build_teacher_inputs(q_ids, steps, answers, torch.device("cpu"))
+    assert last_step_id not in t_ids[0].tolist()
+    assert last_a_id not in t_ids[1].tolist()
+    assert tok.vocab["step2"] in t_ids[0].tolist()
+    # Numeric ' 42' -> distills ' ' (predicts '42'); boolean ' True' -> distills ':' (predicts ' True')
+    assert t_ids[0, t_idx[0]].item() == tok.vocab[" "] and t_ids[0, t_idx[0] + 1].item() == tok.vocab["42"]
+    assert t_ids[1, t_idx[1]].item() == tok.vocab[":"] and t_ids[1, t_idx[1] + 1].item() == tok.vocab[" True"]
+    # Prefix/answer unmasked in teacher labels; Q masked
+    assert (t_lbl[0, : len(q_ids[0])] == -100).all()
+    assert (t_lbl[0, t_idx[0] : t_idx[0] + 2] == t_ids[0, t_idx[0] : t_idx[0] + 2]).all()
+
+    # Student distill offsets align identically with teacher targets
+    a_ids, _, a_lbl, s_off = model._build_student_answer_inputs(answers, torch.device("cpu"))
+    assert s_off[0] == len(model.prefix_ids) + 1  # ' ' inside [<eot>, *prefix, ' ', '42', eos]
+    assert s_off[1] == len(model.prefix_ids)  # ':' inside [<eot>, *prefix, ' True', eos]
+    assert (a_lbl[0, : len(model.prefix_ids)] == torch.tensor(model.prefix_ids)).all()
+
+    # 3. Per-layer teacher-std KD over all hidden states (incl. layer 0) matches reference formula
+    s_fake = torch.randn(2, 3, 32)
+    t_fake = torch.stack([torch.randn(2, 32) * 0.1, torch.randn(2, 32) * 1.0, torch.randn(2, 32) * 10.0], dim=1)
+    got = model._compute_kd_loss(s_fake, t_fake)
+    ref = sum(F.smooth_l1_loss(s_fake[:, j], t_fake[:, j]) / t_fake[:, j].std() for j in range(3)) / 3.0
+    assert torch.allclose(got, ref, atol=1e-6)
+
+    # 4. Cached vs uncached equivalence under faithful mode + backward leaves bot/eot grads None
+    model.eval()
+    with torch.no_grad():
+        llm.is_gradient_checkpointing = False
+        out_c = model(questions, steps, answers)
+        llm.is_gradient_checkpointing = True
+        out_u = model(questions, steps, answers)
+    assert torch.allclose(out_c["total_loss"], out_u["total_loss"], atol=1e-4)
+
+    llm.is_gradient_checkpointing = False
+    model.train()
+    loss_d = model(questions, steps, answers)
+    loss_d["total_loss"].backward()
+    assert model.bot_embed.grad is None and model.eot_embed.grad is None
+    assert sum(p.grad.abs().sum().item() for p in model.prj.parameters() if p.grad is not None) > 0.0
+
+    # 5. generate_from_eot slices dummy resized vocab tokens (>= orig_vocab_size)
+    llm.lm_head = nn.Linear(32, orig_vocab + 3, bias=True)
+    with torch.no_grad():
+        llm.lm_head.weight.zero_()
+        llm.lm_head.bias.zero_()
+        llm.lm_head.bias[orig_vocab + 1] = 10.0  # dummy <bot> would win without slicing
+        llm.lm_head.bias[tok.vocab["42"]] = 5.0
+    pred_ids, n_lat, kv_len = model.eval().codi_generate(questions, max_new_tokens=4)
+    assert (pred_ids < orig_vocab).all()
+    assert (pred_ids == tok.vocab["42"]).all()
+    assert (n_lat == 6).all()
+    assert kv_len.shape == (2,)
+
+    # 6. Parser handles official 'The answer is:' plus legacy fallbacks
+    assert extract_codi_pred_answer("The answer is: 42") == "42"
+    assert extract_codi_pred_answer("The answer is: True") == "True"
+    assert extract_codi_pred_answer("The answer is: Tom is a zhorpus") == "Tom is a zhorpus"
+    assert extract_codi_pred_answer("Answer:18") == "18"
+    assert extract_codi_pred_answer("#### 99") == "99"
+
+    # 7. CLI defaults & backward-compat cfg roundtrip
+    args_f = build_argparser().parse_args(["--dataset", "gsm8k"])
+    cfg_f = _resolve_train_defaults(args_f)
+    assert cfg_f["recipe"] == "faithful" and cfg_f["batch_size"] == 128
+    assert cfg_f["weight_decay"] == 0.1 and cfg_f["max_grad_norm"] == 2.0 and cfg_f["lora_dropout"] == 0.1
+    assert cfg_f["include_last_cot"] is False and cfg_f["use_bos"] is True and cfg_f["per_layer_std"] is True
+    assert cfg_f["max_token_num"] == 200 and cfg_f["skip_non_digit_answer"] is True and cfg_f["use_newline_delims"] is False
+    kw_f = codi_build_kwargs_from_cfg(cfg_f)
+    assert kw_f["recipe"] == "faithful" and kw_f["per_layer_std"] is True and kw_f["answer_prefix"] == "The answer is:"
+
+    cfg_pq = _resolve_train_defaults(build_argparser().parse_args(["--dataset", "prontoqa"]))
+    assert cfg_pq["max_token_num"] == 1000 and cfg_pq["skip_non_digit_answer"] is False and cfg_pq["use_newline_delims"] is True
+
+    kw_old = codi_build_kwargs_from_cfg({"n_latents": 6, "lora_r": 128, "lora_alpha": 32})
+    assert kw_old["recipe"] == "legacy"
+
+    # 8. Dataset filter drops non-digit-start answers and > max_token_num
+    exs = [
+        SimpleNamespace(question="q1", steps=["s1"], answer="42"),
+        SimpleNamespace(question="q2", steps=["s1"], answer="-3"),
+        SimpleNamespace(question="q3 " * 30, steps=["s1"], answer="7"),
+    ]
+    kept = filter_codi_train_examples(exs, tok, max_token_num=15, skip_non_digit_answer=True, use_newline_delims=False)
+    assert [e.answer for e in kept] == ["42"]

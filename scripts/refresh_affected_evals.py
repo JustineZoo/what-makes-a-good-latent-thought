@@ -16,7 +16,7 @@ from dlm.data.prontoqa_nl import load_prontoqa_nl_split
 from dlm.data.prosqa import load_prosqa_split
 from dlm.models.codec_colar_gen import CodecTargetCoLaR
 from dlm.models.llm_codec import LLMLatentGenerator
-from dlm.train.train_codi import build_codi_model, evaluate_codi
+from dlm.train.train_codi import build_codi_model, codi_build_kwargs_from_cfg, evaluate_codi
 from dlm.train.train_colar_codec_gen import evaluate_codec_colar_gen, load_frozen_codec
 from dlm.train.train_llm_codec import evaluate_chunk_local_ceiling
 from dlm.train.train_llm_generator import evaluate_generator
@@ -312,20 +312,12 @@ def refresh_codi(d: Path, device: torch.device, base_dtype, model_name: str = DE
         return
     splits = _load_splits(ds_name, cfg)
 
-    mods = [m.strip() for m in str(cfg.get("target_modules", "q_proj,k_proj,v_proj,o_proj,gate_proj,up_proj,down_proj")).split(",") if m.strip()]
     model = build_codi_model(
         model_name=model_name,
         device=device,
         base_dtype=base_dtype,
-        n_latents=int(cfg.get("n_latents", 6)),
-        student_weight=float(cfg.get("student_weight", 1.0)),
-        teacher_weight=float(cfg.get("teacher_weight", 1.0)),
-        kd_weight=float(cfg.get("kd_weight", 20.0)),
-        lora_r=int(cfg.get("lora_r", 128)),
-        lora_alpha=int(cfg.get("lora_alpha", 32)),
         gradient_checkpointing=False,
-        target_modules=mods,
-        use_proj=not bool(cfg.get("no_proj", False)),
+        **codi_build_kwargs_from_cfg(cfg),
     )
     model.load_state_dict(ck["state_dict"], strict=False)
     res = evaluate_codi(model, splits["test"], batch_size=int(cfg.get("eval_batch_size", 16)))

@@ -290,24 +290,16 @@ def evaluate_codi_3seed(
     device: torch.device,
     dtype: torch.dtype,
 ) -> List[Dict[str, Any]]:
-    from dlm.train.train_codi import build_codi_model
+    from dlm.train.train_codi import build_codi_model, codi_build_kwargs_from_cfg
 
     ck = torch.load(Path(CODI_DIR) / "codi_final.pt", map_location="cpu", weights_only=False)
     cfg = dict(ck.get("cfg", {}))
-    mods = [m.strip() for m in str(cfg.get("target_modules", "q_proj,k_proj,v_proj,o_proj,gate_proj,up_proj,down_proj")).split(",") if m.strip()]
     model = build_codi_model(
         model_name=model_name,
-        n_latents=int(cfg.get("n_latents", 6)),
-        student_weight=float(cfg.get("student_weight", 1.0)),
-        teacher_weight=float(cfg.get("teacher_weight", 1.0)),
-        kd_weight=float(cfg.get("kd_weight", 20.0)),
-        use_proj=not bool(cfg.get("no_proj", False)),
-        lora_r=int(cfg.get("lora_r", 128)),
-        lora_alpha=int(cfg.get("lora_alpha", 32)),
         base_dtype=dtype,
         device=device,
         gradient_checkpointing=False,
-        target_modules=mods,
+        **codi_build_kwargs_from_cfg(cfg),
     )
     model.load_state_dict(ck["state_dict"], strict=False)
     model.eval()
@@ -323,7 +315,11 @@ def evaluate_codi_3seed(
     for pos_i, it in enumerate(items):
         idx = int(it["idx"])
         ex = test_exs[idx]
-        q_ids = list(tok.encode(model.question_template.format(ex.question.strip()), add_special_tokens=False))
+        q_ids = (
+            model._encode_question(ex.question)
+            if hasattr(model, "_encode_question")
+            else list(tok.encode(model.question_template.format(ex.question.strip()), add_special_tokens=bool(getattr(model, "use_bos", False))))
+        )
         q_emb = emb_layer(torch.tensor(q_ids, device=device, dtype=torch.long).unsqueeze(0))
         prefix = torch.cat([q_emb, model.bot_embed.to(dtype)], dim=1)
         L_p = prefix.shape[1]

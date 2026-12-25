@@ -1810,29 +1810,17 @@ class CODIAdapter(BaseCausalAdapter):
 
     def __init__(self, model_key: str, spec: Mapping[str, Any], model_name: str, device: torch.device, dtype: torch.dtype):
         super().__init__(model_key, spec, device, dtype)
-        from dlm.train.train_codi import build_codi_model
+        from dlm.train.train_codi import build_codi_model, codi_build_kwargs_from_cfg
 
         run_dir = Path(spec["run_dir"])
         ck = torch.load(run_dir / str(spec["ckpt_file"]), map_location="cpu", weights_only=False)
         self.cfg = dict(ck.get("cfg", {}))
-        mods = [
-            m.strip()
-            for m in str(self.cfg.get("target_modules", "q_proj,k_proj,v_proj,o_proj,gate_proj,up_proj,down_proj")).split(",")
-            if m.strip()
-        ]
         self.model = build_codi_model(
             model_name=model_name,
-            n_latents=int(self.cfg.get("n_latents", 6)),
-            student_weight=float(self.cfg.get("student_weight", 1.0)),
-            teacher_weight=float(self.cfg.get("teacher_weight", 1.0)),
-            kd_weight=float(self.cfg.get("kd_weight", 20.0)),
-            use_proj=not bool(self.cfg.get("no_proj", False)),
-            lora_r=int(self.cfg.get("lora_r", 128)),
-            lora_alpha=int(self.cfg.get("lora_alpha", 32)),
             base_dtype=dtype,
             device=device,
             gradient_checkpointing=False,
-            target_modules=mods,
+            **codi_build_kwargs_from_cfg(self.cfg),
         )
         self.model.load_state_dict(ck["state_dict"], strict=False)
         self.model.eval()
@@ -1843,7 +1831,10 @@ class CODIAdapter(BaseCausalAdapter):
         self.pref_t = torch.tensor(self.model.prefix_ids, device=device, dtype=torch.long).unsqueeze(0)
 
     def _prefix_embeds(self, question: str) -> torch.Tensor:
-        q_ids = list(self.tok.encode(self.model.question_template.format(question.strip()), add_special_tokens=False))
+        if hasattr(self.model, "_encode_question"):
+            q_ids = self.model._encode_question(question)
+        else:
+            q_ids = list(self.tok.encode(self.model.question_template.format(question.strip()), add_special_tokens=bool(getattr(self.model, "use_bos", False))))
         q_t = torch.tensor(q_ids, device=self.device, dtype=torch.long).unsqueeze(0)
         q_emb = self.emb_layer(q_t)
         bot = self.model.bot_embed.to(self.dtype)

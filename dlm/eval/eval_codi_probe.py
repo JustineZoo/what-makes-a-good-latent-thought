@@ -26,7 +26,7 @@ from dlm.eval.gsm8k_metrics import (
     summarize_results,
 )
 from dlm.models.codi import CODI
-from dlm.train.train_codi import build_codi_model
+from dlm.train.train_codi import build_codi_model, codi_build_kwargs_from_cfg
 
 DEFAULT_MODEL = "meta-llama/Llama-3.2-1B-Instruct"
 
@@ -184,20 +184,12 @@ def main():
             )
         ds_splits = splits_cache[ds_name]
 
-        mods = [m.strip() for m in str(cfg.get("target_modules", "q_proj,k_proj,v_proj,o_proj,gate_proj,up_proj,down_proj")).split(",") if m.strip()]
         model = build_codi_model(
             model_name=args.model_name,
-            n_latents=int(cfg.get("n_latents", 6)),
-            student_weight=float(cfg.get("student_weight", 1.0)),
-            teacher_weight=float(cfg.get("teacher_weight", 1.0)),
-            kd_weight=float(cfg.get("kd_weight", 20.0)),
-            use_proj=not bool(cfg.get("no_proj", False)),
-            lora_r=int(cfg.get("lora_r", 128)),
-            lora_alpha=int(cfg.get("lora_alpha", 32)),
             base_dtype=base_dtype,
             device=device,
             gradient_checkpointing=False,
-            target_modules=mods,
+            **codi_build_kwargs_from_cfg(cfg),
         )
         model.load_state_dict(ck["state_dict"], strict=False)
         model.eval()

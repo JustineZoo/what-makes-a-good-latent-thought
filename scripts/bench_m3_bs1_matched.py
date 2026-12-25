@@ -27,7 +27,7 @@ import torch
 from dlm.data.gsm8k_aug import load_gsm8k_aug_splits
 from dlm.eval.eval_phase2_suite import benchmark_bs1_latency
 from dlm.eval.gsm8k_metrics import extract_steps, nums_equal, safe_eval_expr
-from dlm.train.train_codi import benchmark_codi_bs1_latency, build_codi_model
+from dlm.train.train_codi import benchmark_codi_bs1_latency, build_codi_model, codi_build_kwargs_from_cfg
 from dlm.train.train_phase2_colar import build_colar_model
 from dlm.train.train_phase2_token_mtp import build_token_mtp_model, compute_kv_cache_kb
 
@@ -327,24 +327,12 @@ def _bench_codi_bs1(
 ) -> Dict[str, float]:
     ck = torch.load(run_dir / "codi_final.pt", map_location="cpu", weights_only=False)
     cfg = dict(ck.get("cfg", {}))
-    mods = [
-        m.strip()
-        for m in str(cfg.get("target_modules", "q_proj,k_proj,v_proj,o_proj,gate_proj,up_proj,down_proj")).split(",")
-        if m.strip()
-    ]
     model = build_codi_model(
         model_name=model_name,
-        n_latents=int(cfg.get("n_latents", 6)),
-        student_weight=float(cfg.get("student_weight", 1.0)),
-        teacher_weight=float(cfg.get("teacher_weight", 1.0)),
-        kd_weight=float(cfg.get("kd_weight", 20.0)),
-        use_proj=not bool(cfg.get("no_proj", False)),
-        lora_r=int(cfg.get("lora_r", 128)),
-        lora_alpha=int(cfg.get("lora_alpha", 32)),
         base_dtype=dtype,
         device=device,
         gradient_checkpointing=False,
-        target_modules=mods,
+        **codi_build_kwargs_from_cfg(cfg),
     )
     model.load_state_dict(ck["state_dict"], strict=False)
     out = benchmark_codi_bs1_latency(model, examples)
