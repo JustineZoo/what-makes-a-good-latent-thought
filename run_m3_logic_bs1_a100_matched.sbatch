@@ -14,7 +14,8 @@
 #SBATCH --time=02:00:00
 
 set -e
-DATASET="${1:?Usage: sbatch run_m3_logic_bs1_a100_matched.sbatch <prontoqa|prosqa>}"
+DATASET="${1:?Usage: sbatch run_m3_logic_bs1_a100_matched.sbatch <prontoqa|prosqa> [prefix]}"
+PREFIX="${2:-m3_${DATASET}}"
 
 module load cuda/12.6
 source ~/.venvs/dlm/bin/activate
@@ -35,9 +36,10 @@ echo "================================================================="
 
 python -m scripts.bench_m3_logic_bs1_matched \
   --dataset "${DATASET}" \
+  --prefix "${PREFIX}" \
   --model-name "$MODEL" \
   --n-samples 200 \
   --seeds 0 1 2 \
   --require-a100-bf16 \
-  --out-json "outputs/m3_${DATASET}_bs1_a100_matched.json" \
-  --out-txt "outputs/m3_${DATASET}_bs1_a100_matched.txt"
+  --out-json "outputs/${PREFIX}_bs1_a100_matched.json" \
+  --out-txt "outputs/${PREFIX}_bs1_a100_matched.txt"

@@ -20,12 +20,13 @@ import time
 from pathlib import Path
 from typing import Callable, Dict, List, Mapping, Optional, Sequence, Tuple
 
-# Logged 3-seed baselines on GSM8K-Aug Test (n=1,319) from results_log.md &
-# outputs/route_b_verifier_risk_coverage.json (rb_risk_cov, A100 BF16).
+# Logged 3-seed baselines on GSM8K-Aug Test (n=1,319) from fixed-regex A100 BF16
+# rescore outputs/cot_rescore_fixed_regex/summary.json (Job 1149504).
+# Note: load_logged_cot_targets() still overrides from metrics.json if present.
 LOGGED_COT_SFT_PER_SEED: Dict[str, float] = {
     "s0": 0.5686125852918877,
-    "s1": 0.5526914329037149,
-    "s2": 0.5678544351781653,
+    "s1": 0.5579984836997726,
+    "s2": 0.5769522365428355,
 }
 LOGGED_COT_SFT_MEAN = 0.5631
 LOGGED_COT_SFT_STD = 0.0090
