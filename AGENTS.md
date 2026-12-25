@@ -43,7 +43,7 @@ The canonical research plan lives in the user's **Research** notebook accessed t
 
 Compute runs execute on the Cornell CAC Slurm cluster via `ssh aida` (repository typically at `~/what-makes-a-good-latent-thought`).
 
-1. **Sync & verify checksums before acting:** Local workspace edits do **not** automatically appear on `aida`. Always sync updated files explicitly (`scp`/`rsync`) and verify `md5sum` parity (and `git status`) before launching jobs or auditing what a running job executed.
+1. **Sync & verify checksums before acting:** Local workspace edits do **not** automatically appear on `aida` (and edits made directly on `aida`, such as to `results_log.md`, do not automatically appear in WSL). Always sync updated files explicitly (`scp`/`rsync`) and verify `md5sum` parity (and `git status`) before launching jobs, auditing what a running job executed, or editing `results_log.md` (see §4.4).
 2. **Never run heavy compute on the login node:**
    - Use `sbatch` for training/evals and `srun` for quick CPU/data checks.
    - Always submit to `-p full` with `--qos=normal` (`-A allaccess`); do NOT submit to `regular` (account access is restricted to `full`).
@@ -61,7 +61,7 @@ Compute runs execute on the Cornell CAC Slurm cluster via `ssh aida` (repository
 
 ## 4. Synchronization Invariant (With Plan-Verified Gate for the Clean Public Repo)
 
-Keep artifacts synchronized at the end of every coding change, script addition, or completed experiment check under the following conditional rule:
+Keep artifacts synchronized at the end of every coding change, script addition, experiment check, or `results_log.md` update under the following conditional rule:
 
 1. **Local dev repo (`/home/justin/what-makes-a-good-latent-thought`):** Always sync here. All code, tests, `.sbatch` scripts, `AGENTS.md`, and `results_log.md` live here; commit intentional changes cleanly (never stage local scratch/packaging/plot clutter) and push to `origin main`.
 2. **Clean public repo (`/home/justin/good-latent-thought` — CONDITIONAL, Plan-Verified Only):**
@@ -69,4 +69,8 @@ Keep artifacts synchronized at the end of every coding change, script addition, 
    - **If verified as part of Yingheng's plan:** Port only the plan-verified shared code/tests/scripts/configs (keeping cluster-specific paths, `.sbatch` scripts, internal tracking files, and `results_log.md` excluded/stripped), update `README.md` with those verified results, verify `pytest -q`, commit, and push to `origin main`.
    - **If NOT verified as part of Yingheng's plan (or if it is an exploratory test/pilot on your end):** **Do NOT sync to `/home/justin/good-latent-thought`** — sync everywhere else (local dev repo, `aida`, and `results_log.md`) and leave `/home/justin/good-latent-thought` untouched.
 3. **Remote cluster (`aida:~/what-makes-a-good-latent-thought`):** Always mirror all updated Python source, tests, `.sbatch` scripts, `AGENTS.md`, and `results_log.md` with exact `md5sum` parity.
-4. **Canonical log (`results_log.md`):** Always record every verified result (`Changelog`, `Tables`, and `Claim Ledger`) in both the local dev repo and `aida`, keeping numbers identical across `results_log.md`, actual cluster JSON outputs, and (for plan-verified results only) `good-latent-thought/README.md`.
+4. **Canonical log (`results_log.md` — mandatory WSL ↔ `aida` parity at all times):**
+   - Both copies — WSL `/home/justin/what-makes-a-good-latent-thought/results_log.md` and `aida:~/what-makes-a-good-latent-thought/results_log.md` — **must remain byte-for-byte identical (`md5sum` parity) at all times**, covering **every** update (`Changelog`, `Tables`, `Claim Ledger`, in-progress job refreshes, supersession notes, audit corrections, and partial/exploratory entries), regardless of which side was edited first.
+   - **Before reading, citing, or editing `results_log.md`:** Compare `md5sum` on both WSL and `aida`. If hashes differ, **never blindly overwrite either side** — run `diff -u` first, inspect mtimes and authoritative cluster JSON outputs, merge all newer/non-conflicting verified updates into one unified file (asking the user if a conflict is genuinely ambiguous), and never discard entries from either copy.
+   - **Immediately after ANY edit to `results_log.md` (on WSL or `aida`):** Mirror the file to the other side (`scp`/`rsync`), re-run `md5sum` on **both** paths to confirm exact equality before ending the turn or reporting results, and explicitly flag the unsynced state if `aida` is unreachable (never assume parity silently).
+   - Keep numbers identical across `results_log.md`, actual cluster JSON outputs, and (for plan-verified results only) `good-latent-thought/README.md`.
