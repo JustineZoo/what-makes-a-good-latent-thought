@@ -478,3 +478,23 @@ Moved verbatim so active sections above `## Legacy CODI` contain zero stray `INV
 
 - **L231 (original §8d intro sentence containing pre-fix `1144343` in range `1144341–1144343`):**
   > *(Stand-alone read-only audit adapting Li et al., ICML 2026, arXiv:2602.08783v3; full `NVIDIA A100 80GB PCIe BF16` on `c0020`/`c0021`. Not synced to `good-latent-thought`. Completed via `1144310/1144311/1144325/1144341–1144343` + patched `1145123–1145126` [non-CODI rows active; legacy CODI `1144344` & CODI slices of `1144325/1145125/1145126` quarantined below] + CPU `scripts/analyze_causal_audit.py` [`summary.{json,txt}`, 4 PDF+PNG figures].)*
+
+
+---
+
+## 7. Dec 26 Thorough `AGENTS.md` §4 Raw-Artifact Audit Replacements (Verbatim Pre-Edit Lines)
+
+Superseded when `results_log.md` was verified line-by-line against raw `aida` JSONs, `sacct`, and `/mnt/beegfs/bulk/mirror/jsz45/cache/huggingface/datasets/` on 2026-12-26:
+
+- **Queue Snapshot (`1156342` while still `RUNNING`):**
+  > - **`1154745` → `1156342`** (`v100_r1_s0`, `c0011`, `V100 FP16`, `--qos=normal`, **`RUNNING`** at `05:14 / 1:00:00` as of 2026-12-26T22:18Z): `1154745` (`c0015`, `QOS=low`) was cancelled earlier before a `NameError` at `scripts/run_semantic_edit_v100.py:175` (5 cache artifacts preserved under `aida:outputs/v100_audit_20261226/semantic_edit_fp16/s0/`); bug fixed, synced, and currently executing `--mode semantic --seed 0`.
+
+- **Table 6 & Claim Ledger (`m2_compute_aware_gen_b12_4` `StepFullDecod` `sd1` rounded `0.64%` → raw `0.645083%` = `0.65%`):**
+  > `27.95 ± 0.64%` (Table 6 & Claim Ledger M2 line)
+
+- **Table 8 & Claim Ledger (`m3_route_b_10ep` `StepFullDecod` `sd1` rounded `0.36%` → raw `0.367030%` = `0.37%`):**
+  > `31.25 ± 0.36%` (Table 8 & Claim Ledger M3 line)
+
+- **HF-streamed dataset SHA-256 lines (previously marked `UNVERIFIED` before locating `/mnt/beegfs/bulk/mirror/jsz45/cache/huggingface/datasets/` on `aida`):**
+  > **SHA-256:** `UNVERIFIED` (no local `~/.cache/huggingface/datasets/` mirror found on WSL or AIDA during this session).
+  > HF-streamed `gsm8k_aug`/`svamp`/`multiarith`/`gsm_hard` SHA-256 hashes: **`UNVERIFIED`** (no cached local files found).
