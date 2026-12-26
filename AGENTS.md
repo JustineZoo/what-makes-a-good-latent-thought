@@ -4,14 +4,15 @@ Operational guide for agents working on this repository. Keep instructions durab
 
 ---
 
-## 1. Source of Truth: NotebookLM (`notebooklm-mcp`)
+## 1. Source of Truth: NotebookLM (`notebooklm-mcp`) & Official Paper Repos
 
-The canonical research plan lives in the user's **Research** notebook accessed through `notebooklm-mcp`.
+The canonical project knowledge lives in the user's **Research** notebook accessed through `notebooklm-mcp` — containing **the experiment plans, collaborator emails/directives, and the corresponding research papers** (baseline methods, benchmarks, cited tables, and equations).
 
 1. **Discover the notebook:** Call `notebook_list` and locate the `"Research"` notebook (do not hardcode stale source lists).
-2. **Locate the active plan:** Call `notebook_get` on the Research notebook and `note(action="list")` to inspect available sources/notes. Look for the latest experiment plan markdown source (e.g., `*experiment_plan*.md`, `*plan*.md`, or the most recently modified roadmap document).
-3. **Read verbatim:** Always fetch plan documents with `source_get_content(source_id=...)` so exact recipes, thresholds, gates, and paused items are preserved without AI paraphrasing.
-4. **Auth recovery:** If `notebooklm-mcp` returns an auth error, follow its `instructions.md` (`nlm login` in terminal, or ask the user if interactive login is needed).
+2. **Locate active sources:** Call `notebook_get` on the Research notebook and `note(action="list")` to inspect available sources/notes — including the latest experiment plan markdown source (e.g., `*experiment_plan*.md`, `*plan*.md`, or the most recently modified roadmap document), relevant emails/directives, and any research paper PDFs/sources relevant to the current task.
+3. **Read verbatim:** Always fetch plan documents, emails, and relevant paper sections with `source_get_content(source_id=...)` so exact recipes, equations, hyperparameters, published numbers, thresholds, gates, and paused items are preserved without AI paraphrasing or memory drift.
+4. **Compare paper implementations against the official/faithful Git repo:** Whenever implementing, reproducing, auditing, or comparing against a method, baseline, metric, or benchmark from a paper, **always inspect the authors' official (or canonical faithful) Git repository in addition to the paper text**. Verify exact parity line-by-line (dataset repo/split/fields, prompt/BOS/delimiter/special-token formatting, loss terms & masking, architecture & trainable vs. frozen parameters, LoRA targets/rank/alpha, optimizer/LR/schedule/warmup/effective batch size, epochs, decoding/stopping/logit-slicing, and dtype/precision), record the repo commit SHA when inspected, and **explicitly document every paper-vs.-official-repo and ours-vs.-official-repo discrepancy** (e.g., in `results_log.md` `## External Recipe & Split Disclosures`).
+5. **Auth recovery:** If `notebooklm-mcp` returns an auth error, follow its `instructions.md` (`nlm login` in terminal, or ask the user if interactive login is needed).
 
 ---
 
@@ -23,7 +24,7 @@ The canonical research plan lives in the user's **Research** notebook accessed t
    - Separate work into **Active**, **Parallel / Low-cost**, **Gated** (requires an upstream pass criterion), and **Paused**.
    - Never launch gated downstream sweeps before the upstream gate passes unless explicitly instructed.
    - When primary runs are executing or waiting on scarce GPUs, check whether non-conflicting parallel tracks (e.g., data/shortcut audits, mechanism controls, unified probes, or smaller-GPU baselines) can run simultaneously on idle resources.
-2. **Audit recipe & plan compliance line-by-line (verbatim from NotebookLM):**
+2. **Audit recipe & plan compliance line-by-line (verbatim from NotebookLM — plan, emails, and relevant papers — plus the official Git repo for paper methods/baselines, §1):**
    - **Data & tokenization:** Verify dataset splits, prompt/target formatting, step delimiters, special tokens / BPE merge behavior, and whether variants unintentionally alter token content or sequence length.
    - **Model & architecture:** Verify conditioning scope (e.g., chunk-local vs. causal vs. full-trace), LoRA `target_modules` / rank / alpha, latent projections, and head architecture.
    - **Training & budget:** Verify base model, epochs/updates, effective vs. micro batch size, learning rate / schedule, precision (`bf16`/`fp16`/`fp32`), active `--recipe` (never silently defaulting a new run to `"legacy"`), and seeds (`>= 3` training seeds for cited tables; label `ddof=0` vs. `ddof=1` and training-seed vs. eval-seed spread per §4.2).
@@ -81,7 +82,7 @@ Compute runs execute on the Cornell CAC Slurm cluster via `ssh aida` (repository
    - **Provenance pointers:** Slurm JobID(s) (or `[PENDING — job_id]`) and authoritative `outputs/...` path(s).
 
 3. **Check canonical & plan faithfulness before logging new methods or baselines.**
-   - Read Yingheng's canonical plan/directives and emails verbatim in NotebookLM (`Research` notebook, §1) together with `results_log.md` `## External Recipe & Split Disclosures` for external baseline deltas.
+   - Read Yingheng's canonical plan/directives, emails, **and corresponding research papers** verbatim in NotebookLM (`Research` notebook, §1) — and for any method/baseline from a paper, **compare our code against the official/faithful Git repo** (recording commit SHA and any paper-vs.-repo discrepancy) — together with `results_log.md` `## External Recipe & Split Disclosures` for external baseline deltas.
    - Verify that every new dataset, model, caller, or evaluator:
      - handles the active **`--recipe`** cleanly (explicit propagation; never silently defaulting new training/eval runs to `"legacy"`, while preserving explicit `"legacy"` loading only for historical comparisons),
      - enforces **`gate_passed is not True`** (never `is False`, which silently accepts `None`, missing keys, or invalid metadata), and
