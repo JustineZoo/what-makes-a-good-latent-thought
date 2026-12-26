@@ -6,14 +6,17 @@ import math
 import operator
 import re
 from dataclasses import dataclass
+from decimal import Decimal, InvalidOperation
 from typing import Dict, List, Optional, Sequence, Tuple
 
 _STEP_RE = re.compile(r"(?:<<|«)\s*([^<>«»=]+?)\s*=\s*([^<>«»]+?)\s*(?:>>|»)")
 _TEXT_STEP_RE = re.compile(r"[^.?!\n]+[.?!]?")
 _LOGIC_TAIL_RE = re.compile(r"\b(?:is|are)\s+(not\s+)?(?:(?:a|an|the)\s+)?([^\s.?!]+)", re.I)
-_FINAL_HASH_RE = re.compile(r"####\s*((?:[-+]?\$|\$[-+]?|[-+])?(?:\d[\d,]*(?:\.\d+)?|\.\d+))")
+_FINAL_HASH_RE = re.compile(
+    r"####\s*((?:[-+]?\$|\$[-+]?|[-+])?(?:\d[\d,]*(?:\.\d+)?|\.\d+)(?:[eE][-+]?\d+)?)"
+)
 _FINAL_HASH_TEXT_RE = re.compile(r"####\s*([^\n\r]+)")
-_NUM_RE = re.compile(r"[-+]?\d[\d,]*(?:\.\d+)?")
+_NUM_RE = re.compile(r"[-+]?(?:\d[\d,]*(?:\.\d+)?|\.\d+)(?:[eE][-+]?\d+)?")
 
 _BIN_OPS = {
     ast.Add: operator.add,
@@ -76,6 +79,42 @@ def safe_eval_expr(expr: str) -> Optional[float]:
         return None
 
 
+def parse_decimal(text: object) -> Optional[Decimal]:
+    """Parse a numeric string (commas, optional $, scientific notation) into a finite Decimal."""
+    if text is None or isinstance(text, bool):
+        return None
+    cleaned = str(text).strip().replace(",", "").replace("$", "")
+    if not cleaned:
+        return None
+    try:
+        val = Decimal(cleaned)
+        return val if val.is_finite() else None
+    except InvalidOperation:
+        return None
+
+
+def decimals_equal(
+    a: Optional[Decimal],
+    b: Optional[Decimal],
+    abs_tol: Decimal = Decimal("1e-6"),
+    rel_tol_small: Decimal = Decimal("1e-6"),
+) -> bool:
+    """Compare Decimals without float-precision loss on large magnitudes.
+
+    - For |b| >= 1: checks exact ``|a - b| <= abs_tol`` (no ``rel_tol`` scaling on >1e6 numbers).
+    - For b == 0: checks ``a == 0``.
+    - For 0 < |b| < 1: checks ``|a - b| <= rel_tol_small * |b|``.
+    """
+    if a is None or b is None:
+        return False
+    if b == 0:
+        return a == 0
+    diff = abs(a - b)
+    if abs(b) >= 1:
+        return diff <= abs_tol
+    return diff <= rel_tol_small * abs(b)
+
+
 def nums_equal(a: Optional[float], b: Optional[float], tol: float = 1e-6) -> bool:
     if a is None or b is None:
         return False
@@ -91,16 +130,21 @@ def extract_steps(text_or_steps: str | Sequence[str]) -> List[Tuple[str, str, Op
     return out
 
 
-def extract_final_answer(text: str) -> Optional[float]:
-    """Extract final numeric answer after '####', falling back to last step/number."""
+def extract_final_answer_text(text: str) -> Optional[str]:
+    """Extract raw numeric answer string after '####', falling back to last step/number."""
     matches = _FINAL_HASH_RE.findall(text)
     if matches:
-        return parse_number(matches[-1])
+        return matches[-1]
     steps = extract_steps(text)
-    if steps and steps[-1][2] is not None:
-        return steps[-1][2]
+    if steps and steps[-1][1]:
+        return steps[-1][1]
     nums = _NUM_RE.findall(text)
-    return parse_number(nums[-1]) if nums else None
+    return nums[-1] if nums else None
+
+
+def extract_final_answer(text: str) -> Optional[float]:
+    """Extract final numeric answer after '####', falling back to last step/number."""
+    return parse_number(extract_final_answer_text(text))
 
 
 @dataclass
@@ -130,8 +174,14 @@ def score_prediction(
     answer_only: bool = False,
 ) -> TraceEvalResult:
     """Evaluate one generated trace against gold <<expr=value>> steps and final answer."""
+    gold_ans_dec = parse_decimal(gold_answer)
     gold_ans_val = parse_number(gold_answer)
-    if gold_ans_val is not None:
+    if gold_ans_dec is not None:
+        pred_ans_text = extract_final_answer_text(pred_text)
+        pred_ans_dec = parse_decimal(pred_ans_text)
+        pred_ans_val = parse_number(pred_ans_text)
+        answer_correct = decimals_equal(pred_ans_dec, gold_ans_dec)
+    elif gold_ans_val is not None:
         pred_ans_val = extract_final_answer(pred_text)
         answer_correct = nums_equal(pred_ans_val, gold_ans_val)
     else:

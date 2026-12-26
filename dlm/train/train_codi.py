@@ -505,6 +505,7 @@ def main(argv=None):
 
     for epoch in range(start_epoch, args.epochs + 1):
         for micro_idx, batch in enumerate(loader, start=1):
+            # Historical key name `tokens_seen` kept for resume_latest.pt compatibility; counts examples seen.
             tokens_seen += len(batch["question"])
             with torch.amp.autocast("cuda", dtype=amp_dtype, enabled=(device.type == "cuda")):
                 loss_dict = model(batch["question"], batch["steps"], batch["answer"])

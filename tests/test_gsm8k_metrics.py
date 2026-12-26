@@ -130,3 +130,21 @@ def test_answer_only_logic_scoring():
         "wrong_operand",
         "malformed_step",
     }
+
+
+def test_scientific_notation_and_large_decimal_exactness():
+    from decimal import Decimal
+    from dlm.eval.gsm8k_metrics import decimals_equal, parse_decimal
+
+    assert extract_final_answer("#### 1e5") == 100000.0
+    assert extract_final_answer("#### -2.5E+4") == -25000.0
+    assert extract_final_answer("#### $1.5e3") == 1500.0
+    assert extract_final_answer("#### 2.01e-6") == 2.01e-6
+    assert score_prediction("#### 1e5", [], "100000").answer_correct is True
+    assert score_prediction("#### 1234567891", [], "1234567890").answer_correct is False
+    assert score_prediction("#### 12345678901234567891", [], "12345678901234567890").answer_correct is False
+    assert score_prediction("#### 12345678901234567890", [], "12345678901234567890").answer_correct is True
+    assert score_prediction("#### 5.333333", [], "5.3333333333").answer_correct is True
+    assert score_prediction("#### 0.0000020107", [], "2.0107e-6").answer_correct is True
+    assert score_prediction("#### 0.000001", [], "0").answer_correct is False
+    assert decimals_equal(parse_decimal("1e-7"), Decimal("0")) is False

@@ -87,8 +87,17 @@ def load_prosqa_split(
     return out
 
 
+def _symmetric_tie_hit(values: Sequence[float], cand_lower: Sequence[str], gt_match: str, pick_max: bool) -> float:
+    """Award uniform tie-broken credit (1/|tied|) if gt_match attains the extremum."""
+    if not values:
+        return 0.0
+    target = max(values) if pick_max else min(values)
+    tied = [cand_lower[i] for i, v in enumerate(values) if v == target]
+    return (1.0 / len(tied)) if gt_match in tied else 0.0
+
+
 def audit_prosqa_shortcuts(examples: Sequence[ProsQAExample]) -> Dict[str, object]:
-    """Measure prompt-only heuristic accuracies against the random candidate floor."""
+    """Measure prompt-only heuristic accuracies (both directions) against chance."""
     n = len(examples)
     if n == 0:
         raise ValueError("Cannot audit an empty ProsQA example list")
@@ -96,7 +105,14 @@ def audit_prosqa_shortcuts(examples: Sequence[ProsQAExample]) -> Dict[str, objec
     chance_sum = 0.0
     first_cand_hits = 0
     second_cand_hits = 0
-    freq_hits = 0
+    freq_hits = 0.0
+    min_freq_hits = 0.0
+    as_obj_max_hits = 0.0
+    as_obj_min_hits = 0.0
+    omi_max_hits = 0.0
+    omi_min_hits = 0.0
+    first_pos_min_hits = 0.0
+    first_pos_max_hits = 0.0
 
     for ex in examples:
         cands = ex.candidates if ex.candidates else [ex.answer]
@@ -111,20 +127,56 @@ def audit_prosqa_shortcuts(examples: Sequence[ProsQAExample]) -> Dict[str, objec
         if len(cands) > 1 and cand_lower[1] == gt_match:
             second_cand_hits += 1
 
-        # Count occurrences in the premise portion before the final question sentence
+        # Compute occurrence, graph-degree, and position cues before the final question sentence
         premise = ex.question.rsplit(".", 1)[0].lower()
-        counts = [len(re.findall(rf"\b{re.escape(c.lower())}\b", premise)) for c in cands]
-        if counts and max(counts) > 0:
-            m_cnt = max(counts)
-            tied = [cand_lower[i] for i, c in enumerate(counts) if c == m_cnt]
-            if gt_match in tied:
-                freq_hits += 1.0 / len(tied)
+        absent_pos = len(premise) + 1
+        counts: List[int] = []
+        as_obj_counts: List[int] = []
+        out_minus_in: List[int] = []
+        first_positions: List[int] = []
+        for c in cand_lower:
+            esc = re.escape(c)
+            counts.append(len(re.findall(rf"\b{esc}\b", premise)))
+            as_subj = len(re.findall(rf"\bevery\s+{esc}\b", premise))
+            as_obj = len(re.findall(rf"\bis\s+(?:an?|the)\s+{esc}\b", premise))
+            as_obj_counts.append(as_obj)
+            out_minus_in.append(as_subj - as_obj)
+            m_pos = re.search(rf"\b{esc}\b", premise)
+            first_positions.append(m_pos.start() if m_pos is not None else absent_pos)
+
+        freq_hits += _symmetric_tie_hit(counts, cand_lower, gt_match, pick_max=True)
+        min_freq_hits += _symmetric_tie_hit(counts, cand_lower, gt_match, pick_max=False)
+        as_obj_max_hits += _symmetric_tie_hit(as_obj_counts, cand_lower, gt_match, pick_max=True)
+        as_obj_min_hits += _symmetric_tie_hit(as_obj_counts, cand_lower, gt_match, pick_max=False)
+        omi_max_hits += _symmetric_tie_hit(out_minus_in, cand_lower, gt_match, pick_max=True)
+        omi_min_hits += _symmetric_tie_hit(out_minus_in, cand_lower, gt_match, pick_max=False)
+        first_pos_min_hits += _symmetric_tie_hit(first_positions, cand_lower, gt_match, pick_max=False)
+        first_pos_max_hits += _symmetric_tie_hit(first_positions, cand_lower, gt_match, pick_max=True)
 
     chance = chance_sum / n
     first_acc = first_cand_hits / n
     second_acc = second_cand_hits / n
     freq_acc = freq_hits / n
-    max_heuristic = max(first_acc, second_acc, freq_acc)
+    min_freq_acc = min_freq_hits / n
+    diff_as_obj_max = as_obj_max_hits / n
+    diff_as_obj_min = as_obj_min_hits / n
+    diff_as_obj_acc = max(diff_as_obj_max, diff_as_obj_min)
+    diff_out_minus_in_max = omi_max_hits / n
+    diff_out_minus_in_min = omi_min_hits / n
+    diff_out_minus_in_acc = max(diff_out_minus_in_max, diff_out_minus_in_min)
+    diff_first_min = first_pos_min_hits / n
+    diff_first_max = first_pos_max_hits / n
+    diff_first_acc = max(diff_first_min, diff_first_max)
+
+    freq_best = max(freq_acc, min_freq_acc)
+    max_heuristic = max(
+        first_acc,
+        second_acc,
+        freq_best,
+        diff_as_obj_acc,
+        diff_out_minus_in_acc,
+        diff_first_acc,
+    )
 
     return {
         "n": n,
@@ -132,6 +184,16 @@ def audit_prosqa_shortcuts(examples: Sequence[ProsQAExample]) -> Dict[str, objec
         "first_candidate_acc": first_acc,
         "second_candidate_acc": second_acc,
         "premise_frequency_acc": freq_acc,
+        "premise_min_frequency_acc": min_freq_acc,
+        "diff_as_obj_max_acc": diff_as_obj_max,
+        "diff_as_obj_min_acc": diff_as_obj_min,
+        "diff_as_obj": diff_as_obj_acc,
+        "diff_out_minus_in_max_acc": diff_out_minus_in_max,
+        "diff_out_minus_in_min_acc": diff_out_minus_in_min,
+        "diff_out_minus_in": diff_out_minus_in_acc,
+        "diff_first_earliest_acc": diff_first_min,
+        "diff_first_latest_acc": diff_first_max,
+        "diff_first": diff_first_acc,
         "max_prompt_heuristic_acc": max_heuristic,
         "shortcut_gap": max_heuristic - chance,
         "shortcut_free": (max_heuristic - chance) <= 0.05,

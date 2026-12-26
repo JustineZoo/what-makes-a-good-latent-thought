@@ -29,7 +29,13 @@ from tqdm import tqdm
 from dlm.data.gsm8k_aug import GSM8KExample, load_gsm8k_aug_splits, load_gsm8k_nl_splits
 from dlm.data.prontoqa_nl import load_prontoqa_nl_split
 from dlm.data.prosqa import load_prosqa_split
-from dlm.eval.colar_probe import CoLaRProbeDecoder, ProbeTraceDataset, make_probe_collate
+from dlm.eval.colar_probe import (
+    CoLaRProbeDecoder,
+    ProbeTraceDataset,
+    has_trailing_junk,
+    make_probe_collate,
+    truncate_at_first_eos,
+)
 from dlm.eval.gsm8k_metrics import (
     compute_step_decodability,
     score_prediction,
@@ -147,15 +153,31 @@ def eval_colar_with_kv(
     return summary
 
 
+def _resolve_single_eos_id(tok) -> int:
+    eos_id = getattr(tok, "eos_token_id", None)
+    if isinstance(eos_id, (list, tuple)):
+        eos_id = eos_id[0] if eos_id else None
+    if eos_id is None:
+        raise ValueError("Tokenizer eos_token_id is None; cannot enable EOS-supervised probe mode")
+    return int(eos_id)
+
+
 def _build_aligned_probe_batch(
     model: Phase2CoLaR,
     examples: Sequence[GSM8KExample],
     max_cot_len: int,
     device: torch.device,
+    append_eos: bool = False,
 ) -> Tuple[torch.Tensor, torch.Tensor, int]:
-    """Compress each example's CoT steps and align probe target token IDs 1-to-1 with chunks[1:]."""
+    """Compress each example's CoT steps and align probe target token IDs 1-to-1 with chunks[1:].
+
+    When `append_eos=True`, reserves 1 slot for `eos_id` inside `max_cot_len` and pads tails
+    by **position** with `-100` (never masking by `tid == pad_id`), so the appended `eos_id`
+    label is preserved even if `eos_id == pad_id`.
+    """
     tok = model.tokenizer
     pad_id = tok.pad_token_id if tok.pad_token_id is not None else 0
+    eos_id = _resolve_single_eos_id(tok) if append_eos else None
     emb_layer = model.get_input_embeddings()
     sep_stub = emb_layer(torch.tensor([[model.thinking_separator_id]], device=device))
 
@@ -188,13 +210,17 @@ def _build_aligned_probe_batch(
         steps_strs, questions=questions, prompts=prompts, step_lists=step_lists
     )
     tgt_seqs = []
+    content_cap = max(1, max_cot_len - 1) if append_eos else max_cot_len
     for ch in per_ex_chunks:
-        t_ids = [tid for chunk in ch[1:] for tid in chunk][:max_cot_len]
-        if not t_ids:
+        t_ids = [tid for chunk in ch[1:] for tid in chunk][:content_cap]
+        if append_eos:
+            t_ids = t_ids + [eos_id]
+        elif not t_ids:
             t_ids = [pad_id]
         tgt_seqs.append(t_ids)
 
     max_l = max(len(t) for t in tgt_seqs)
+    # Position-based padding with -100 (NEVER `tid == pad_id`) preserves EOS even when eos_id == pad_id.
     labels = torch.tensor(
         [t + [-100] * (max_l - len(t)) for t in tgt_seqs],
         device=device,
@@ -225,6 +251,7 @@ def train_probe_for_scheme(
     batch_size: int = 16,
     lr: float = 3e-4,
     max_cot_len: int = 192,
+    append_eos: bool = False,
 ) -> CoLaRProbeDecoder:
     """Train (or load) a 1b CoLaRProbeDecoder matching `model`'s exact chunking rule."""
     device = next(model.llm.parameters()).device
@@ -256,7 +283,7 @@ def train_probe_for_scheme(
         for batch in loader:
             with torch.no_grad():
                 gold_comp, labels, out_len = _build_aligned_probe_batch(
-                    model, batch["examples"], max_cot_len=max_cot_len, device=device
+                    model, batch["examples"], max_cot_len=max_cot_len, device=device, append_eos=append_eos
                 )
 
             logits = probe(gold_comp, out_len=out_len)
@@ -283,17 +310,32 @@ def evaluate_colar_probe_on_model(
     batch_size: int = 16,
     max_cot_len: int = 192,
     max_n_latent_forward: int = 64,
+    eos_stop: bool = False,
+    probe_out_len: int | None = None,
 ) -> Dict[str, object]:
-    """Run 1b probe decomposition: reconstruction ceiling, teacher-forced, free-running."""
+    """Run 1b probe decomposition: reconstruction ceiling, teacher-forced, free-running.
+
+    When `eos_stop=True`:
+      - Decodes up to a fixed `probe_out_len` (default `max_cot_len`, NEVER batch-max gold length).
+      - Truncates Recon, TF, and FR strictly at the first predicted `eos_id` (zero gold-length leakage).
+      - Also computes gold-conditioned `[:valid_len]` diagnostics for Recon/TF ONLY
+        (`recon_gold_len_diag`, `tf_gold_len_diag`) for comparison against unmasked baselines.
+    """
     model.eval()
     probe.eval()
     device = next(model.llm.parameters()).device
     tok = model.tokenizer
+    eos_id = _resolve_single_eos_id(tok) if eos_stop else getattr(tok, "eos_token_id", None)
+    bos_id = getattr(tok, "bos_token_id", None)
+    fixed_len = int(probe_out_len or max_cot_len) if eos_stop else None
     ds = ProbeTraceDataset(list(examples), tok, max_cot_len=max_cot_len)
     loader = DataLoader(ds, batch_size=batch_size, shuffle=False, collate_fn=make_probe_collate(tok.pad_token_id))
 
     recon_res, tf_res, fr_res = [], [], []
     recon_dec, tf_dec, fr_dec = [], [], []
+    recon_gl_dec, tf_gl_dec = [], []
+    hit_eos = {"recon": 0, "tf": 0, "fr": 0}
+    junk = {"recon": 0, "tf": 0, "fr": 0}
     for batch in loader:
         exs = batch["examples"]
         questions = [ex.question.strip() for ex in exs]
@@ -306,9 +348,9 @@ def evaluate_colar_probe_on_model(
             questions, steps_strs, answers, prompts=prompts, step_lists=step_lists
         )
         _, aligned_labels, _ = _build_aligned_probe_batch(
-            model, exs, max_cot_len=max_cot_len, device=device
+            model, exs, max_cot_len=max_cot_len, device=device, append_eos=eos_stop
         )
-        out_len = aligned_labels.shape[1]
+        out_len = fixed_len if eos_stop else aligned_labels.shape[1]
         _, n_lat, fr_comp, _ = model.latent_generate(
             questions=questions,
             max_n_latent_forward=max_n_latent_forward,
@@ -322,14 +364,43 @@ def evaluate_colar_probe_on_model(
         tf_ids = probe(tf_comp, out_len=out_len).argmax(dim=-1).cpu()
 
         for b_idx, (r_row, t_row, ex) in enumerate(zip(recon_ids, tf_ids, exs)):
-            r_txt = tok.decode(r_row, skip_special_tokens=True)
-            t_txt = tok.decode(t_row, skip_special_tokens=True)
+            if eos_stop:
+                r_trunc = truncate_at_first_eos(r_row, eos_id, bos_id=bos_id)
+                t_trunc = truncate_at_first_eos(t_row, eos_id, bos_id=bos_id)
+                if len(r_trunc) < int(r_row.numel()):
+                    hit_eos["recon"] += 1
+                if len(t_trunc) < int(t_row.numel()):
+                    hit_eos["tf"] += 1
+                r_txt = tok.decode(r_trunc, skip_special_tokens=True)
+                t_txt = tok.decode(t_trunc, skip_special_tokens=True)
+                # Gold-conditioned Recon/TF-only [:valid_len] diagnostic (excludes appended EOS slot)
+                v_len = int((aligned_labels[b_idx] != -100).sum().item())
+                v_content = max(0, v_len - 1)
+                r_gl_txt = tok.decode(r_row[:v_content], skip_special_tokens=True)
+                t_gl_txt = tok.decode(t_row[:v_content], skip_special_tokens=True)
+                recon_gl_dec.append(compute_step_decodability(r_gl_txt, ex.steps))
+                tf_gl_dec.append(compute_step_decodability(t_gl_txt, ex.steps))
+            else:
+                r_txt = tok.decode(r_row, skip_special_tokens=True)
+                t_txt = tok.decode(t_row, skip_special_tokens=True)
             n_valid = min(int(n_lat[b_idx].item()), fr_comp.shape[1])
             if n_valid > 0:
                 f_row = probe(fr_comp[b_idx : b_idx + 1, :n_valid, :], out_len=out_len).argmax(dim=-1).cpu()[0]
-                f_txt = tok.decode(f_row, skip_special_tokens=True)
+                if eos_stop:
+                    f_trunc = truncate_at_first_eos(f_row, eos_id, bos_id=bos_id)
+                    if len(f_trunc) < int(f_row.numel()):
+                        hit_eos["fr"] += 1
+                    f_txt = tok.decode(f_trunc, skip_special_tokens=True)
+                else:
+                    f_txt = tok.decode(f_row, skip_special_tokens=True)
             else:
                 f_txt = ""
+            if has_trailing_junk(r_txt):
+                junk["recon"] += 1
+            if has_trailing_junk(t_txt):
+                junk["tf"] += 1
+            if has_trailing_junk(f_txt):
+                junk["fr"] += 1
             recon_res.append(score_prediction(r_txt, ex.steps, ex.answer))
             tf_res.append(score_prediction(t_txt, ex.steps, ex.answer))
             fr_res.append(score_prediction(f_txt, ex.steps, ex.answer))
@@ -340,21 +411,40 @@ def evaluate_colar_probe_on_model(
     recon_sum = summarize_results(recon_res)
     tf_sum = summarize_results(tf_res)
     fr_sum = summarize_results(fr_res)
+    r_d = summarize_decodability(recon_dec)
+    t_d = summarize_decodability(tf_dec)
+    f_d = summarize_decodability(fr_dec)
     c_step = recon_sum["step_exact_accuracy"]
     fr_step = fr_sum["step_exact_accuracy"]
-    return {
+    out: Dict[str, object] = {
+        "eos_stop": eos_stop,
+        "fixed_out_len": fixed_len,
         "reconstruction_ceiling": recon_sum,
         "teacher_forced": tf_sum,
         "free_running": fr_sum,
-        "reconstruction_decodability": summarize_decodability(recon_dec),
-        "teacher_forced_decodability": summarize_decodability(tf_dec),
-        "free_running_decodability": summarize_decodability(fr_dec),
+        "reconstruction_decodability": r_d,
+        "teacher_forced_decodability": t_d,
+        "free_running_decodability": f_d,
         "error_decomposition": {
             "reconstruction_drop": max(0.0, 1.0 - c_step),
             "generation_drop": max(0.0, c_step - fr_step),
             "total_step_drop": max(0.0, 1.0 - fr_step),
         },
+        "tail_diagnostics": {
+            "n_examples": len(fr_res),
+            "n_hit_eos": hit_eos,
+            "trailing_junk_count": junk,
+            "n_pred_over_n_gold": {
+                "recon": (r_d["n_pred_steps"] / r_d["n_gold_steps"]) if r_d["n_gold_steps"] > 0 else 0.0,
+                "tf": (t_d["n_pred_steps"] / t_d["n_gold_steps"]) if t_d["n_gold_steps"] > 0 else 0.0,
+                "fr": (f_d["n_pred_steps"] / f_d["n_gold_steps"]) if f_d["n_gold_steps"] > 0 else 0.0,
+            },
+        },
     }
+    if eos_stop:
+        out["recon_gold_len_diag"] = summarize_decodability(recon_gl_dec)
+        out["tf_gold_len_diag"] = summarize_decodability(tf_gl_dec)
+    return out
 
 
 @torch.no_grad()
@@ -548,6 +638,7 @@ def parse_args():
     p.add_argument("--skip-probe", action="store_true")
     p.add_argument("--skip-efficiency", action="store_true")
     p.add_argument("--skip-aggregate", action="store_true", help="Do not rewrite outputs/phase2_plan_audit_summary.*")
+    p.add_argument("--probe-eos-stop", action="store_true", help="Opt-in EOS-supervised 4L probe mode; uses *_eos.pt cache and writes probe_decomposition_eos_fixed.json")
     p.add_argument("--run-dirs", nargs="*", default=None, help="Explicit CoLaR run directories to evaluate instead of full_p2a_*")
     return p.parse_args()
 
@@ -580,8 +671,9 @@ def main():
         if cfg is None:
             continue
         ds_name = str(cfg.get("dataset") or args.dataset or "gsm8k").lower()
+        probe_out_name = "probe_decomposition_eos_fixed.json" if args.probe_eos_stop else "probe_decomposition.json"
         need_snap = (not args.skip_snapshots) and not (args.skip_existing and (d / "sample_efficiency.json").exists())
-        need_probe = (not args.skip_probe) and not (args.skip_existing and (d / "probe_decomposition.json").exists())
+        need_probe = (not args.skip_probe) and not (args.skip_existing and (d / probe_out_name).exists())
         seed_zero = int(cfg.get("seed", 0)) == 0
         need_eff = (not args.skip_efficiency) and ds_name == "gsm8k" and seed_zero and (int(cfg.get("c", 5)) in (2, 3, 5))
 
@@ -714,10 +806,14 @@ def main():
                 scheme = f"surp_step_tau{model.surprisal_tau:.4f}_r{model.r_min}_{model.r_max}"
             else:
                 scheme = f"{'c1' if model.use_c1 else 'fixed'}_c{model.c}_cp{model.c_prime}{id_tag}"
+            import hashlib
+            m_hash = hashlib.sha1(str(args.model_name).encode("utf-8")).hexdigest()[:8]
+            eos_tag = "_eos" if args.probe_eos_stop else ""
             probe_dir = root / ("phase2_probes_v2" if ds_name == "gsm8k" else f"phase2_probes_{ds_name}")
-            probe_path = probe_dir / f"probe_{scheme}.pt"
+            probe_path = probe_dir / f"probe_{scheme}_L{probe_max_cot_len}_s{args.probe_steps}_nl4_{m_hash}{eos_tag}.pt"
             probe = train_probe_for_scheme(
-                model, ds_splits["train"], probe_path, probe_steps=args.probe_steps, max_cot_len=probe_max_cot_len
+                model, ds_splits["train"], probe_path, probe_steps=args.probe_steps,
+                max_cot_len=probe_max_cot_len, append_eos=args.probe_eos_stop,
             )
             probe_res = evaluate_colar_probe_on_model(
                 model,
@@ -726,17 +822,25 @@ def main():
                 batch_size=min(32, args.eval_batch_size),
                 max_cot_len=probe_max_cot_len,
                 max_n_latent_forward=max_lat_fwd,
+                eos_stop=args.probe_eos_stop,
+                probe_out_len=probe_max_cot_len if args.probe_eos_stop else None,
             )
-            _atomic_write_text(d / "probe_decomposition.json", json.dumps(probe_res, indent=2))
+            _atomic_write_text(d / probe_out_name, json.dumps(probe_res, indent=2))
             dec = probe_res["error_decomposition"]
             fdec = probe_res["free_running_decodability"]
+            rdec = probe_res["reconstruction_decodability"]
+            td = probe_res["tail_diagnostics"]
             print(
-                f"  [{d.name}] Probe Ceil={probe_res['reconstruction_ceiling']['step_exact_accuracy']*100:.2f}% "
+                f"  [{d.name}{' (EOS)' if args.probe_eos_stop else ''}] Probe Ceil={probe_res['reconstruction_ceiling']['step_exact_accuracy']*100:.2f}% "
                 f"| TF={probe_res['teacher_forced']['step_exact_accuracy']*100:.2f}% "
                 f"| FR={probe_res['free_running']['step_exact_accuracy']*100:.2f}% "
                 f"| StepFullDecod={fdec['full_step_decodability']*100:.2f}% "
                 f"| ProbAllSteps={fdec.get('problem_full_step_decodability', 0.0)*100:.2f}% "
                 f"| ValidStep={fdec['valid_step_rate']*100:.2f}% "
+                f"| n_pred/n_gold(R/FR)={td['n_pred_over_n_gold']['recon']:.3f}/{td['n_pred_over_n_gold']['fr']:.3f} "
+                f"| junk(R/FR)={td['trailing_junk_count']['recon']}/{td['trailing_junk_count']['fr']} "
+                f"| hit_eos(R/FR)={td['n_hit_eos']['recon']}/{td['n_hit_eos']['fr']} "
+                f"| R_probAll={rdec['problem_full_step_decodability']*100:.2f}% "
                 f"(ReconDrop={dec['reconstruction_drop']*100:.2f}%, GenDrop={dec['generation_drop']*100:.2f}%)"
             )
 

@@ -1,4 +1,9 @@
-"""Track 3 (Wave 2): Strictly template-free Peak-Anchored Atom Router for Quantized {4, 12/16} Modes."""
+"""Track 3 (Wave 2): Peak-Anchored Atom Router for Quantized {4, 12/16} Modes.
+
+Note: ``clause_delimited=False`` uses numeric peak-anchoring without equation-template tags.
+``clause_delimited=True`` (``nl_clause_pd``) explicitly splits on universal punctuation plus
+the ``'='`` equation delimiter heuristic and must be disclosed as such (not "template-free").
+"""
 from __future__ import annotations
 
 from typing import Dict, List, Optional, Sequence, Set, Tuple
@@ -9,7 +14,7 @@ MODE_COMMIT = 0  # Fixed R=4 (or R=6 in clause_delimited) slot decoder
 MODE_SETUP = 1   # Fixed R=12/16/20 slot decoder
 _CLAUSE_HARD_DELIMS = frozenset(".;\n")
 _CLAUSE_COMMA = ","
-_CLAUSE_EQ_CODE = 61  # '=' without standalone literal so AST template check stays clean
+_CLAUSE_EQ = "="
 
 
 def _step_bounds(total_len: int, step_end_cuts: Set[int]) -> List[Tuple[int, int]]:
@@ -35,7 +40,6 @@ def _clause_bounds_for_step(
     """
     if b - a <= 0:
         return []
-    eq_ch = chr(_CLAUSE_EQ_CODE)
     cuts: List[Tuple[int, bool]] = []
     last = a
     for c in range(a + 1, b):
@@ -44,7 +48,7 @@ def _clause_bounds_for_step(
         left_pc = token_pieces[c - 1]
         is_hard = any(ch in _CLAUSE_HARD_DELIMS for ch in left_pc)
         is_comma = _CLAUSE_COMMA in left_pc
-        is_eq = eq_ch in left_pc
+        is_eq = _CLAUSE_EQ in left_pc
         if not (is_hard or is_comma or is_eq):
             continue
         mp = min_comma if (is_comma and not is_hard and not is_eq) else r_min

@@ -86,7 +86,7 @@ def evaluate_codec_colar_gen(
         getattr(model.codec.cfg, "chunk_local_decode", False)
         or getattr(model.codec.cfg, "residual_colar", False)
         or getattr(model.codec.cfg, "use_eoc_codec", False)
-        or c_strat in ("compute_aware", "step_aligned_surprisal", "unaligned_surprisal")
+        or c_strat in ("compute_aware", "step_aligned_surprisal", "unaligned_surprisal", "tail_surprisal")
     )
     t0 = time.perf_counter()
 
@@ -334,7 +334,9 @@ def main(argv=None):
     if getattr(codec.cfg, "chunk_strategy", "fixed") in ("step_aligned_surprisal", "unaligned_surprisal", "tail_surprisal"):
         cache_dir = Path(args.surprisal_cache_dir)
         is_nl_s = bool(getattr(codec.cfg, "surprisal_is_nl", False))
-        ds_tag = "gsm8k_nl" if is_nl_s else "gsm8k"
+        ds_tag = str(args.dataset)
+        if ds_tag == "gsm8k" and is_nl_s:
+            ds_tag = "gsm8k_nl"
         stores = []
         for sp_name in ("train", "validation", "test"):
             c_path = cache_dir / surprisal_cache_filename(ds_tag, sp_name, int(codec.cfg.max_cot_len), is_nl_s)

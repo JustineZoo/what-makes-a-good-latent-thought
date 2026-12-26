@@ -17,7 +17,13 @@ import torch
 import torch.nn.functional as F
 from torch.utils.data import DataLoader
 
-from dlm.eval.colar_probe import CoLaRProbeDecoder, ProbeTraceDataset, make_probe_collate
+from dlm.eval.colar_probe import (
+    CoLaRProbeDecoder,
+    ProbeTraceDataset,
+    has_trailing_junk,
+    make_probe_collate,
+    truncate_at_first_eos,
+)
 from dlm.eval.eval_phase2_suite import load_splits_for_dataset
 from dlm.eval.gsm8k_metrics import (
     compute_step_decodability,
@@ -113,31 +119,54 @@ def evaluate_codi_probe(
     examples: Sequence[object],
     batch_size: int = 16,
     max_cot_len: int = 192,
+    eos_stop: bool = False,
+    fixed_out_len: int | None = None,
 ) -> Dict[str, object]:
     """Evaluate unified 4L step decodability (`StepFull`, `ProbAll`, `Valid`, `FR`) on CODI latents."""
     model.eval()
     probe.eval()
     device = next(model.llm.parameters()).device
     tok = model.tokenizer
+    eos_id = getattr(tok, "eos_token_id", None)
+    bos_id = getattr(tok, "bos_token_id", None)
     ds = ProbeTraceDataset(list(examples), tok, max_cot_len=max_cot_len)
     loader = DataLoader(ds, batch_size=batch_size, shuffle=False, collate_fn=make_probe_collate(tok.pad_token_id))
 
     fr_res, fr_dec = [], []
+    n_hit_eos = 0
+    trailing_junk_count = 0
     for batch in loader:
         exs = batch["examples"]
         questions = [ex.question.strip() for ex in exs]
-        out_len = batch["labels"].shape[1]
+        out_len = int(fixed_out_len or max_cot_len) if eos_stop else batch["labels"].shape[1]
         latents = model.extract_student_latents(questions)
         pred_ids = probe(latents, out_len=out_len).argmax(dim=-1).cpu()
         for row, ex in zip(pred_ids, exs):
-            txt = tok.decode(row, skip_special_tokens=True)
+            if eos_stop:
+                raw_len = int(row.numel())
+                trunc = truncate_at_first_eos(row, eos_id, bos_id=bos_id)
+                if len(trunc) < raw_len:
+                    n_hit_eos += 1
+                txt = tok.decode(trunc, skip_special_tokens=True)
+            else:
+                txt = tok.decode(row, skip_special_tokens=True)
+            if has_trailing_junk(txt):
+                trailing_junk_count += 1
             fr_res.append(score_prediction(txt, ex.steps, ex.answer))
             fr_dec.append(compute_step_decodability(txt, ex.steps))
 
     fr_sum = summarize_results(fr_res)
     fdec = summarize_decodability(fr_dec)
+    n_gold = int(fdec.get("n_gold_steps", 0))
+    n_pred = int(fdec.get("n_pred_steps", 0))
     return {
         "n_latents": model.n_latents,
+        "eos_stop": eos_stop,
+        "fixed_out_len": int(fixed_out_len or max_cot_len) if eos_stop else None,
+        "n_hit_eos": n_hit_eos,
+        "n_examples": len(fr_res),
+        "n_pred_over_n_gold": (n_pred / n_gold) if n_gold > 0 else 0.0,
+        "trailing_junk_count": trailing_junk_count,
         "reconstruction_ceiling": None,
         "teacher_forced": None,
         "free_running": fr_sum,
@@ -153,6 +182,7 @@ def parse_args():
     p.add_argument("--batch-size", type=int, default=16)
     p.add_argument("--max-cot-len", type=int, default=192)
     p.add_argument("--skip-existing", action="store_true")
+    p.add_argument("--eos-fixed", action="store_true", help="Decode fixed max_cot_len and truncate at first predicted EOS; write probe_decomposition_eos_fixed.json")
     p.add_argument("--prontoqa-dir", default="data/prontoqa")
     p.add_argument("--prosqa-dir", default="data/prosqa")
     return p.parse_args()
@@ -171,8 +201,9 @@ def main():
         if not ckpt_p.exists():
             print(f"[skip] missing {ckpt_p}")
             continue
-        if args.skip_existing and (d / "probe_decomposition.json").exists():
-            print(f"[skip] {d / 'probe_decomposition.json'} exists")
+        out_probe_name = "probe_decomposition_eos_fixed.json" if args.eos_fixed else "probe_decomposition.json"
+        if args.skip_existing and (d / out_probe_name).exists():
+            print(f"[skip] {d / out_probe_name} exists")
             continue
 
         ck = torch.load(ckpt_p, map_location="cpu", weights_only=False)
@@ -211,18 +242,26 @@ def main():
             ds_splits["test"],
             batch_size=args.batch_size,
             max_cot_len=args.max_cot_len,
+            eos_stop=args.eos_fixed,
+            fixed_out_len=args.max_cot_len if args.eos_fixed else None,
         )
-        out_probe_json = d / "probe_decomposition.json"
+        out_probe_json = d / out_probe_name
         tmp_json = out_probe_json.with_name(f"{out_probe_json.name}.tmp.{os.getpid()}")
         tmp_json.write_text(json.dumps(res, indent=2))
         tmp_json.replace(out_probe_json)
         fdec = res["free_running_decodability"]
+        extra = (
+            f" | n_pred/n_gold={res['n_pred_over_n_gold']:.3f} ({fdec['n_pred_steps']}/{fdec['n_gold_steps']})"
+            f" | hit_eos={res['n_hit_eos']}/{res['n_examples']}"
+            f" | junk={res['trailing_junk_count']}"
+            if args.eos_fixed else ""
+        )
         print(
             f"[codi-probe {d.name} ({ds_name})] FR={res['free_running']['step_exact_accuracy']*100:.2f}% "
             f"| StepFull={fdec['full_step_decodability']*100:.2f}% "
             f"| ProbAll={fdec['problem_full_step_decodability']*100:.2f}% "
             f"| ProbVal={fdec['problem_value_decodability']*100:.2f}% "
-            f"| Valid={fdec['valid_step_rate']*100:.2f}%",
+            f"| Valid={fdec['valid_step_rate']*100:.2f}%{extra}",
             flush=True,
         )
         del model, probe

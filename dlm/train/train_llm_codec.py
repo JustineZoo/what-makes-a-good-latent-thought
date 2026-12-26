@@ -181,7 +181,7 @@ def evaluate_chunk_local_ceiling(
 
 
 class CodecGSM8KDataset(Dataset):
-    def __init__(self, examples: List[GSM8KExample], tokenizer, max_q_len: int = 128, max_cot_len: int = 160):
+    def __init__(self, examples: List[GSM8KExample], tokenizer, max_q_len: int = 512, max_cot_len: int = 160):
         self.items = []
         eos_id = tokenizer.eos_token_id
         for ex in examples:
@@ -253,7 +253,7 @@ def evaluate_codec_ceiling(
     examples: List[GSM8KExample],
     device: torch.device,
     batch_size: int = 16,
-    max_q_len: int = 128,
+    max_q_len: int = 512,
     max_cot_len: int = 160,
     amp_dtype=torch.float16,
 ) -> Dict[str, object]:

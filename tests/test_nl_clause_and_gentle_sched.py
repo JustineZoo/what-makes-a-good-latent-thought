@@ -66,13 +66,17 @@ def _make_nl_tok() -> _SubwordTokenizer:
 
 
 def test_clause_delimited_peak_dual_r6_r20_k6_and_zero_step_crossing():
-    # 1. Zero <<, >>, or standalone "=" literals in dlm.data.peak_dual
+    # 1. Zero << or >> tags; '=' is restricted solely to the disclosed _CLAUSE_EQ equation-delimiter heuristic.
     src = inspect.getsource(pd_mod)
     tree = ast.parse(src)
     for node in ast.walk(tree):
         if isinstance(node, ast.Constant) and isinstance(node.value, str):
-            if "<<" in node.value or ">>" in node.value or node.value == "=":
+            if "<<" in node.value or ">>" in node.value:
                 raise AssertionError(f"Template literal {node.value!r} forbidden in peak_dual.py")
+        if isinstance(node, ast.Assign):
+            targets = [t.id for t in node.targets if isinstance(t, ast.Name)]
+            if isinstance(node.value, ast.Constant) and node.value.value == "=":
+                assert targets == ["_CLAUSE_EQ"], f"Unexpected '=' literal assignment to {targets}"
 
     tok = _make_nl_tok()
     ex = GSM8KExample(

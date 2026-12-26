@@ -174,3 +174,50 @@ def test_prosqa_shortcut_cli_exits_nonzero_on_shortcut_fail(tmp_path: Path):
     )
     assert r.returncode != 0
     assert "FAIL" in r.stdout
+
+
+def test_prosqa_inverted_frequency_and_graph_heuristics():
+    # Distractor appears more often as object; gold appears fewer times as object and later / as subject.
+    # Position bias is balanced (50% first, 50% second) so only inverted-frequency / graph cues trigger.
+    recs = [
+        {
+            "question": "Every d0 is a x0. Every x0 is a d0. Every g0 is a y0. Alex is a d0. Is Alex a g0 or d0?",
+            "steps": ["Alex is a g0."],
+            "answer": "g0",
+        },
+        {
+            "question": "Every d1 is a x1. Every x1 is a d1. Every g1 is a y1. Sam is a d1. Is Sam a d1 or g1?",
+            "steps": ["Sam is a g1."],
+            "answer": "g1",
+        },
+        # Tie case for min_freq_acc: both candidates absent (0, 0) -> 0.5 tie credit, NOT 0 or 1.
+        {
+            "question": "Every a2 is a b2. Pat is a a2. Is Pat a u2 or v2?",
+            "steps": ["Pat is a u2."],
+            "answer": "u2",
+        },
+        # 3-way tie check (0, 0, 1) -> min_freq picks {c0, c1} with 0.5 each (NOT 1 - freq_acc).
+        {
+            "question": "Every z3 is a t3. Bob is a t3. Is Bob a m3 or n3?",
+            "steps": ["Bob is a m3."],
+            "answer": "m3",
+            "candidates": ["m3", "n3", "t3"],
+        },
+    ]
+    exs = [parse_prosqa_record(r) for r in recs]
+    res = audit_prosqa_shortcuts(exs[:2])
+    assert res["first_candidate_acc"] == 0.5
+    assert res["second_candidate_acc"] == 0.5
+    assert res["premise_frequency_acc"] == 0.0
+    assert res["premise_min_frequency_acc"] == 1.0
+    assert res["diff_as_obj_min_acc"] == 1.0
+    assert res["diff_out_minus_in_max_acc"] == 1.0
+    assert res["diff_first_latest_acc"] == 1.0
+    assert res["max_prompt_heuristic_acc"] == 1.0
+    assert res["shortcut_free"] is False
+
+    # Verify direct symmetric uniform tie-breaking on all-zero and 3-way ties
+    res_ties = audit_prosqa_shortcuts(exs[2:])
+    assert res_ties["premise_min_frequency_acc"] == 0.5
+    assert res_ties["premise_frequency_acc"] == 0.25  # 0.5 on 2-way tie, 0.0 on 3-way where t3 wins
+

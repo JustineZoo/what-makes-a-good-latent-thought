@@ -375,9 +375,9 @@ def load_frozen_peak_dual_codec(
     allow_failed_gate: bool = False,
 ) -> PeakDualLatentCodec:
     payload = torch.load(ckpt_path, map_location="cpu", weights_only=False)
-    if payload.get("gate_passed") is False and not allow_failed_gate:
+    if payload.get("gate_passed") is not True and not allow_failed_gate:
         raise RuntimeError(
-            f"PeakDual codec checkpoint {ckpt_path} failed reconstruction gate (gate_passed=False)."
+            f"PeakDual codec checkpoint {ckpt_path} did not pass reconstruction gate (gate_passed={payload.get('gate_passed')!r})."
         )
     cfg = PeakDualCodecConfig(**payload["cfg"])
     if model_name_override:

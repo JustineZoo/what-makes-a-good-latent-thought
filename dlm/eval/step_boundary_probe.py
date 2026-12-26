@@ -17,10 +17,12 @@ from dlm.eval.colar_probe import (
     CoLaRProbeDecoder,
     ProbeTraceDataset,
     compress_embeddings_sqrt_mean,
+    has_trailing_junk,
     load_colar_model,
     make_probe_collate,
     slice_fr_latents,
     teacher_forced_colar_embeds,
+    truncate_at_first_eos,
 )
 from dlm.eval.gsm8k_metrics import extract_steps, nums_equal
 
@@ -216,6 +218,7 @@ def parse_args():
     p.add_argument("--seed", type=int, default=0)
     p.add_argument("--out-prefix", default="outputs/phase1b_step_boundary_breakdown")
     p.add_argument("--legacy-3l-untied", action="store_true", help="Use legacy 3L untied probe instead of unified 4L tied probe")
+    p.add_argument("--eos-fixed", action="store_true", help="Decode fixed max_tokens=192 and truncate at first predicted EOS; write *_eos_fixed.{json,txt}")
     return p.parse_args()
 
 
@@ -262,11 +265,17 @@ def main():
         colar_model.model_kwargs.latent_generation_config.compression_factor = c
         ds = _NewlineTraceDataset(splits["test"], tok, max_cot_len=192) if unified else ProbeTraceDataset(splits["test"], tok, max_cot_len=192)
         loader = DataLoader(ds, batch_size=args.batch_size, shuffle=False, collate_fn=make_probe_collate(tok.pad_token_id))
+        if args.eos_fixed and unified:
+            print(f"[warn] step_boundary_probe unified=True uses _NewlineTraceDataset (no EOS supervision in existing probe checkpoints)", flush=True)
 
+        eos_id = getattr(tok, "eos_token_id", None)
+        bos_id = getattr(tok, "bos_token_id", None)
+        hit_eos = {"recon": 0, "tf": 0, "fr": 0}
+        junk = {"recon": 0, "tf": 0, "fr": 0}
         recon_strs, tf_strs, fr_strs, all_exs = [], [], [], []
         for batch in loader:
             ids, mask = batch["ids"].to(device), batch["mask"].to(device)
-            out_len = ids.shape[1]
+            out_len = 192 if args.eos_fixed else ids.shape[1]
             questions = [ex.question for ex in batch["examples"]]
             with torch.no_grad():
                 tok_emb = embed_layer(ids)
@@ -279,16 +288,34 @@ def main():
                 t_ids = probe(tf_comp, out_len=out_len).argmax(-1).cpu()
                 f_ids = probe(fr_comp, out_len=out_len).argmax(-1).cpu()
 
-            recon_strs.extend(tok.decode(x, skip_special_tokens=True) for x in r_ids)
-            tf_strs.extend(tok.decode(x, skip_special_tokens=True) for x in t_ids)
-            fr_strs.extend(tok.decode(x, skip_special_tokens=True) for x in f_ids)
+            for key, mat, dst in (("recon", r_ids, recon_strs), ("tf", t_ids, tf_strs), ("fr", f_ids, fr_strs)):
+                for x in mat:
+                    if args.eos_fixed:
+                        trunc = truncate_at_first_eos(x, eos_id, bos_id=bos_id)
+                        if len(trunc) < int(x.numel()):
+                            hit_eos[key] += 1
+                        s = tok.decode(trunc, skip_special_tokens=True)
+                    else:
+                        s = tok.decode(x, skip_special_tokens=True)
+                    if has_trailing_junk(s):
+                        junk[key] += 1
+                    dst.append(s)
             all_exs.extend(batch["examples"])
 
         sep = "\n" if unified else " "
         res_recon = score_steps_split_vs_whole(recon_strs, all_exs, tok, c, sep=sep)
         res_tf = score_steps_split_vs_whole(tf_strs, all_exs, tok, c, sep=sep)
         res_fr = score_steps_split_vs_whole(fr_strs, all_exs, tok, c, sep=sep)
-        reports[f"c={c}"] = {"recon": res_recon, "teacher_forced": res_tf, "free_running": res_fr}
+        reports[f"c={c}"] = {
+            "recon": res_recon,
+            "teacher_forced": res_tf,
+            "free_running": res_fr,
+            "eos_stop": args.eos_fixed,
+            "dataset_has_eos": not unified,
+            "fixed_out_len": 192 if args.eos_fixed else None,
+            "n_hit_eos": hit_eos,
+            "trailing_junk_count": junk,
+        }
 
         def _fmt(v):
             return f"{v*100:5.2f}%" if v is not None else "  N/A "
@@ -304,8 +331,9 @@ def main():
     lines.append("=========================================================================================")
     text = "\n".join(lines) + "\n"
     print("\n" + text)
-    out_json = Path(f"{args.out_prefix}.json")
-    out_txt = Path(f"{args.out_prefix}.txt")
+    suffix = "_eos_fixed" if args.eos_fixed else ""
+    out_json = Path(f"{args.out_prefix}{suffix}.json")
+    out_txt = Path(f"{args.out_prefix}{suffix}.txt")
     out_json.parent.mkdir(parents=True, exist_ok=True)
     out_json.write_text(json.dumps(reports, indent=2))
     out_txt.write_text(text)

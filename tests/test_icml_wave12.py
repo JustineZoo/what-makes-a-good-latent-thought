@@ -208,16 +208,20 @@ def test_sched_stop_safety_guard_and_prefix_mixing(tmp_path: Path):
 # ---------------------------------------------------------------------------
 # (c) Track 3: peak_dual Template-Free Router + Quantized {4, 12} Codec
 # ---------------------------------------------------------------------------
-def test_peak_dual_template_free_atom_isolation_and_modes():
-    # Zero << or = literals anywhere in dlm.data.peak_dual module
+def test_peak_dual_atom_isolation_and_modes():
+    # Zero << or >> calculator tags in dlm.data.peak_dual; '=' is restricted to the disclosed _CLAUSE_EQ heuristic.
     import dlm.data.peak_dual as pd_mod
 
     src = inspect.getsource(pd_mod)
     tree = ast.parse(src)
     for node in ast.walk(tree):
         if isinstance(node, ast.Constant) and isinstance(node.value, str):
-            if "<<" in node.value or ">>" in node.value or node.value == "=":
+            if "<<" in node.value or ">>" in node.value:
                 raise AssertionError(f"Template literal {node.value!r} forbidden in peak_dual.py")
+        if isinstance(node, ast.Assign):
+            targets = [t.id for t in node.targets if isinstance(t, ast.Name)]
+            if isinstance(node.value, ast.Constant) and node.value.value == "=":
+                assert targets == ["_CLAUSE_EQ"], f"Unexpected '=' literal assignment to {targets}"
 
     tok = _make_tok()
     # Check both Aug and NL with multi-token numbers & trailing stopwords
@@ -386,3 +390,13 @@ def test_entropy_hybrid_fallback_mask_and_generation_parity():
             assert int(nd_b[i, 0]) == int(nd_1[0, 0])
             assert int(kv_b[i]) == int(kv_1[0])
             assert decode_hybrid_traces(tr_1, codec, ctok)[0] == decoded_b[i]
+
+
+def test_load_frozen_peak_dual_codec_rejects_missing_or_none_gate(tmp_path):
+    from dlm.models.peak_dual_codec import load_frozen_peak_dual_codec
+
+    for payload in [{}, {"gate_passed": None}, {"gate_passed": False}]:
+        p = tmp_path / "pd_bad.pt"
+        torch.save(payload, p)
+        with pytest.raises(RuntimeError, match="did not pass reconstruction gate"):
+            load_frozen_peak_dual_codec(str(p), torch.device("cpu"), torch.float32)

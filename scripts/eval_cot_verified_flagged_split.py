@@ -409,13 +409,13 @@ def load_logged_rb_targets(rb_risk_cov_path: Optional[Path]) -> Dict[str, Dict[s
     return {k: dict(v) for k, v in LOGGED_RB_RISK_COV_DEFAULT.items()}
 
 
-def load_logged_cot_targets(cot_dirs: Sequence[Path]) -> Dict[str, float]:
+def load_logged_cot_targets(cot_dirs: Sequence[Path], prefer_defaults: bool = True) -> Dict[str, float]:
     """Return per-seed CoT SFT targets.
 
-    WARNING: if ``<dir>/metrics.json`` exists on disk, it overrides the fixed-regex
-    A100 BF16 defaults in ``LOGGED_COT_SFT_PER_SEED`` (Job 1149504). Older V100 FP16
-    ``metrics.json`` files written under the pre-fix ``_FINAL_HASH_RE`` regex
-    (e.g., s1=55.27%, s2=56.79%) will trigger a warning below.
+    By default (``prefer_defaults=True``), keeps the authoritative fixed-regex A100 BF16
+    targets in ``LOGGED_COT_SFT_PER_SEED`` (Job 1149504) so stale pre-fix V100 FP16
+    ``<dir>/metrics.json`` files cannot silently override them. Pass ``prefer_defaults=False``
+    only when explicitly reconciling against saved ``metrics.json`` files.
     """
     out = dict(LOGGED_COT_SFT_PER_SEED)
     for idx, d in enumerate(cot_dirs):
@@ -425,6 +425,13 @@ def load_logged_cot_targets(cot_dirs: Sequence[Path]) -> Dict[str, float]:
             data = json.loads(mp.read_text())
             val = float(data["test"]["answer_accuracy"])
             if s in out and abs(val - out[s]) > 1e-4:
+                if prefer_defaults:
+                    print(
+                        f"[INFO] load_logged_cot_targets: keeping fixed-regex A100 BF16 default for {s} "
+                        f"({out[s]*100:.2f}%); ignoring mismatched {mp} ({val*100:.2f}%)",
+                        flush=True,
+                    )
+                    continue
                 print(
                     f"[WARN] load_logged_cot_targets: {mp} overrides {s} "
                     f"({out[s]*100:.2f}% -> {val*100:.2f}%); may be pre-fix V100 FP16 metrics.json",

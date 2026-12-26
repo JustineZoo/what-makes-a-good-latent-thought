@@ -196,6 +196,11 @@ def eval_colar_dir(d: Path, splits_cache: Dict[str, dict], device: torch.device,
         splits_cache[ds_name] = load_splits_for_dataset(ds_name)
     ds_splits = splits_cache[ds_name]
 
+    c_strat = cfg.get("chunk_strategy")
+    if c_strat in ("step_aligned_surprisal", "unaligned_surprisal", "tail_surprisal"):
+        raise NotImplementedError(
+            f"eval_m3_efficiency_ood does not yet load surprisal_store caches required for chunk_strategy={c_strat!r}."
+        )
     mods = [m.strip() for m in str(cfg.get("target_modules", "q_proj,v_proj")).split(",") if m.strip()]
     model = build_colar_model(
         model_name=model_name,

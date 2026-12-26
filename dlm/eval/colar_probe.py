@@ -208,6 +208,46 @@ def slice_fr_latents(
     return out
 
 
+def truncate_at_first_eos(
+    token_ids,
+    eos_id,
+    bos_id=None,
+) -> List[int]:
+    """Return token IDs strictly before the first predicted EOS token.
+
+    Accepts `eos_id` as an `int`, a list/tuple/set of `int`s, or `None`.
+    Guards against `bos_id` accidentally appearing inside an EOS list.
+    Does NOT exclude `pad_id`, because callers that alias `pad_id == eos_id`
+    still train EOS as an explicit stop target (masked by position, not value).
+    """
+    if isinstance(token_ids, torch.Tensor):
+        ids = [int(x) for x in token_ids.detach().cpu().reshape(-1).tolist()]
+    else:
+        ids = [int(x) for x in token_ids]
+    if eos_id is None:
+        return ids
+    if isinstance(eos_id, (list, tuple, set)):
+        raw_eos = [int(x) for x in eos_id if x is not None]
+    else:
+        raw_eos = [int(eos_id)]
+    if bos_id is not None:
+        bos_set = {int(x) for x in (bos_id if isinstance(bos_id, (list, tuple, set)) else [bos_id]) if x is not None}
+        stop_set = {x for x in raw_eos if x not in bos_set}
+    else:
+        stop_set = set(raw_eos)
+    if not stop_set:
+        return ids
+    for i, tid in enumerate(ids):
+        if tid in stop_set:
+            return ids[:i]
+    return ids
+
+
+def has_trailing_junk(text: str) -> bool:
+    """Detect common unmasked-probe tail gibberish markers in decoded math/logic traces."""
+    return any(tok in text for tok in ("<< <<", "0000000", ">>7", ">>+"))
+
+
 def evaluate_factor_c(
     colar_model,
     probe: CoLaRProbeDecoder,
@@ -216,20 +256,28 @@ def evaluate_factor_c(
     device: torch.device,
     batch_size: int = 8,
     max_cot_len: int = 192,
+    eos_stop: bool = False,
+    fixed_out_len: int | None = None,
 ) -> Dict[str, object]:
     probe.eval()
     colar_model.model_kwargs.latent_generation_config.compression_factor = c
     tok = colar_model.tokenizer
     embed_layer = colar_model.embedding
+    eos_id = getattr(tok, "eos_token_id", None)
+    bos_id = getattr(tok, "bos_token_id", None)
 
     ds = ProbeTraceDataset(examples, tok, max_cot_len=max_cot_len)
     loader = DataLoader(ds, batch_size=batch_size, shuffle=False, collate_fn=make_probe_collate(tok.pad_token_id))
 
     recon_res, tf_res, fr_res = [], [], []
+    hit_eos_counts = {"recon": 0, "tf": 0, "fr": 0}
+    junk_counts = {"recon": 0, "tf": 0, "fr": 0}
+    pred_step_counts = {"recon": 0, "tf": 0, "fr": 0}
+    gold_step_total = 0
     for batch in loader:
         ids = batch["ids"].to(device)
         mask = batch["mask"].to(device)
-        out_len = ids.shape[1]
+        out_len = int(fixed_out_len or max_cot_len) if eos_stop else ids.shape[1]
         questions = [ex.question for ex in batch["examples"]]
 
         with torch.no_grad():
@@ -244,10 +292,23 @@ def evaluate_factor_c(
             tf_ids = probe(tf_comp, out_len=out_len).argmax(dim=-1).cpu()
             fr_ids = probe(fr_comp, out_len=out_len).argmax(dim=-1).cpu()
 
+        from dlm.eval.gsm8k_metrics import compute_step_decodability
+
         for r_row, t_row, f_row, ex in zip(recon_ids, tf_ids, fr_ids, batch["examples"]):
-            recon_res.append(score_prediction(tok.decode(r_row, skip_special_tokens=True), ex.steps, ex.answer))
-            tf_res.append(score_prediction(tok.decode(t_row, skip_special_tokens=True), ex.steps, ex.answer))
-            fr_res.append(score_prediction(tok.decode(f_row, skip_special_tokens=True), ex.steps, ex.answer))
+            gold_step_total += len(ex.steps)
+            for key, row, bucket in (("recon", r_row, recon_res), ("tf", t_row, tf_res), ("fr", f_row, fr_res)):
+                if eos_stop:
+                    raw_len = int(row.numel())
+                    trunc = truncate_at_first_eos(row, eos_id, bos_id=bos_id)
+                    if len(trunc) < raw_len:
+                        hit_eos_counts[key] += 1
+                    txt = tok.decode(trunc, skip_special_tokens=True)
+                else:
+                    txt = tok.decode(row, skip_special_tokens=True)
+                if has_trailing_junk(txt):
+                    junk_counts[key] += 1
+                pred_step_counts[key] += int(compute_step_decodability(txt, ex.steps)["n_pred_steps"])
+                bucket.append(score_prediction(txt, ex.steps, ex.answer))
 
     recon_sum = summarize_results(recon_res)
     tf_sum = summarize_results(tf_res)
@@ -255,8 +316,10 @@ def evaluate_factor_c(
 
     ceiling_step = recon_sum["step_exact_accuracy"]
     fr_step = fr_sum["step_exact_accuracy"]
-    return {
+    out: Dict[str, object] = {
         "compression_factor": c,
+        "eos_stop": eos_stop,
+        "fixed_out_len": int(fixed_out_len or max_cot_len) if eos_stop else None,
         "reconstruction_ceiling": recon_sum,
         "teacher_forced": tf_sum,
         "free_running": fr_sum,
@@ -265,7 +328,18 @@ def evaluate_factor_c(
             "generation_drop": max(0.0, ceiling_step - fr_step),
             "total_step_drop": 1.0 - fr_step,
         },
+        "tail_diagnostics": {
+            "n_gold_steps": gold_step_total,
+            "n_pred_steps": pred_step_counts,
+            "n_pred_over_n_gold": {
+                k: (v / gold_step_total if gold_step_total > 0 else 0.0)
+                for k, v in pred_step_counts.items()
+            },
+            "n_hit_eos": hit_eos_counts,
+            "trailing_junk_count": junk_counts,
+        },
     }
+    return out
 
 
 def build_argparser():
@@ -279,6 +353,7 @@ def build_argparser():
     p.add_argument("--lr", type=float, default=3e-4)
     p.add_argument("--seed", type=int, default=0)
     p.add_argument("--out-dir", default="outputs/phase1c_colar_probe")
+    p.add_argument("--eos-fixed", action="store_true", help="Decode fixed max_cot_len=192 and truncate at first predicted EOS; write *_eos_fixed.json")
     return p
 
 
@@ -315,7 +390,10 @@ def main(argv=None):
         if ckpt_file.exists():
             probe.load_state_dict(torch.load(ckpt_file, map_location=device, weights_only=True))
             print(f"  [colar_probe c={c}] loaded existing {ckpt_file}")
-            res_c = evaluate_factor_c(colar_model, probe, splits["test"], c=c, device=device, batch_size=8)
+            res_c = evaluate_factor_c(
+                colar_model, probe, splits["test"], c=c, device=device, batch_size=8,
+                eos_stop=args.eos_fixed, fixed_out_len=192 if args.eos_fixed else None,
+            )
             all_reports[f"c={c}"] = res_c
             dec = res_c["error_decomposition"]
             lines.append(
@@ -351,7 +429,10 @@ def main(argv=None):
                     break
 
         torch.save(probe.state_dict(), out_dir / f"probe_c{c}.pt")
-        res_c = evaluate_factor_c(colar_model, probe, splits["test"], c=c, device=device, batch_size=8)
+        res_c = evaluate_factor_c(
+            colar_model, probe, splits["test"], c=c, device=device, batch_size=8,
+            eos_stop=args.eos_fixed, fixed_out_len=192 if args.eos_fixed else None,
+        )
         all_reports[f"c={c}"] = res_c
         dec = res_c["error_decomposition"]
         lines.append(
@@ -364,10 +445,12 @@ def main(argv=None):
     lines.append("================================================================")
     summary = "\n".join(lines) + "\n"
     print("\n" + summary)
-    (out_dir / "colar_probe_metrics.json").write_text(json.dumps(all_reports, indent=2))
-    legacy_out = Path("outputs/phase1c_colar_probe.txt")
-    legacy_out.parent.mkdir(parents=True, exist_ok=True)
-    legacy_out.write_text(summary)
+    out_json_name = "colar_probe_metrics_eos_fixed.json" if args.eos_fixed else "colar_probe_metrics.json"
+    (out_dir / out_json_name).write_text(json.dumps(all_reports, indent=2))
+    if not args.eos_fixed:
+        legacy_out = Path("outputs/phase1c_colar_probe.txt")
+        legacy_out.parent.mkdir(parents=True, exist_ok=True)
+        legacy_out.write_text(summary)
 
 
 if __name__ == "__main__":
