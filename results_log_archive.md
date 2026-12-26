@@ -498,3 +498,73 @@ Superseded when `results_log.md` was verified line-by-line against raw `aida` JS
 - **HF-streamed dataset SHA-256 lines (previously marked `UNVERIFIED` before locating `/mnt/beegfs/bulk/mirror/jsz45/cache/huggingface/datasets/` on `aida`):**
   > **SHA-256:** `UNVERIFIED` (no local `~/.cache/huggingface/datasets/` mirror found on WSL or AIDA during this session).
   > HF-streamed `gsm8k_aug`/`svamp`/`multiarith`/`gsm_hard` SHA-256 hashes: **`UNVERIFIED`** (no cached local files found).
+
+---
+
+## 8. Dec 26 Leftover Cleanup & Raw-Artifact Corrections (Verbatim Pre-Edit Lines)
+
+Superseded when `results_log.md` active sections (`L1–L481`) were swept for stale `1153424–1153453` / `"queued"` / dead-path / alias / `sacct` / `gsm_hard` / `m2_colar_7mod_c5` leftovers and verified against raw `aida` artifacts on 2026-12-26:
+
+- **L14–L16 (previous `squeue` ETAs):**
+  > - **ProntoQA v2 (`4h` init / `10h` resume):** `s0` resume `1154544` (`pq2_codif_s0b`, `Dependency=(null)`, `TimeLimit=10:00:00`, `Priority=60032261`, ETA `2026-12-29T05:40` — redundant; `summary.txt` skip guard exits `0`); `s1/s2` `1153444/1153445` (`TimeLimit=04:00:00`, ETA `2026-12-28T11:40 / 12:10`) → `1154545/1154546` (`afterany`, `10:00:00`). *Wall-time risk: `s0` took `3h37m43s` (~91% of `4h` limit; `s1/s2` may time out without `MAX_RUN_MIN` margin before `10h` resume picks up `resume_latest.pt`).*
+  > - **ProsQA (`14h + 4h + 10h`):** `s0` `1153446 → 1153447 → 1154547`, `s1` `1153448 → 1153449 → 1154548`, `s2` `1153450 → 1153451 → 1154549` (all chained `afterany`, ETA `2026-12-28T15:40 / 16:10 / 17:40`).
+  > - **GSM8K-Aug (`14h` slices):** `s0` `1153425 → 1153426 → 1154550 → 1154551 → 1154552` (all `afterany`, `14:00:00`, ETA `2026-12-28T09:20`); `s1/s2` `1153452 / 1153453` (`Dependency=(null)`, `14:00:00`, ETA `2026-12-28T17:50 / 23:20`, **no resume chain queued yet**).
+
+- **L30 (`636a618` changelog bullet):**
+  > - **`636a618`:** Implemented faithful CODI recipe matching paper v3 (`2502.21074v3.pdf`) and `zhenyi4/codi` (`2c23146`) in `dlm/models/codi.py`, `dlm/train/train_codi.py`, `run_m3_codi_faithful.sbatch`, eval/audit callers, and `tests/test_codi.py` (faithful runs `1153424–1153453` queued; legacy CODI quarantined below).
+
+- **L43 (Dec 24 ProntoQA-NL v2 changelog bullet):**
+  > - **`CODI k=6`:** [PENDING — faithful 1153424–1153453; legacy quarantined below].
+
+- **L48 (`1150941` changelog bullet):**
+  > - **`1150941` (`red_mt_pc`, `prosqa:codi` `m_of_t`, `COMPLETED 0:0`, `c0017`):** Legacy CODI — [PENDING — faithful 1153424–1153453; legacy quarantined below].
+
+- **L130 (Table 5 metadata containing absent path `outputs/phase1b_flow_gen_s0/metrics.json`):**
+  > *(Table 5 metadata: Stage-1/2 `s0` runs trained at `3 ep` [`V100 FP16` / `A100 BF16` mixed across pilots]; raw artifacts `outputs/phase1b_gen_r1_s0.txt`, `outputs/local_flow_gen_r1_s0/{summary.txt,metrics_3x.json}`, `outputs/*/codec_metrics.json`, `outputs/*/metrics_gsm8k.json` [`outputs/phase1b_flow_gen_s0/metrics.json` not present under that path]. **`[POST-PLAN EXTENSION]`** rows: `causal_q`, Surprisal, Tail-Surprisal, PeakDual, `nl_clause_pd`, and Rank-4 Pareto codecs. GSM8K error counts in Table 6 footnote use `n=1,319`. `tail_surp_s1` thresholds: `tau_tail=0.005`, `tau_setup=37.158203125`. Route A Stage-1 `res_ratio` differs by `λ`: `lam=0.02: 0.1859`, `lam=0.10: 0.1766` [`≈0.177`], `lam=0.50: 0.0828`. `nl_clause_pd_s1_s0` uses `clause_delimited=True`, an explicit `'='` equation-delimiter heuristic rather than template-free splitting. **Measures:** Stage-1 chunk-local reconstruction ceiling & `M1 R=1` pipeline viability (`s0`). **Does NOT prove:** 3-seed statistical significance or untemplated NL codec viability [all 4 NL Stage-1 codecs fail `>=95%` gate].)*
+
+- **L146 (Table 6 M2 3-ep `CODI` row):**
+  > | `CODI` (`k=6`, `7-mod`, 3 seeds `s0..s2`) | [PENDING — faithful 1153424–1153453; legacy quarantined below] | — | — | — | — | — | — | — | — | — | — | — |
+
+- **L161 (Table 7 audit notice):**
+  > faithful `CODI k=6` [`1153424/1153444/1153445`, `recipe="faithful"`, `Eff=128`] is queued.
+
+- **L179 (Table 7 ProsQA `CODI` row):**
+  > | ProsQA (`n=500`) | `CODI` (`k=6`, 3 seeds `s0..s2`) | [PENDING — faithful 1153424–1153453; legacy quarantined below] | — | — | — | — | — | — | — |
+
+- **L182 (Table 7 `sacct` note — legacy `1149538/1149549/1149560` were `TIMEOUT 0:0` and `1149539/1149550/1149561` were `CANCELLED`, not `COMPLETED 0:0`):**
+  > ProntoQA v2 JobIDs `1149532–1149566` + `1153424` all `COMPLETED 0:0` via `sacct`;
+
+- **L189 (Table 8 GSM8K `CODI` row):**
+  > | `CODI` (`k=6`) | [PENDING — faithful 1153424–1153453; legacy quarantined below] | — | — | — | — | — | — | — | — |
+
+- **L194 (Table 8 `No-CoT SFT` cell):**
+  > `[PENDING: fixed-regex rescore; 1154743 saved 3/3 nocot_id]`
+
+- **L196 (Table 8 stale alias `diag_rb_12_4`):**
+  > `diag_rb_12_4` V100 FP16 `s0: 41.70%`
+
+- **L250, L254, L257, L269, L270, L278, L285, L301, L337, L341, L352, L357, L368, L388, L392, L403, L404 (§8d & §8e `CODI` placeholders):**
+  > All used generic `[PENDING — faithful 1153424–1153453; legacy quarantined below]` (lumping completed `1153424` ProntoQA `s0` into pending GSM8K/ProsQA slots).
+
+- **L364 (§8e all-slot `No-CoT SFT` ref note):**
+  > GSM8K `28.20%` `[PENDING: fixed-regex rescore, 1154743]`
+
+- **L417, L418, L419, L420, L421, L422 (Claim Ledger generic `1153424–1153453` / `1153424/44/45` / M2 `1153424–1153453` / `1144344` parenthetical):**
+  > - L417: `[PENDING — faithful 1153425–1153453; legacy quarantined below]`
+  > - L418: `1144310/1144311/1144325/1144341/1144342/1144344/1151223/1144496/1144499/1144511/1144589/1145123–1145126` and 3× `[PENDING — faithful 1153424–1153453; legacy quarantined below]`
+  > - L419: `faithful CODI k=6 (1153424/44/45) + A100 BF16 bs=1 [PENDING]`
+  > - L420: `CODI k=6 [PENDING — faithful 1153424–1153453; legacy quarantined below]`
+  > - L421: `ProsQA CODI k=6`: `[PENDING — faithful 1153424–1153453; legacy quarantined below]` and `CODI k=6: [PENDING — faithful 1153424–1153453; legacy quarantined below]`
+  > - L422: `(M2 CODI k=6: [PENDING — faithful 1153424–1153453; legacy quarantined below])`
+
+- **L465 (`[POST-PLAN EXTENSION]` code disclosures — mistakenly claimed `outputs/efficiency_gsm8k.json` was absent & conflated `Route B/A'/A` KV files with `m2_colar_7mod_c5`):**
+  > `m2_colar_7mod_c5` source `outputs/efficiency_gsm8k.json` is `UNVERIFIED` (absent locally and on AIDA; `outputs/m2_bs1_efficiency.json` holds `2624.8 / 2603.8 / 2602.2 KB`, `outputs/step1_bs1_efficiency.json` holds `2624.96 / 2624.00 KB` → mean `2624.6 KB`).
+
+- **L471 (External Disclosures `CODI`):**
+  > faithful CODI jobs (`1153424–1153453`) are queued.
+
+- **L473 (External Disclosures `gsm_hard` — mistakenly wrote `21/60` instead of `21/21` `m3_required`):**
+  > `1154743` finished `21/60` checkpoints before crashing in Phase 3 `run_residual_rescores.py:858` `KeyError: 'valid_step_rate'`; remaining `gsm_hard` rescores `[PENDING]`.
+
+- **L477 (External Disclosures hardware/dtype):**
+  > `pq2_*` and `A100 BF16` (`c0016/c0021`: `m3_prosqa_cot_s0`, `m3_prosqa_mtp_s0`; `m3_codi` mixed `c0011/13/19/20/21`)
