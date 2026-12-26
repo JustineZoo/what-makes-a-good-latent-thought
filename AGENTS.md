@@ -127,3 +127,26 @@ Keep artifacts synchronized at the end of every coding change, script addition, 
    - **Before reading, citing, or editing `results_log.md` (or `results_log_archive.md`):** Compare `md5sum` on both WSL and `aida`. If hashes differ, **never blindly overwrite either side** — run `diff -u` first, inspect mtimes and authoritative cluster JSON outputs, merge all newer/non-conflicting verified updates into one unified file (asking the user if a conflict is genuinely ambiguous), and never discard entries from either copy.
    - **Immediately after ANY edit to `results_log.md` (or `results_log_archive.md`, on WSL or `aida`):** Pass the §4 verification checks, mirror the file to the other side (`scp`/`rsync`), re-run `md5sum` on **both** paths to confirm exact equality before ending the turn or reporting results, and explicitly flag the unsynced state if `aida` is unreachable (never assume parity silently).
    - Keep numbers identical across raw cluster JSON outputs, `results_log.md`, and (for plan-verified results only) `good-latent-thought/README.md`.
+
+---
+
+## 6. Mandatory Pre-Run & Pre-Log Routine (Code-Enforced)
+
+Run this routine on **every** new task, training run, eval, ablation, or script (if `GEMINI.md`/`CLAUDE.md` symlinks are added, keep them pointing here). Full 4-pillar milestone audit (pre-advisor / pre-submission only): [docs/prompts/full_results_audit.md](docs/prompts/full_results_audit.md).
+
+1. **Pre-Run Gate (BEFORE launching compute):**
+   - Read [docs/spec_contract.md](docs/spec_contract.md) and query the NotebookLM `Research` notebook (`85b69393-908c-4b0a-9830-e01fce62be18`) when adding any new method, baseline, metric, or prompt.
+   - Verify active `--recipe` handling across **all** downstream callers, `payload.get("gate_passed") is not True` (`>= 0.95` step-exact gate), `assert_disjoint_splits()` + shortcut audit for datasets, zero truncation / leakage / KV-cache bugs, Unix `LF` endings on `.sh`/`.sbatch`, realistic Slurm wall time + `MAX_RUN_MIN` checkpoint-resume slices, and passing targeted `pytest` / smoke tests.
+   - Label intentional explorations **`[POST-PLAN EXTENSION]`** (never conflating them with required plan items or syncing them to `/home/justin/good-latent-thought`).
+   - Register the run in `results_log.md` as `[PENDING — job_id]` with planned implementation details (`file:line`, recipe, split `n`, seeds, GPU/dtype/batch mode) **before** launching — never overwrite a certified row.
+
+2. **Post-Run / Pre-Log Gate (BEFORE writing ANY result into `results_log.md`):**
+   - Verify directly from raw disk artifacts (`.out` `Namespace(...)` header, `sacct` `ExitCode 0:0`, raw `outputs/**/*.json` or `.txt`) — never summaries or `.py` defaults.
+   - Include full metadata, plain-code implementation ref, *"what it measures"* vs. *"what it does NOT prove"* (proxy/fallback/collapse/significance caveats), `n`/denominator, `ddof=0` vs. `ddof=1`, training-seed vs. eval-seed, recipe, GPU/dtype, and `bs=1` vs. batched.
+   - Archive/quarantine superseded or invalidated rows verbatim into `results_log_archive.md` (or `## Legacy CODI`) immediately; enforce `Evidence-or-UNVERIFIED` on every claim.
+   - Run `python3 scripts/verify_results_log.py`, run the §4.6 case-insensitive `grep -rniE` anonymization check before touching `good-latent-thought`, and verify matching WSL ↔ `aida` `md5sum` on `results_log.md`, `results_log_archive.md`, and `AGENTS.md`.
+
+3. **Code-Enforced Gate:**
+   - [scripts/verify_results_log.py](scripts/verify_results_log.py) (read-only, non-zero on failure) checks banned stale strings above `## Legacy CODI`, `*_INVALID_*` paths, malformed backticks, `outputs/` path presence, `±` `ddof` + spread-type metadata, table GPU/dtype/`bs` context, canonical split sizes, local Slurm `.out`/`.err` sanity, `configs/verified_checkpoints.sha256` (when present), and optional public-repo anonymization scan (`--check-public-repo`).
+   - `.githooks/pre-commit` runs `scripts/verify_results_log.py --staged` whenever `results_log.md` is staged (enabled via `git config core.hooksPath .githooks`).
+

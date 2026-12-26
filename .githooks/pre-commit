@@ -1,0 +1,14 @@
+#!/bin/sh
+set -e
+
+STAGED=$(git diff --cached --name-only --diff-filter=ACMR)
+case "$STAGED" in
+  *results_log.md*)
+    if [ -x ".venv/bin/python" ]; then
+      PY=".venv/bin/python"
+    else
+      PY="python3"
+    fi
+    "$PY" scripts/verify_results_log.py --staged --log results_log.md
+    ;;
+esac
