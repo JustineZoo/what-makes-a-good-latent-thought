@@ -23,11 +23,11 @@ The canonical research plan lives in the user's **Research** notebook accessed t
    - Separate work into **Active**, **Parallel / Low-cost**, **Gated** (requires an upstream pass criterion), and **Paused**.
    - Never launch gated downstream sweeps before the upstream gate passes unless explicitly instructed.
    - When primary runs are executing or waiting on scarce GPUs, check whether non-conflicting parallel tracks (e.g., data/shortcut audits, mechanism controls, unified probes, or smaller-GPU baselines) can run simultaneously on idle resources.
-2. **Audit recipe & plan compliance line-by-line (verbatim from NotebookLM):**
+2. **Audit recipe & plan compliance line-by-line (verbatim from NotebookLM + `docs/spec_contract.md` when present):**
    - **Data & tokenization:** Verify dataset splits, prompt/target formatting, step delimiters, special tokens / BPE merge behavior, and whether variants unintentionally alter token content or sequence length.
    - **Model & architecture:** Verify conditioning scope (e.g., chunk-local vs. causal vs. full-trace), LoRA `target_modules` / rank / alpha, latent projections, and head architecture.
-   - **Training & budget:** Verify base model, epochs/updates, effective vs. micro batch size, learning rate / schedule, precision (`bf16`/`fp16`/`fp32`), and seeds (`>= 3` training seeds for cited tables; label training-seed vs. eval-seed spread).
-   - **Gates & outputs:** Verify reconstruction/validation gates are actually enforced (`ExitCode` != `0` or skip guard on gate failure, since some trainers save checkpoints even when failing), and ensure output/log paths are unique and never clobber earlier runs.
+   - **Training & budget:** Verify base model, epochs/updates, effective vs. micro batch size, learning rate / schedule, precision (`bf16`/`fp16`/`fp32`), active `--recipe` (never silently defaulting a new run to `"legacy"`), and seeds (`>= 3` training seeds for cited tables; label `ddof=0` vs. `ddof=1` and training-seed vs. eval-seed spread per §4.2).
+   - **Gates & outputs:** Verify reconstruction/validation gates are actually enforced (`ExitCode` != `0` or skip guard on gate failure, since some trainers save checkpoints even when failing), enforce **`gate_passed is not True`** (never `is False`, which silently accepts `None`/missing keys), and ensure output/log paths are unique and never clobber earlier runs.
    - **Evaluation protocol:** Verify required metrics (ceiling, TF, FR, E2E, decodability, error breakdowns, `#L`, KV cache, `bs=1` + batched latency) and splits (dev vs. official test vs. OOD).
 3. **Audit end-to-end bug-freeness across all touched & invoked paths:**
    - **Batching, shapes, padding & RoPE/positions:** Verify `B > 1` batched execution matches `bs=1`, left/right padding masks are honored, explicit `position_ids` are derived from attention masks, KV caches align, and active-length / stopping-token slicing excludes trailing PAD/dummy steps from loss, generation, and probes.
@@ -43,7 +43,7 @@ The canonical research plan lives in the user's **Research** notebook accessed t
 
 Compute runs execute on the Cornell CAC Slurm cluster via `ssh aida` (repository typically at `~/what-makes-a-good-latent-thought`).
 
-1. **Sync & verify checksums before acting:** Local workspace edits do **not** automatically appear on `aida` (and edits made directly on `aida`, such as to `results_log.md`, do not automatically appear in WSL). Always sync updated files explicitly (`scp`/`rsync`) and verify `md5sum` parity (and `git status`) before launching jobs, auditing what a running job executed, or editing `results_log.md` (see §4.4).
+1. **Sync & verify checksums before acting:** Local workspace edits do **not** automatically appear on `aida` (and edits made directly on `aida`, such as to `results_log.md`, do not automatically appear in WSL). Always sync updated files explicitly (`scp`/`rsync`) and verify `md5sum` parity (and `git status`) before launching jobs, auditing what a running job executed, or editing `results_log.md` / `results_log_archive.md` (see §5.4).
 2. **Never run heavy compute on the login node:**
    - Use `sbatch` for training/evals and `srun` for quick CPU/data checks.
    - Always submit to `-p full` with `--qos=normal` (`-A allaccess`); do NOT submit to `regular` (account access is restricted to `full`).
@@ -59,18 +59,70 @@ Compute runs execute on the Cornell CAC Slurm cluster via `ssh aida` (repository
 
 ---
 
-## 4. Synchronization Invariant (With Plan-Verified Gate for the Clean Public Repo)
+## 4. Results Log & Experiment Verification Policy
+
+`results_log.md` is the **canonical truth source for active metrics**. Historical, invalidated, or superseded entries belong **verbatim** in `results_log_archive.md` (zero deleted provenance — never cite archived or quarantined rows as active claims). Apply all six steps below before adding, modifying, or refreshing **any** entry in `results_log.md` (tables, queue snapshot, changelog, claim ledger, or disclosures), and before repeating any metric in reports or downstream docs.
+
+1. **Verify from raw disk artifacts — never summaries, memory, or `.py` defaults.**
+   - Inspect all three raw sources for every completed run:
+     - **Slurm `.out`/`.err` logs:** read the actual printed `Namespace(...)` header (effective batch size = micro × grad-accum × world size, LR, LoRA `target_modules`/rank/alpha, update denominator, epochs, `--recipe`, seed, dataset/split paths, optional module flags), and confirm zero uncaught tracebacks, silent skips, or fallback warnings in `.err`.
+     - **Scheduler truth:** run `sacct -j <jobid> --format=JobID,JobName,State,ExitCode,Elapsed,NodeList` and confirm **`ExitCode 0:0`** (and matching runtime/node). For in-flight or queued runs, report live `squeue`/`scontrol` state rather than copying stale snapshots.
+     - **Raw output files:** inspect `outputs/**/*.json` or `.txt` (and any referenced cache/audit JSONL). Recompute or spot-check derived means, stds, percentage-point deltas, ratios, and counts directly from raw per-seed values rather than copying prose summaries.
+   - If a logged `Namespace(...)` or JSON disagrees with current `.py` defaults or prior `results_log.md` prose, **the raw artifact wins** — verify which script/commit actually ran and document the discrepancy instead of silently rewriting.
+
+2. **Require full metadata on every row/entry.**
+   Never log a bare number. Every row/entry (via table columns, footnotes, or adjacent disclosures) must explicitly state:
+   - **Exact metric definition:** micro vs. macro, exact match vs. normalized/regex-parsed (note parser/regex version and answer-only vs. trace fallback rules), pre- vs. post-projection (for hooks/probes/edits), and level (token / step / problem / trace).
+   - **Exact denominator / `n`:** flag any subset, excluded/empty/malformed traces, deduplicated count, or non-standard split size relative to external papers.
+   - **Variance convention:** explicitly label **`ddof=0`** (population std) vs. **`ddof=1`** (sample std), and **training-seed** vs. **eval-seed** vs. bootstrap spread. List individual **per-seed values** whenever spread is wide, bimodal, or `n_seeds <= 3` on a headline comparison, and never silently mix `ddof` conventions within a table.
+   - **Recipe / version & rescore provenance:** `faithful` vs. `legacy`, checkpoint/model tag, and any post-hoc rescore tag (e.g., fixed regex, exact `Decimal`).
+   - **Hardware, precision & batch mode:** GPU type (e.g., `A100 80GB PCIe`, `MIG 3g.40gb`, `V100`), dtype (`BF16` vs. `FP16` vs. `FP32`), and batch mode (`bs=1` vs. batched; note whether latency/KV comparisons are device-matched).
+   - **Interpretation & limits:** explicitly separate **"what it measures"** from **"what it does NOT prove"** (proxy/fallback behavior, shortcut/tiling status, latent/std collapse, truncation caps, precision/scientific-notation caveats, and unverified external baselines).
+   - **Provenance pointers:** Slurm JobID(s) (or `[PENDING — job_id]`) and authoritative `outputs/...` path(s).
+
+3. **Check canonical & plan faithfulness before logging new methods or baselines.**
+   - Read **`docs/spec_contract.md`** (Yingheng's plan/directives + external baseline deltas) when present. *If `docs/spec_contract.md` does not yet exist in the checkout, read the canonical NotebookLM plan/emails verbatim (§1) together with `results_log.md` `## External Recipe & Split Disclosures`, and explicitly note `docs/spec_contract.md` as absent rather than skipping the check.*
+   - Verify that every new dataset, model, caller, or evaluator:
+     - handles the active **`--recipe`** cleanly (explicit propagation; never silently defaulting new training/eval runs to `"legacy"`, while preserving explicit `"legacy"` loading only for historical comparisons),
+     - enforces **`gate_passed is not True`** (never `is False`, which silently accepts `None`, missing keys, or invalid metadata), and
+     - documents every external-baseline parity delta (split sizes, source HF dataset/revision, prompt/BOS/delimiter format, LoRA targets, epochs, decoding mode, dtype).
+   - Label intentional explorations, diagnostics, or side pilots as **`[POST-PLAN EXTENSION]`** so they are never conflated with baseline plan items (and never synced to `/home/justin/good-latent-thought` — see §5.2).
+
+4. **Never overwrite or silently leave stale numbers behind.**
+   - **Archive verbatim:** move superseded, corrected, or invalidated rows and prose **verbatim** into `results_log_archive.md` with original date, JobID(s), commit/source, and reason for supersession/invalidation. Never delete provenance or retroactively alter archived numbers.
+   - **Quarantine pending replacements:** if historical rows must stay visible briefly for before-vs-after comparison, move them out of active tables into a quarantined bottom section (e.g., `## Legacy <Method> (Non-Faithful — Pending Replacement)`) with an explicit *"Do not cite as active"* banner.
+   - **Mark pending rows explicitly:** replace invalidated/awaiting-replacement active cells with **`[PENDING — job_id]`** (or `[PENDING — <reason>]` if not yet queued) rather than leaving stale numbers in active rows next to a disclaimer footnote.
+   - **Update in lockstep:** whenever any metric changes, reconcile `Current Queue Snapshot`, `Recent Changelog`, `Tables`, `Claim Ledger`, and `External Recipe & Split Disclosures` together, and flag any saved `outputs/*.{json,txt}` files that still retain stale embedded constants.
+
+5. **Evidence-or-`UNVERIFIED`.**
+   - Every claim of `"verified"`, `"clean"`, `"exact"`, `"reproduced"`, or `"PASS"` must include **session-inspected evidence**: exact `file:line` quotes, raw stdout / `sacct` output, checksums, or JSON values read **in this session**.
+   - Never invent, extrapolate, or memory-fill JobIDs, metrics, denominators, p-values, hashes, commit SHAs, or citations.
+   - Mark any unconfirmed item **`UNVERIFIED`** or **`BLOCKED`** (naming the missing evidence or blocker). Treat numbers carried over from earlier logs without re-reading raw artifacts as attributed prior logs, never newly verified.
+
+6. **Run the automated checks, anonymization gate & sync before finalizing.**
+   Before finalizing **any** `results_log.md` edit:
+   - **Automated log validator:** run **`python scripts/verify_results_log.py`** and fix or explicitly report every failure. *(If `scripts/verify_results_log.py` is absent in the checkout, do **not** claim it passed — explicitly report it missing/`UNVERIFIED` and manually perform the equivalent checks: raw-JSON spot-checks, metadata/`ddof`/denominator completeness, cross-section consistency with zero active stale/contradictory claims, clean archive/pending tags, and `diff` review.)*
+   - **Anonymization gate before touching `/home/justin/good-latent-thought`:** run a case-insensitive regex scan on all candidate files/diffs:
+     ```bash
+     grep -rniE 'justin|/home/|/scratch/|/lustre/|/share/|aida|cac\.cornell|cornell|allaccess|sbatch|slurm|c00[0-9]{2}|gpu-[0-9a-f-]+|results_log|what-makes-a-good-latent-thought|yingheng|@[a-z0-9.-]+\.(edu|com)|\b1[0-9]{6}\b' <candidate_paths>
+     ```
+     Manually review every match (ignoring benign false positives such as paper IDs or non-JobID integers) and strip any personal, collaborator, email, cluster/node/GPU-UUID, `.sbatch`, JobID, internal-repo, or absolute-path leakage before copying, committing, or pushing.
+   - **WSL ↔ `aida` parity:** verify exact byte-for-byte matching `md5sum` on `results_log.md` (and `results_log_archive.md` whenever edited) across both sides before ending the turn or reporting results (see §5.4).
+
+---
+
+## 5. Synchronization Invariant (With Plan-Verified Gate for the Clean Public Repo)
 
 Keep artifacts synchronized at the end of every coding change, script addition, experiment check, or `results_log.md` update under the following conditional rule:
 
-1. **Local dev repo (`/home/justin/what-makes-a-good-latent-thought`):** Always sync here. All code, tests, `.sbatch` scripts, `AGENTS.md`, and `results_log.md` live here; commit intentional changes cleanly (never stage local scratch/packaging/plot clutter) and push to `origin main`.
+1. **Local dev repo (`/home/justin/what-makes-a-good-latent-thought`):** Always sync here. All code, tests, `.sbatch` scripts, `AGENTS.md`, `results_log.md`, and `results_log_archive.md` live here; commit intentional changes cleanly (never stage local scratch/packaging/plot clutter) and push to `origin main`.
 2. **Clean public repo (`/home/justin/good-latent-thought` — CONDITIONAL, Plan-Verified Only):**
-   - **Pre-sync verification gate:** Before syncing ANY code, test, script, config, or `README.md` result to `/home/justin/good-latent-thought`, **verify against Yingheng's canonical experiment plan markdowns and emails in NotebookLM (`Research` notebook)** that the change or result is **explicitly part of Yingheng's plan** (not a personal test, exploratory diagnostic, unapproved pilot, or paused track).
-   - **If verified as part of Yingheng's plan:** Port only the plan-verified shared code/tests/scripts/configs (keeping cluster-specific paths, `.sbatch` scripts, internal tracking files, and `results_log.md` excluded/stripped), update `README.md` with those verified results, verify `pytest -q`, commit, and push to `origin main`.
-   - **If NOT verified as part of Yingheng's plan (or if it is an exploratory test/pilot on your end):** **Do NOT sync to `/home/justin/good-latent-thought`** — sync everywhere else (local dev repo, `aida`, and `results_log.md`) and leave `/home/justin/good-latent-thought` untouched.
-3. **Remote cluster (`aida:~/what-makes-a-good-latent-thought`):** Always mirror all updated Python source, tests, `.sbatch` scripts, `AGENTS.md`, and `results_log.md` with exact `md5sum` parity.
-4. **Canonical log (`results_log.md` — mandatory WSL ↔ `aida` parity at all times):**
-   - Both copies — WSL `/home/justin/what-makes-a-good-latent-thought/results_log.md` and `aida:~/what-makes-a-good-latent-thought/results_log.md` — **must remain byte-for-byte identical (`md5sum` parity) at all times**, covering **every** update (`Changelog`, `Tables`, `Claim Ledger`, in-progress job refreshes, supersession notes, audit corrections, and partial/exploratory entries), regardless of which side was edited first.
-   - **Before reading, citing, or editing `results_log.md`:** Compare `md5sum` on both WSL and `aida`. If hashes differ, **never blindly overwrite either side** — run `diff -u` first, inspect mtimes and authoritative cluster JSON outputs, merge all newer/non-conflicting verified updates into one unified file (asking the user if a conflict is genuinely ambiguous), and never discard entries from either copy.
-   - **Immediately after ANY edit to `results_log.md` (on WSL or `aida`):** Mirror the file to the other side (`scp`/`rsync`), re-run `md5sum` on **both** paths to confirm exact equality before ending the turn or reporting results, and explicitly flag the unsynced state if `aida` is unreachable (never assume parity silently).
-   - Keep numbers identical across `results_log.md`, actual cluster JSON outputs, and (for plan-verified results only) `good-latent-thought/README.md`.
+   - **Pre-sync verification gate:** Before syncing ANY code, test, script, config, or `README.md` result to `/home/justin/good-latent-thought`, **verify against Yingheng's canonical experiment plan markdowns and emails in NotebookLM (`Research` notebook)** (and `docs/spec_contract.md` when present) that the change or result is **explicitly part of Yingheng's plan** (not a `[POST-PLAN EXTENSION]`, personal test, exploratory diagnostic, unapproved pilot, or paused track).
+   - **If verified as part of Yingheng's plan:** Port only the plan-verified shared code/tests/scripts/configs (keeping cluster-specific paths, `.sbatch` scripts, internal tracking files, `AGENTS.md`, `results_log.md`, `results_log_archive.md`, and internal specs excluded/stripped), update `README.md` with those §4-verified results, **pass the case-insensitive `grep -rniE` anonymization check (§4.6)**, verify `pytest -q`, commit, and push to `origin main`.
+   - **If NOT verified as part of Yingheng's plan (or if it is a `[POST-PLAN EXTENSION]` / exploratory test / pilot on your end):** **Do NOT sync to `/home/justin/good-latent-thought`** — sync everywhere else (local dev repo, `aida`, and `results_log.md`) and leave `/home/justin/good-latent-thought` untouched.
+3. **Remote cluster (`aida:~/what-makes-a-good-latent-thought`):** Always mirror all updated Python source, tests, `.sbatch` scripts, `AGENTS.md`, `results_log.md`, and `results_log_archive.md` with exact `md5sum` parity.
+4. **Canonical log (`results_log.md` + `results_log_archive.md` — mandatory WSL ↔ `aida` parity at all times):**
+   - Both copies — WSL `/home/justin/what-makes-a-good-latent-thought/results_log.md` and `aida:~/what-makes-a-good-latent-thought/results_log.md` (and `results_log_archive.md` whenever created or edited) — **must remain byte-for-byte identical (`md5sum` parity) at all times**, covering **every** update (`Queue Snapshot`, `Changelog`, `Tables`, `Claim Ledger`, `External Recipe & Split Disclosures`, archived/quarantined rows, audit corrections, and `[PENDING]` refreshes), regardless of which side was edited first.
+   - **Before reading, citing, or editing `results_log.md` (or `results_log_archive.md`):** Compare `md5sum` on both WSL and `aida`. If hashes differ, **never blindly overwrite either side** — run `diff -u` first, inspect mtimes and authoritative cluster JSON outputs, merge all newer/non-conflicting verified updates into one unified file (asking the user if a conflict is genuinely ambiguous), and never discard entries from either copy.
+   - **Immediately after ANY edit to `results_log.md` (or `results_log_archive.md`, on WSL or `aida`):** Pass the §4 verification checks (including `python scripts/verify_results_log.py`, or report it missing/`UNVERIFIED` with manual checks), mirror the file to the other side (`scp`/`rsync`), re-run `md5sum` on **both** paths to confirm exact equality before ending the turn or reporting results, and explicitly flag the unsynced state if `aida` is unreachable (never assume parity silently).
+   - Keep numbers identical across raw cluster JSON outputs, `results_log.md`, and (for plan-verified results only) `good-latent-thought/README.md`.
