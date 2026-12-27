@@ -639,8 +639,19 @@ def parse_args():
     p.add_argument("--skip-efficiency", action="store_true")
     p.add_argument("--skip-aggregate", action="store_true", help="Do not rewrite outputs/phase2_plan_audit_summary.*")
     p.add_argument("--probe-eos-stop", action="store_true", help="Opt-in EOS-supervised 4L probe mode; uses *_eos.pt cache and writes probe_decomposition_eos_fixed.json")
+    p.add_argument("--probe-out-name", default=None, help="Optional output filename inside each run dir (basename only, no path separators)")
     p.add_argument("--run-dirs", nargs="*", default=None, help="Explicit CoLaR run directories to evaluate instead of full_p2a_*")
     return p.parse_args()
+
+
+def resolve_probe_out_name(probe_eos_stop: bool, probe_out_name: str | None = None) -> str:
+    """Resolve the per-run probe JSON basename safely (preventing path traversal or overwrites)."""
+    if probe_out_name is None:
+        return "probe_decomposition_eos_fixed.json" if probe_eos_stop else "probe_decomposition.json"
+    name = str(probe_out_name).strip()
+    if not name or "/" in name or "\\" in name or name in (".", "..") or ".." in Path(name).parts:
+        raise ValueError(f"Invalid --probe-out-name {probe_out_name!r}; expected a safe basename")
+    return name
 
 
 def main():
@@ -671,7 +682,7 @@ def main():
         if cfg is None:
             continue
         ds_name = str(cfg.get("dataset") or args.dataset or "gsm8k").lower()
-        probe_out_name = "probe_decomposition_eos_fixed.json" if args.probe_eos_stop else "probe_decomposition.json"
+        probe_out_name = resolve_probe_out_name(args.probe_eos_stop, args.probe_out_name)
         need_snap = (not args.skip_snapshots) and not (args.skip_existing and (d / "sample_efficiency.json").exists())
         need_probe = (not args.skip_probe) and not (args.skip_existing and (d / probe_out_name).exists())
         seed_zero = int(cfg.get("seed", 0)) == 0

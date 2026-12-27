@@ -9,7 +9,7 @@ import torch
 from dlm.data.gsm8k_aug import GSM8KExample
 from dlm.eval.colar_probe import truncate_at_first_eos
 from dlm.eval.eval_codi_probe import evaluate_codi_probe
-from dlm.eval.eval_phase2_suite import _build_aligned_probe_batch, evaluate_colar_probe_on_model
+from dlm.eval.eval_phase2_suite import _build_aligned_probe_batch, evaluate_colar_probe_on_model, resolve_probe_out_name
 from dlm.eval.gsm8k_metrics import compute_step_decodability
 from scripts.run_residual_rescores import compute_valid_step_rate, format_prontoqa_proof_summary_line
 
@@ -202,3 +202,14 @@ def test_residual_rescores_phase3_format_no_keyerror():
     assert compute_valid_step_rate(dec_zero) == 0.0
     line_zero = format_prontoqa_proof_summary_line(0.0, dec_zero, "Answer: False", "False", "True")
     assert "ValidStep=0.00%" in line_zero
+
+
+def test_resolve_probe_out_name_safe():
+    import pytest
+
+    assert resolve_probe_out_name(False, None) == "probe_decomposition.json"
+    assert resolve_probe_out_name(True, None) == "probe_decomposition_eos_fixed.json"
+    assert resolve_probe_out_name(True, "probe_decomposition_eos_s8000.json") == "probe_decomposition_eos_s8000.json"
+    for bad in ("", "../evil.json", "sub/a.json", "a\\b.json", ".."):
+        with pytest.raises(ValueError):
+            resolve_probe_out_name(True, bad)
