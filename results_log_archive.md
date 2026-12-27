@@ -568,3 +568,18 @@ Superseded when `results_log.md` active sections (`L1–L481`) were swept for st
 
 - **L477 (External Disclosures hardware/dtype):**
   > `pq2_*` and `A100 BF16` (`c0016/c0021`: `m3_prosqa_cot_s0`, `m3_prosqa_mtp_s0`; `m3_codi` mixed `c0011/13/19/20/21`)
+
+---
+
+## §9. Superseded Pre-EOS Table 7 `CoLaR` / `CoLaR+CA` Probe Rows (Replaced 2026-12-26 by `1156756` + `1156582`)
+
+*Reason for supersession: `_build_aligned_probe_batch` previously lacked `<eos>` supervision and decoded full batch-max `out_len` without EOS stopping, inflating `n_pred/n_gold` up to `1.602×` on ProsQA and severely depressing `ProbAllSteps` (`1.93% → 34.47%` on ProsQA `CoLaR c=5`, `2.73% → 28.00%` on ProsQA `CoLaR+CA`, `8.54% → 19.38%` on ProntoQA v2 `CoLaR c=5`). Original `probe_decomposition.json` files remain untouched on disk.*
+
+| Dataset | System | Test E2E Ans | Recon Ceiling | TF Step | FR Step | Decodability (`StepFull / ProbAllSteps / Valid`) | `#L` | KV Cache (`bs=1` / V100 batch) | Lat (V100 Batch / Matched `bs=1`, ms/ex) |
+| :--- | :--- | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: |
+| ProntoQA v2 (`n=800`, clean) | `CoLaR c=5` (`7-mod`, 3 seeds `s0..s2`, `1149536/1149547/1149558` + probe `1149565`) | 99.58 ± 0.26% (99.38, 99.88, 99.50) | 99.38% | 96.93 ± 0.78% | 83.01 ± 3.84% | 83.01% / 8.54 ± 2.70% / 92.14% | 17.03 ± 0.06 | 7424.4 KB (batch) | 75.7 / `[PENDING: A100 BF16 bs=1]` |
+| ProntoQA v2 (`n=800`, clean) | `CoLaR + CA 12/4` (3 seeds `s0..s2`, `1149537/1149548/1149559` + probe `1149566`) | 99.08 ± 0.69% (99.12, 98.38, 99.75) | 92.34% | 87.76 ± 1.82% | 82.20 ± 3.28% | 82.20% / 21.96 ± 5.55% / 95.17% | 14.51 ± 0.04 | 7344.0 KB (batch) | 74.8 / `[PENDING: A100 BF16 bs=1]` |
+| ProsQA (`n=500`) | `CoLaR c=5` (`7-mod`, 3 seeds `s0..s2`) | 94.27 ± 1.29% (92.80, 94.80, 95.20) | 97.54% | 84.06% | 60.82% | 59.69% / 1.93 ± 0.58% / 82.46% | 7.46 | 11104.8 KB | — / 390.3 |
+| ProsQA (`n=500`) | `CoLaR + CA 12/4` (3 seeds `s0..s2`) | 95.60 ± 1.06% (94.80, 96.80, 95.20) | 98.45% | **94.99%** | 69.63% | 69.01% / 2.73 ± 0.23% / 92.11% | 8.71 | 11162.4 KB | — / 446.6 |
+
+*(Per-seed pre-EOS `ProbAllSteps`: `pq2_colar7=[6.62, 11.62, 7.38]`, `psq_colar7=[1.60, 1.60, 2.60]`, `psq_ca=[2.60, 3.00, 2.60]`, `pq2_ca=[28.25, 19.88, 17.75]`.)*
