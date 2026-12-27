@@ -364,3 +364,82 @@ def test_codi_faithful_recipe_matches_paper_and_official_git():
     ]
     kept = filter_codi_train_examples(exs, tok, max_token_num=15, skip_non_digit_answer=True, use_newline_delims=False)
     assert [e.answer for e in kept] == ["42"]
+
+
+def test_codi_best_val_atomic_resume_and_banner(tmp_path):
+    from dlm.train.resume_utils import load_epoch_resume, save_epoch_resume
+    from dlm.train.train_codi import (
+        _resolve_train_defaults,
+        build_argparser,
+        format_codi_startup_banner,
+        init_best_val_tracking,
+        maybe_save_best_val_ckpt,
+    )
+
+    # (a) Atomic best_val.pt creation/update on strict improvement, non-overwrite on tie/regression
+    m = nn.Linear(4, 2)
+    save_names = {"weight", "bias"}
+    best_p = tmp_path / "best_val.pt"
+    cfg = {"recipe": "faithful", "n_latents": 6}
+
+    with torch.no_grad():
+        m.weight.fill_(1.0)
+    b_acc, b_ep, saved = maybe_save_best_val_ckpt(best_p, m, save_names, cfg, 10, 1, 0.50, -1.0, 0)
+    assert saved is True and b_acc == 0.50 and b_ep == 1 and best_p.exists()
+    assert not list(tmp_path.glob("*.tmp.*"))
+    ckpt1 = torch.load(best_p, map_location="cpu", weights_only=False)
+    assert ckpt1["epoch"] == 1 and ckpt1["step"] == 10 and ckpt1["val_answer_accuracy"] == 0.50
+    assert torch.equal(ckpt1["state_dict"]["weight"], torch.ones(2, 4))
+
+    # Tie: must NOT overwrite
+    with torch.no_grad():
+        m.weight.fill_(2.0)
+    b_acc, b_ep, saved = maybe_save_best_val_ckpt(best_p, m, save_names, cfg, 20, 2, 0.50, b_acc, b_ep)
+    assert saved is False and b_acc == 0.50 and b_ep == 1
+    assert torch.equal(torch.load(best_p, map_location="cpu", weights_only=False)["state_dict"]["weight"], torch.ones(2, 4))
+
+    # Regression: must NOT overwrite
+    with torch.no_grad():
+        m.weight.fill_(3.0)
+    b_acc, b_ep, saved = maybe_save_best_val_ckpt(best_p, m, save_names, cfg, 30, 3, 0.42, b_acc, b_ep)
+    assert saved is False and b_acc == 0.50 and b_ep == 1
+    assert torch.equal(torch.load(best_p, map_location="cpu", weights_only=False)["state_dict"]["weight"], torch.ones(2, 4))
+
+    # NaN: must NOT overwrite
+    b_acc, b_ep, saved = maybe_save_best_val_ckpt(best_p, m, save_names, cfg, 35, 3, float("nan"), b_acc, b_ep)
+    assert saved is False and b_acc == 0.50 and b_ep == 1
+
+    # Strict improvement: atomically replaces best_val.pt
+    with torch.no_grad():
+        m.weight.fill_(4.0)
+    b_acc, b_ep, saved = maybe_save_best_val_ckpt(best_p, m, save_names, cfg, 40, 4, 0.65, b_acc, b_ep)
+    assert saved is True and b_acc == 0.65 and b_ep == 4
+    ckpt4 = torch.load(best_p, map_location="cpu", weights_only=False)
+    assert ckpt4["epoch"] == 4 and ckpt4["step"] == 40 and ckpt4["val_answer_accuracy"] == 0.65
+    assert torch.equal(ckpt4["state_dict"]["weight"], torch.full((2, 4), 4.0))
+    assert not list(tmp_path.glob("*.tmp.*"))
+
+    # (b) Resuming from old-format resume_latest.pt lacking best_val_acc / best_val_epoch
+    opt = torch.optim.AdamW(m.parameters(), lr=1e-3)
+    old_resume = tmp_path / "resume_latest.pt"
+    old_hist = [
+        {"epoch": 1, "step": 10, "val_answer_accuracy": 0.45},
+        {"epoch": 2, "step": 20, "val_answer_accuracy": 0.60},
+        {"epoch": 3, "step": 30, "val_answer_accuracy": 0.60},
+        {"epoch": 4, "step": 40, "val_answer_accuracy": 0.55},
+    ]
+    save_epoch_resume(old_resume, m, save_names, opt, None, 4, 40, 400, extra={"epoch_history": old_hist})
+    _, _, _, extra = load_epoch_resume(old_resume, m, opt, None)
+    assert init_best_val_tracking(extra, extra["epoch_history"]) == (0.60, 2)
+    assert init_best_val_tracking({}, []) == (-1.0, 0)
+    # New-format extra takes precedence when present
+    assert init_best_val_tracking({"best_val_acc": 0.72, "best_val_epoch": 5}, old_hist) == (0.72, 5)
+
+    # (c) Startup banner prints Namespace(...) + device + dtype cleanly
+    args = build_argparser().parse_args(["--dataset", "gsm8k", "--seed", "1", "--epochs", "10"])
+    resolved = _resolve_train_defaults(args)
+    banner = format_codi_startup_banner(args, resolved, total_updates=1000, eff_bs=128, amp_dtype=torch.float32, device=torch.device("cpu"))
+    assert "M3 CODI (faithful):" in banner
+    assert "Device: cpu" in banner
+    assert "dtype=torch.float32" in banner
+    assert "Namespace(" in banner and "seed=1" in banner and "recipe='faithful'" in banner and "epochs=10" in banner
