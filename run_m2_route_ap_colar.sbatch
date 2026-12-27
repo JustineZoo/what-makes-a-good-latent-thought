@@ -36,7 +36,7 @@ python -c "
 import json, sys
 m = json.load(open('$CODEC_METRICS'))
 print('Codec gate_passed =', m.get('gate_passed'), 'dev_step =', m['dev_ceiling']['step_exact_accuracy'])
-if not m.get('gate_passed', False):
+if m.get('gate_passed') is not True:
     print('Error: Codec reconstruction gate (<0.95) failed! Aborting Stage 2.')
     sys.exit(1)
 "

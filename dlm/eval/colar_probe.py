@@ -92,9 +92,11 @@ class ProbeTraceDataset(Dataset):
     def __init__(self, examples: List[GSM8KExample], tokenizer, max_cot_len: int = 192):
         self.items = []
         eos_id = tokenizer.eos_token_id
+        content_cap = max(0, max_cot_len - 1) if eos_id is not None else max_cot_len
         for ex in examples:
             trace_str = " ".join(ex.steps) if ex.steps else ""
-            t_ids = (tokenizer.encode(trace_str, add_special_tokens=False) + [eos_id])[:max_cot_len]
+            raw_ids = tokenizer.encode(trace_str, add_special_tokens=False)[:content_cap]
+            t_ids = raw_ids + [eos_id] if eos_id is not None else raw_ids
             if t_ids:
                 self.items.append((t_ids, ex))
 

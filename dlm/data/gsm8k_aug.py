@@ -7,6 +7,11 @@ from typing import Dict, List, Literal, Optional
 
 PromptMode = Literal["cot", "no_cot"]
 
+_DEFAULT_HF_REVISIONS: Dict[str, str] = {
+    "whynlp/gsm8k-aug": "62440e946e84a628b900b1777447cb06e31cad94",
+    "whynlp/gsm8k-aug-nl": "88f8ada36466b03b53bce03937a47ca8f8547f70",
+}
+
 
 @dataclass(frozen=True)
 class GSM8KExample:
@@ -36,11 +41,13 @@ def load_gsm8k_aug_splits(
     mode: PromptMode = "cot",
     extra_dev_size: int = 0,
     seed: int = 42,
+    revision: Optional[str] = None,
 ) -> Dict[str, List[GSM8KExample]]:
     """Load train, validation, and official test splits from whynlp/gsm8k-aug."""
     from datasets import load_dataset
 
-    raw = load_dataset(dataset_name)
+    rev = revision if revision is not None else _DEFAULT_HF_REVISIONS.get(dataset_name)
+    raw = load_dataset(dataset_name, revision=rev) if rev is not None else load_dataset(dataset_name)
     train_ds = raw["train"]
     val_ds = raw["validation"]
     test_ds = raw["test"]
@@ -85,10 +92,17 @@ def load_gsm8k_nl_splits(
     local_dir: Optional[str] = None,
     mode: PromptMode = "cot",
     seed: int = 42,
+    revision: Optional[str] = None,
 ) -> Dict[str, List[GSM8KExample]]:
     """Load untemplated GSM8K-Aug-NL splits from HF (`whynlp/gsm8k-aug-nl`) or `gsm8k-nl.py` JSON."""
     if local_dir is None:
-        return load_gsm8k_aug_splits(dataset_name=dataset_name, mode=mode, extra_dev_size=0, seed=seed)
+        return load_gsm8k_aug_splits(
+            dataset_name=dataset_name,
+            mode=mode,
+            extra_dev_size=0,
+            seed=seed,
+            revision=revision,
+        )
 
     import json
     from pathlib import Path

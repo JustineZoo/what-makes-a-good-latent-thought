@@ -221,3 +221,43 @@ def test_prosqa_inverted_frequency_and_graph_heuristics():
     assert res_ties["premise_min_frequency_acc"] == 0.5
     assert res_ties["premise_frequency_acc"] == 0.25  # 0.5 on 2-way tie, 0.0 on 3-way where t3 wins
 
+
+def test_hf_dataset_revision_pinning_defaults_and_override(monkeypatch):
+    import sys
+    import types
+
+    from dlm.data.gsm8k_aug import _DEFAULT_HF_REVISIONS as GSM_REVS, load_gsm8k_aug_splits, load_gsm8k_nl_splits
+    from dlm.data.ood_math import _DEFAULT_HF_REVISIONS as OOD_REVS, load_ood_math_split
+    from dlm.data.prosqa import load_prosqa_split
+
+    calls = []
+
+    def _fake_load_dataset(name, *args, **kwargs):
+        calls.append((name, kwargs))
+        if "split" in kwargs:
+            return []
+        return {"train": [], "validation": [], "test": []}
+
+    fake_datasets = types.SimpleNamespace(load_dataset=_fake_load_dataset)
+    monkeypatch.setitem(sys.modules, "datasets", fake_datasets)
+
+    load_gsm8k_aug_splits()
+    load_gsm8k_nl_splits()
+    load_gsm8k_aug_splits(revision="deadbeef")
+    load_ood_math_split("svamp")
+    load_ood_math_split("gsm_hard")
+    load_ood_math_split("multiarith", revision="cafebabe")
+    load_prosqa_split("test")
+    load_prosqa_split("test", revision="12345678")
+
+    assert calls == [
+        ("whynlp/gsm8k-aug", {"revision": GSM_REVS["whynlp/gsm8k-aug"]}),
+        ("whynlp/gsm8k-aug-nl", {"revision": GSM_REVS["whynlp/gsm8k-aug-nl"]}),
+        ("whynlp/gsm8k-aug", {"revision": "deadbeef"}),
+        ("ChilleD/SVAMP", {"split": "test", "revision": OOD_REVS["svamp"]}),
+        ("reasoning-machines/gsm-hard", {"split": "train", "revision": OOD_REVS["gsm_hard"]}),
+        ("ChilleD/MultiArith", {"split": "test", "revision": "cafebabe"}),
+        ("whynlp/prosqa", {"split": "test"}),
+        ("whynlp/prosqa", {"split": "test", "revision": "12345678"}),
+    ]
+

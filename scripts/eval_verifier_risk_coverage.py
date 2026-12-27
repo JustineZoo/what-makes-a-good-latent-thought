@@ -552,8 +552,18 @@ def main() -> None:
     p.add_argument("--answer-temperature", type=float, default=0.7)
     p.add_argument("--n-values", type=int, nargs="+", default=[1, 4, 8])
     p.add_argument("--eval-seed", type=int, default=1000)
-    p.add_argument("--out-json", default="outputs/route_b_verifier_risk_coverage.json")
-    p.add_argument("--out-txt", default="outputs/route_b_verifier_risk_coverage.txt")
+    p.add_argument(
+        "--out-json",
+        required=True,
+        default=None,
+        help="Output JSON path (required; avoids silently overwriting legacy stale outputs/route_b_verifier_risk_coverage.json).",
+    )
+    p.add_argument(
+        "--out-txt",
+        required=True,
+        default=None,
+        help="Output text report path (required; avoids silently overwriting legacy stale outputs/route_b_verifier_risk_coverage.txt).",
+    )
     args = p.parse_args()
 
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")

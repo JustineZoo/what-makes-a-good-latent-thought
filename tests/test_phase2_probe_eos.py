@@ -213,3 +213,26 @@ def test_resolve_probe_out_name_safe():
     for bad in ("", "../evil.json", "sub/a.json", "a\\b.json", ".."):
         with pytest.raises(ValueError):
             resolve_probe_out_name(True, bad)
+
+
+def test_probe_trace_dataset_reserves_eos_slot():
+    from dlm.eval.colar_probe import ProbeTraceDataset
+
+    tok = _DummyTok(eos_id=2, pad_id=0, vocab={4: "x"})
+    long_tokens = list(range(10, 230))  # 220 tokens >= max_cot_len=192
+    tok.encode = lambda s, add_special_tokens=False: long_tokens
+
+    ex = GSM8KExample(prompt="q", question="q", steps=["long"], answer="1", target="long\n#### 1")
+    ds = ProbeTraceDataset([ex], tok, max_cot_len=192)
+    assert len(ds) == 1
+    t_ids, _ = ds[0]
+    assert len(t_ids) == 192
+    assert t_ids[-1] == 2
+    assert t_ids[:-1] == long_tokens[:191]
+
+    # When eos_token_id is None, keep full max_cot_len tokens without appending None
+    tok_no_eos = _DummyTok(eos_id=0, pad_id=0, vocab={4: "x"})
+    tok_no_eos.eos_token_id = None
+    tok_no_eos.encode = lambda s, add_special_tokens=False: long_tokens
+    ds_no_eos = ProbeTraceDataset([ex], tok_no_eos, max_cot_len=192)
+    assert ds_no_eos[0][0] == long_tokens[:192]

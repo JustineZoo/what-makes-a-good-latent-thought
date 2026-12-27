@@ -163,3 +163,38 @@ def test_format_report_renders():
     assert "valid_frac_eq_1.00" in txt
     assert "3.0" in txt
     assert "Pass@8" in txt
+
+
+def test_cli_defaults_avoid_stale_risk_coverage_path():
+    import ast
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    # eval_verifier_risk_coverage must require --out-json and --out-txt explicitly
+    r = subprocess.run(
+        [sys.executable, "-m", "scripts.eval_verifier_risk_coverage"],
+        capture_output=True,
+        text=True,
+    )
+    assert r.returncode != 0
+    assert "--out-json" in r.stderr and "--out-txt" in r.stderr
+
+    # eval_cot_verified_flagged_split --rb-risk-cov-json must default to None (not stale path)
+    src = Path("scripts/eval_cot_verified_flagged_split.py").read_text()
+    tree = ast.parse(src)
+    found_default = False
+    for node in ast.walk(tree):
+        if (
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Attribute)
+            and node.func.attr == "add_argument"
+            and node.args
+            and isinstance(node.args[0], ast.Constant)
+            and node.args[0].value == "--rb-risk-cov-json"
+        ):
+            for kw in node.keywords:
+                if kw.arg == "default":
+                    assert isinstance(kw.value, ast.Constant) and kw.value.value is None
+                    found_default = True
+    assert found_default

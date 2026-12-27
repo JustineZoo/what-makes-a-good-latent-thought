@@ -14,6 +14,12 @@ _DATASET_SPECS: Dict[str, Tuple[str, str]] = {
     "multiarith": ("ChilleD/MultiArith", "test"),
 }
 
+_DEFAULT_HF_REVISIONS: Dict[str, str] = {
+    "svamp": "5e0bf1e5e7c0e9c4bc39180d224f41f3f801b7ef",
+    "gsm_hard": "960448f73503112d4226baeb8eb41d3fb5ae2506",
+    "multiarith": "144d44c3fb87c0b9097ac9593c789e716a282e3e",
+}
+
 
 def _clean_numeric_answer(raw: object) -> str:
     if isinstance(raw, bool):
@@ -70,6 +76,7 @@ def load_ood_math_split(
     name: str,
     local_path: Optional[str] = None,
     max_examples: Optional[int] = None,
+    revision: Optional[str] = None,
 ) -> List[GSM8KExample]:
     """Load SVAMP, GSM-Hard, or MultiArith into GSM8KExample format."""
     key = name.lower().replace("-", "_")
@@ -87,7 +94,8 @@ def load_ood_math_split(
         from datasets import load_dataset
 
         hf_id, split = _DATASET_SPECS[key]
-        rows = list(load_dataset(hf_id, split=split))
+        rev = revision if revision is not None else _DEFAULT_HF_REVISIONS.get(key)
+        rows = list(load_dataset(hf_id, split=split, revision=rev) if rev is not None else load_dataset(hf_id, split=split))
 
     examples: List[GSM8KExample] = []
     for rec in rows:

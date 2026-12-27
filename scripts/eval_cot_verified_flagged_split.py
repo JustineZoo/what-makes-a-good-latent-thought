@@ -810,7 +810,11 @@ def main() -> None:
         ],
     )
     p.add_argument("--model-name", default="meta-llama/Llama-3.2-1B-Instruct")
-    p.add_argument("--rb-risk-cov-json", default="outputs/route_b_verifier_risk_coverage.json")
+    p.add_argument(
+        "--rb-risk-cov-json",
+        default=None,
+        help="Optional refreshed Route B risk-coverage JSON; defaults to None (uses LOGGED_RB_RISK_COV_DEFAULT, avoiding stale outputs/route_b_verifier_risk_coverage.json).",
+    )
     p.add_argument("--rb-batch-size", type=int, default=32)
     p.add_argument("--rb-max-new-tokens", type=int, default=24)
     p.add_argument("--cot-batch-size", type=int, default=32)

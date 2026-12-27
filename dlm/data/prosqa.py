@@ -66,7 +66,9 @@ def load_prosqa_split(
     split: str = "test",
     local_path: Optional[str] = None,
     hf_repo: str = "whynlp/prosqa",
+    revision: Optional[str] = None,
 ) -> List[ProsQAExample]:
+    """Load ProsQA from verified local JSON (`data/prosqa/*.json`) or optional HF repo/revision."""
     if local_path is not None:
         p = Path(local_path)
         if p.suffix == ".jsonl":
@@ -77,7 +79,7 @@ def load_prosqa_split(
     else:
         from datasets import load_dataset
 
-        rows = list(load_dataset(hf_repo, split=split))
+        rows = list(load_dataset(hf_repo, split=split, revision=revision) if revision is not None else load_dataset(hf_repo, split=split))
 
     out: List[ProsQAExample] = []
     for r in rows:
