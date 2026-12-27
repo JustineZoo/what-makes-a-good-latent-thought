@@ -30,7 +30,29 @@ OUT_PREFIX="${OUT_PREFIX:-m3_prontoqa_v2}"
 EPOCHS="${EPOCHS:-15}"
 SEED="${SEED:-0}"
 RESUME="${RESUME:-1}"
-MAX_RUN_MIN="${MAX_RUN_MIN:-0}"
+if [ -z "${MAX_RUN_MIN:-}" ] || [ "${MAX_RUN_MIN}" = "0" ]; then
+  if [ -n "${SLURM_JOB_ID:-}" ] && command -v squeue >/dev/null 2>&1; then
+    TL=$(squeue -j "$SLURM_JOB_ID" -h -o "%l" 2>/dev/null || true)
+    MAX_RUN_MIN=$(python3 -c '
+import sys
+tl = sys.argv[1].strip()
+if not tl or tl in ("UNLIMITED", "INVALID", "NOT_SET"):
+    print(450); sys.exit(0)
+days = 0
+if "-" in tl:
+    d_s, tl = tl.split("-", 1)
+    days = int(d_s)
+parts = [int(p) for p in tl.split(":")]
+while len(parts) < 3:
+    parts.insert(0, 0)
+mins = days * 1440 + parts[0] * 60 + parts[1] + parts[2] // 60
+margin = 60 if mins >= 600 else 30
+print(max(30, mins - margin))
+' "$TL")
+  else
+    MAX_RUN_MIN=450
+  fi
+fi
 MICRO_BS="${MICRO_BS:-}"
 EVAL_BS="${EVAL_BS:-16}"
 

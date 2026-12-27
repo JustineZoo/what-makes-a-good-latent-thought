@@ -12,7 +12,7 @@ import re
 import subprocess
 import sys
 from pathlib import Path
-from typing import List, Tuple
+from typing import Dict, List, Sequence, Set, Tuple
 
 BANNED_ABOVE_LEGACY: Tuple[Tuple[str, str], ...] = (
     ("INVALID_TILED", "Invalidated Dec 4 tiled marker must live only in results_log_archive.md"),
@@ -24,9 +24,23 @@ BANNED_ABOVE_LEGACY: Tuple[Tuple[str, str], ...] = (
     ("ep 7-8", "Stale in-flight CODI snapshot"),
 )
 
+# Stale tokens allowed above `## Legacy CODI` ONLY with an explicit inline qualifier on the same line.
+QUALIFIED_STALE_ABOVE_LEGACY: Tuple[Tuple[str, str], ...] = (
+    ("56.31%", "Pre-fix CoT SFT accuracy (use 56.79% or qualify inline as pre-fix/superseded/legacy/archive)"),
+    ("54.64%", "Pre-fix empirical cascade accuracy (use 54.92% or qualify inline)"),
+    ("45.12%", "n=82 CoLaR c=1 slice (use 46.85% on n=1,319 or qualify inline as n=82)"),
+    ("1138514", "Pre-fix cot_rb_split JobID (replaced by 1149504; qualify inline)"),
+    ("1149538", "Legacy/timeout pq2_codi JobID (qualify inline as legacy/quarantined/superseded)"),
+)
+STALE_QUALIFIER_RE = re.compile(
+    r"\b(?:n=82|pre-fix|superseded|legacy|quarantined|archive(?:d)?)\b",
+    re.IGNORECASE,
+)
+
 INVALID_PATH_RE = re.compile(r"outputs/[A-Za-z0-9_./{}-]*_INVALID_[A-Za-z0-9_./{}-]*")
 OUTPUT_PATH_RE = re.compile(r"outputs/[A-Za-z0-9_./-]+\.(?:json|txt|pt|jsonl|ckpt)")
 JOBID_RE = re.compile(r"\b(1[01]\d{5})\b")
+JOBID_RANGE_RE = re.compile(r"\b(1[01]\d{5})\s*[–—-]\s*(1[01]\d{5}|\d{2,6})\b")
 CANONICAL_SPLITS: Tuple[Tuple[str, Tuple[str, ...]], ...] = (
     ("GSM8K-Aug", ("1,319", "1319")),
     ("SVAMP", ("300",)),
@@ -38,9 +52,17 @@ CANONICAL_SPLITS: Tuple[Tuple[str, Tuple[str, ...]], ...] = (
 ANON_RE = re.compile(
     r"justin|/home/|/scratch/|/lustre/|/share/|aida|cac\.cornell|cornell|allaccess|sbatch|slurm|"
     r"c00[0-9]{2}|gpu-[0-9a-f-]+|results_log|what-makes-a-good-latent-thought|yingheng|isjakewong|"
-    r"@[a-z0-9.-]+\.(?:edu|com)|\b1[0-9]{6}\b",
+    r"[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}|\b1[0-9]{6}\b",
     re.IGNORECASE,
 )
+# Documented deferred double-blind handles in good-latent-thought/README.md (allowed ONLY with --allow-deferred-anon).
+DEFERRED_ANON_LINE_PATTERNS: Tuple[Tuple[str, re.Pattern[str]], ...] = (
+    ("README.md", re.compile(r"builds on the base repository `isjakewong/what-makes-a-good-latent-thought`")),
+    ("README.md", re.compile(r"<!--\s*TODO\(double-blind\):.*yingheng/")),
+    ("README.md", re.compile(r"https://huggingface\.co/yingheng/what-makes-a-good-latent-thought-checkpoints")),
+    ("README.md", re.compile(r"--repo-id\s+yingheng/what-makes-a-good-latent-thought-checkpoints")),
+)
+
 KNOWN_TRACEBACK_JOBS = frozenset({"1154743", "1154745", "1145621", "1145622"})
 TERMINAL_NON_PENDING_STATES = (
     "CANCELLED",
@@ -54,7 +76,26 @@ TERMINAL_NON_PENDING_STATES = (
     "DEADLINE",
 )
 PENDING_BRACKET_RE = re.compile(r"\[PENDING[^\]]*\]", re.IGNORECASE)
-BULLET_JOB_RE = re.compile(r"^\s*-\s+\*\*`(\d{7})`(?:\*\*|`)", re.MULTILINE)
+BULLET_JOB_RE = re.compile(r"^\s*-\s+(?:\*\*)?`(\d{7})`(?:\*\*|`)?", re.MULTILINE)
+ROW_STATUS_TAG_RE = re.compile(r"\[(?:CERTIFIED|PARTIAL|PENDING|UNVERIFIED|LEGACY)\b", re.IGNORECASE)
+SKIP_WALK_DIRS = frozenset({".git", ".venv", "__pycache__", ".pytest_cache", "node_modules"})
+NS_BLOCK_RE = re.compile(r"Namespace\(([^)]+)\)")
+CODI_BANNER_RE = re.compile(r"M3 CODI \((faithful|legacy)\):[^\n]*\(seed=(\d+)\)")
+LONG_SLICE_HOURS = 8.0
+NON_PENDING_CLAUSE_WORDS = (
+    "excluded from",
+    "legacy",
+    "quarantined",
+    "cancelled",
+    "completed",
+    "failed",
+    "superseded",
+    "replaced",
+    "pending review",
+    "pending replacement",
+    "awaiting review",
+    "held pending",
+)
 
 
 def _strip_html_comments(text: str) -> str:
@@ -80,13 +121,30 @@ def _split_active_legacy(text: str) -> Tuple[str, str]:
     return text[: m.start()], text[m.start() :]
 
 
+def expand_jobids(text: str, max_span: int = 200) -> List[str]:
+    """Return sorted unique 7-digit JobIDs, expanding explicit ranges like 1153425–1153453 or 1153444–53."""
+    jids: Set[str] = set(JOBID_RE.findall(text))
+    for m in JOBID_RANGE_RE.finditer(text):
+        s_str, e_str = m.group(1), m.group(2)
+        if len(e_str) < len(s_str):
+            e_str = s_str[: len(s_str) - len(e_str)] + e_str
+        s_val, e_val = int(s_str), int(e_str)
+        if s_val <= e_val and (e_val - s_val) <= max_span:
+            for v in range(s_val, e_val + 1):
+                jids.add(str(v))
+    return sorted(jids)
+
+
 def check_banned_strings(active_text: str) -> List[str]:
+    """Check banned strings (INCLUDING HTML comments) and unqualified stale tokens above '## Legacy CODI'."""
     errs: List[str] = []
-    no_comments = _strip_html_comments(active_text)
-    for lineno, line in enumerate(no_comments.splitlines(), 1):
+    for lineno, line in enumerate(active_text.splitlines(), 1):
         for pat, reason in BANNED_ABOVE_LEGACY:
             if pat in line:
                 errs.append(f"[banned] L{lineno}: found {pat!r} above '## Legacy CODI' — {reason}")
+        for pat, reason in QUALIFIED_STALE_ABOVE_LEGACY:
+            if pat in line and not STALE_QUALIFIER_RE.search(line):
+                errs.append(f"[stale-unqualified] L{lineno}: found {pat!r} without qualifier — {reason}")
         for m in INVALID_PATH_RE.finditer(line):
             errs.append(f"[invalid-path] L{lineno}: found {m.group(0)!r} above '## Legacy CODI'")
     return errs
@@ -138,19 +196,51 @@ def check_output_paths(active_text: str, repo_root: Path, require_local: bool) -
     return errs, warns
 
 
+def _iter_table_data_rows(section_text: str) -> List[Tuple[int, str]]:
+    """Yield (relative_lineno, line) for Markdown table data rows (skipping header and separator rows)."""
+    lines = section_text.splitlines()
+    out: List[Tuple[int, str]] = []
+    i = 0
+    while i < len(lines):
+        s = lines[i].strip()
+        if s.startswith("|") and s.endswith("|"):
+            # Skip header + separator pair when present
+            if i + 1 < len(lines) and re.match(r"^\|\s*:?-{2,}", lines[i + 1].strip()):
+                i += 2
+                while i < len(lines):
+                    rs = lines[i].strip()
+                    if rs.startswith("|") and rs.endswith("|"):
+                        out.append((i + 1, lines[i]))
+                        i += 1
+                    else:
+                        break
+                continue
+        i += 1
+    return out
+
+
 def check_pm_and_hw_metadata(active_text: str) -> List[str]:
     errs: List[str] = []
     no_comments = _strip_html_comments(active_text)
-    # Inspect level-3 table sections (### 1. .. ### 8e.) and Claim Ledger
     sections = re.split(r"(?m)^(?=###? )", no_comments)
     for sec in sections:
         header = sec.splitlines()[0].strip() if sec.splitlines() else ""
-        if header.startswith("## Implementation Details") or header.startswith("## Current Queue"):
+        # Enforce ± ddof metadata inside Current Queue Snapshot line-by-line
+        if header.startswith("## Current Queue"):
+            for i, line in enumerate(sec.splitlines(), 1):
+                if "±" in line and ("ddof=0" not in line and "ddof=1" not in line):
+                    errs.append(f"[ddof-queue] {header!r} L+{i}: contains '±' without ddof=0 or ddof=1")
+            continue
+        if header.startswith("## Implementation Details"):
             continue
         if header.startswith("## External Recipe") or header.startswith("## Recent Changelog"):
             continue
+
+        is_result_table = bool(re.match(r"^### [1-8][a-z]?\.", header))
         if "±" in sec:
-            has_ddof = ("ddof=0" in sec) or ("ddof=1" in sec)
+            has_ddof0 = "ddof=0" in sec
+            has_ddof1 = "ddof=1" in sec
+            has_ddof = has_ddof0 or has_ddof1
             has_spread_type = any(
                 k in sec.lower()
                 for k in (
@@ -171,13 +261,44 @@ def check_pm_and_hw_metadata(active_text: str) -> List[str]:
                 errs.append(f"[ddof] Section {header!r} contains '±' without declaring ddof=0 or ddof=1")
             if not has_spread_type:
                 errs.append(f"[spread-type] Section {header!r} contains '±' without declaring spread/seed type")
-        # Require GPU/dtype/batch context on numbered result tables
-        if re.match(r"^### [1-8][a-z]?\.", header):
+
+            # Per-table ddof consistency: if a table mixes ddof=0/1 OR annotates some ± rows inline,
+            # require every ± row to carry explicit ddof=0 or ddof=1; also flag row ddof contradicting header.
+            data_rows = _iter_table_data_rows(sec)
+            pm_rows = [(ln, r) for ln, r in data_rows if "±" in r]
+            hdr_d0 = "ddof=0" in header
+            hdr_d1 = "ddof=1" in header
+            if hdr_d0 != hdr_d1:
+                hdr_d = "ddof=0" if hdr_d0 else "ddof=1"
+                opp_d = "ddof=1" if hdr_d0 else "ddof=0"
+                for ln, r in pm_rows:
+                    if opp_d in r:
+                        errs.append(
+                            f"[ddof-mixed] {header!r} L+{ln}: row declares {opp_d} contradicting header {hdr_d}"
+                        )
+            inline_ddof_rows = [ln for ln, r in pm_rows if ("ddof=0" in r or "ddof=1" in r)]
+            mixed_ddof_in_rows = any("ddof=0" in r for _, r in pm_rows) and any("ddof=1" in r for _, r in pm_rows)
+            if pm_rows and (mixed_ddof_in_rows or (inline_ddof_rows and len(inline_ddof_rows) < len(pm_rows))):
+                for ln, r in pm_rows:
+                    if ("ddof=0" not in r) and ("ddof=1" not in r):
+                        errs.append(f"[ddof-row] {header!r} L+{ln}: '±' row missing inline ddof=0|1 in mixed/annotated table")
+
+        if is_result_table:
             has_ctx = any(
                 k in sec for k in ("BF16", "FP16", "FP32", "A100", "V100", "bs=", "batch", "PENDING", "CPU")
             )
             if not has_ctx:
                 errs.append(f"[hw-dtype] Table section {header!r} lacks GPU/dtype/batch context")
+            if "Measures:" not in sec:
+                errs.append(f"[measures] Table section {header!r} missing 'Measures:' scope note")
+            if "Does NOT prove:" not in sec:
+                errs.append(f"[limits] Table section {header!r} missing 'Does NOT prove:' caveat")
+            for ln, r in _iter_table_data_rows(sec):
+                if not ROW_STATUS_TAG_RE.search(r):
+                    errs.append(
+                        f"[row-status] {header!r} L+{ln}: data row missing inline status tag "
+                        f"([CERTIFIED]/[PARTIAL]/[PENDING]/[UNVERIFIED])"
+                    )
     return errs
 
 
@@ -190,15 +311,95 @@ def check_canonical_splits(active_text: str) -> List[str]:
     return errs
 
 
+def _parse_out_metadata(out_txt: str) -> Dict[str, str]:
+    """Extract seed, recipe, and epochs from printed Namespace(...) or CODI banner when present."""
+    meta: Dict[str, str] = {}
+    ns_m = NS_BLOCK_RE.search(out_txt)
+    if ns_m:
+        body = ns_m.group(1)
+        for key in ("seed", "epochs"):
+            km = re.search(rf"\b{key}\s*=\s*(\d+)\b", body)
+            if km:
+                meta[key] = km.group(1)
+        rm = re.search(r"\brecipe\s*=\s*['\"]?([A-Za-z0-9_-]+)['\"]?", body)
+        if rm:
+            meta["recipe"] = rm.group(1).lower()
+    cb_m = CODI_BANNER_RE.search(out_txt)
+    if cb_m:
+        meta.setdefault("recipe", cb_m.group(1).lower())
+        meta.setdefault("seed", cb_m.group(2))
+    return meta
+
+
+def check_namespace_consistency(active_text: str, repo_root: Path) -> List[str]:
+    """Cross-check printed .out Namespace/banner (seed, recipe, epochs) against tight inline log assertions."""
+    errs: List[str] = []
+    logs_dir = repo_root / "logs"
+    if not logs_dir.is_dir():
+        return errs
+    no_comments = _strip_html_comments(active_text)
+    lines = no_comments.splitlines()
+    jids = sorted(set(JOBID_RE.findall(no_comments)))
+    meta_by_jid: Dict[str, Dict[str, str]] = {}
+    for jid in jids:
+        outs = sorted(logs_dir.glob(f"*{jid}*.out"))
+        if not outs:
+            continue
+        m = _parse_out_metadata(outs[0].read_text(encoding="utf-8", errors="replace"))
+        if m:
+            meta_by_jid[jid] = m
+    if not meta_by_jid:
+        return errs
+
+    for lineno, line in enumerate(lines, 1):
+        line_jids = set(JOBID_RE.findall(line))
+        if not line_jids:
+            continue
+        # Only cross-check clauses that bind tightly to a single JobID to avoid multi-seed table row false positives.
+        for clause in re.split(r"[;|]", line):
+            c_jids = list(dict.fromkeys(JOBID_RE.findall(clause)))
+            if len(c_jids) != 1:
+                continue
+            jid = c_jids[0]
+            meta = meta_by_jid.get(jid)
+            if not meta:
+                continue
+            if "seed" in meta:
+                sm = re.search(r"\bseed\s*=\s*(\d+)\b", clause, re.IGNORECASE)
+                if sm and sm.group(1) != meta["seed"]:
+                    errs.append(
+                        f"[ns-seed] L{lineno}: JobID {jid} claims seed={sm.group(1)} "
+                        f"but .out reports seed={meta['seed']}"
+                    )
+            if "recipe" in meta:
+                rm = re.search(r"\brecipe\s*=\s*['\"]?([A-Za-z0-9_-]+)['\"]?", clause, re.IGNORECASE)
+                if rm and rm.group(1).lower() != meta["recipe"]:
+                    errs.append(
+                        f"[ns-recipe] L{lineno}: JobID {jid} claims recipe={rm.group(1)} "
+                        f"but .out reports recipe={meta['recipe']}"
+                    )
+            if "epochs" in meta:
+                em = re.search(r"\b(?:epochs\s*=\s*(\d+)|(\d+)\s*ep(?:ochs?)?)\b", clause, re.IGNORECASE)
+                claimed_ep = (em.group(1) or em.group(2)) if em else None
+                if claimed_ep and claimed_ep != meta["epochs"]:
+                    errs.append(
+                        f"[ns-epochs] L{lineno}: JobID {jid} claims epochs={claimed_ep} "
+                        f"but .out reports epochs={meta['epochs']}"
+                    )
+    return errs
+
+
 def check_local_slurm_logs(active_text: str, repo_root: Path) -> Tuple[List[str], int, int]:
     errs: List[str] = []
     logs_dir = repo_root / "logs"
-    jids = sorted(set(JOBID_RE.findall(_strip_html_comments(active_text))))
+    jids = expand_jobids(_strip_html_comments(active_text))
+    # Only count explicitly mentioned 7-digit JobIDs for missing-log accounting (avoid counting gap IDs in ranges).
+    explicit_jids = sorted(set(JOBID_RE.findall(_strip_html_comments(active_text))))
     checked = 0
     missing = 0
     if not logs_dir.is_dir():
-        return errs, 0, len(jids)
-    for jid in jids:
+        return errs, 0, len(explicit_jids)
+    for jid in explicit_jids:
         outs = sorted(logs_dir.glob(f"*{jid}*.out"))
         if not outs:
             missing += 1
@@ -210,42 +411,129 @@ def check_local_slurm_logs(active_text: str, repo_root: Path) -> Tuple[List[str]
         err_p = outs[0].with_suffix(".err")
         if err_p.exists():
             err_txt = err_p.read_text(encoding="utf-8", errors="replace")
-            # Known failed/cancelled/superseded jobs explicitly documented in results_log.md (not active passes)
             if "Traceback (most recent call last):" in err_txt and jid not in KNOWN_TRACEBACK_JOBS:
                 errs.append(f"[slurm-err] {err_p.name} contains uncaught Traceback")
+    _ = jids  # expanded range list used by sacct caller
     return errs, checked, missing
 
 
 def check_shell_lf_endings(repo_root: Path) -> List[str]:
     errs: List[str] = []
     for pat in ("*.sbatch", "*.sh"):
-        for p in sorted(repo_root.glob(pat)):
+        for p in sorted(repo_root.rglob(pat)):
+            if any(part in SKIP_WALK_DIRS for part in p.parts):
+                continue
             if p.is_file() and b"\r\n" in p.read_bytes():
-                errs.append(f"[crlf] {p.name} contains CRLF line endings (convert to Unix LF)")
+                rel = p.relative_to(repo_root)
+                errs.append(f"[crlf] {rel.as_posix()} contains CRLF line endings (convert to Unix LF)")
     return errs
 
 
+def check_sbatch_safety(repo_root: Path, strict_files: Sequence[Path] | None = None) -> Tuple[List[str], List[str]]:
+    """Audit .sbatch scripts for -p regular, generic gpu:1, missing/zero MAX_RUN_MIN, and afterany."""
+    errs: List[str] = []
+    warns: List[str] = []
+    strict_resolved = {p.resolve() for p in (strict_files or ())}
+    targets: List[Path] = []
+    if strict_files:
+        targets.extend(p for p in strict_files if p.is_file())
+    else:
+        for p in sorted(repo_root.rglob("*.sbatch")):
+            if any(part in SKIP_WALK_DIRS for part in p.parts):
+                continue
+            if p.is_file():
+                targets.append(p)
+    for p in targets:
+        try:
+            rel = p.resolve().relative_to(repo_root.resolve()).as_posix()
+        except ValueError:
+            rel = str(p)
+        txt = p.read_text(encoding="utf-8", errors="replace")
+        is_strict = p.resolve() in strict_resolved
+        if re.search(r"(?m)^#SBATCH\s+(?:-p|--partition[=\s])\s*regular\b", txt):
+            errs.append(f"[sbatch-partition] {rel}: uses '-p regular' (must use '-p full --qos=normal -A allaccess')")
+        if re.search(r"(?m)^#SBATCH\s+--gres=gpu:1\b", txt):
+            errs.append(f"[sbatch-gres] {rel}: uses generic '--gres=gpu:1' (specify gpu:a100:1, gpu:3g.40gb:1, or gpu:v100:1)")
+        if "afterany" in txt:
+            warns.append(f"[sbatch-afterany] {rel}: references 'afterany' — ensure MAX_RUN_MIN is set so timeouts save resume_latest.pt")
+        # Check explicit MAX_RUN_MIN=0 / ${MAX_RUN_MIN:-0}
+        if re.search(r'\bMAX_RUN_MIN\s*=\s*["\']?(?:0|\$\{MAX_RUN_MIN:-0\})["\']?', txt):
+            errs.append(f"[sbatch-max-run] {rel}: defaults MAX_RUN_MIN to 0 (use a safe wall-time-derived margin)")
+        # Long-slice check (--time >= 8h)
+        tm = re.search(r"(?m)^#SBATCH\s+--time=(\d+):(\d+):(\d+)", txt)
+        if tm:
+            hrs = int(tm.group(1)) + int(tm.group(2)) / 60.0 + int(tm.group(3)) / 3600.0
+            has_mrm = bool(re.search(r"\bMAX_RUN_MIN\b|--max-run-minutes", txt))
+            if hrs >= LONG_SLICE_HOURS and not has_mrm:
+                msg = f"[sbatch-max-run] {rel}: walltime {tm.group(1)}:{tm.group(2)}:{tm.group(3)} (>=8h) lacks MAX_RUN_MIN"
+                if is_strict:
+                    errs.append(msg)
+                else:
+                    warns.append(msg)
+    return errs, warns
+
+
 def _extract_pending_jids(active_text: str) -> List[Tuple[int, str]]:
-    """Collect (lineno, jobid) pairs explicitly tagged PENDING in active results_log.md."""
+    """Collect (lineno, jobid) pairs explicitly tagged PENDING in active results_log.md (expanding ranges)."""
     no_comments = _strip_html_comments(active_text)
     found: List[Tuple[int, str]] = []
     for lineno, line in enumerate(no_comments.splitlines(), 1):
+        # 1) Bracketed [PENDING ...] clauses
         for bm in PENDING_BRACKET_RE.finditer(line):
             for clause in bm.group(0).split(";"):
                 cl = clause.lower()
-                if any(tok in cl for tok in ("excluded from", "legacy", "quarantined", "cancelled", "completed", "superseded")):
+                if any(tok in cl for tok in NON_PENDING_CLAUSE_WORDS):
                     continue
-                for jm in JOBID_RE.finditer(clause):
-                    found.append((lineno, jm.group(1)))
+                for jid in expand_jobids(clause):
+                    found.append((lineno, jid))
+        # 2) Bullet lines (bold OR non-bold JobID) tagged PENDING
         b = BULLET_JOB_RE.match(line)
-        if b and re.search(r"(?:\*\*`?|`)\s*PENDING\b", line):
+        if b and re.search(r"(?:\*\*|`|\(|,\s*|\s)PENDING\b", line):
             low = line.lower()
-            if not any(tok in low for tok in ("cancelled", "completed", "failed", "superseded")):
+            if not any(tok in low for tok in ("cancelled", "completed", "failed", "superseded", "pending review", "held pending")):
                 found.append((lineno, b.group(1)))
+        # 3) Unbracketed inline `<jid> ... pending` in a clause (without terminal status keywords)
+        stripped_brackets = PENDING_BRACKET_RE.sub("", line)
+        for clause in re.split(r"[;|]|(?<!\d)\.\s+(?=[A-Z])", stripped_brackets):
+            cl = clause.lower()
+            if "pending" not in cl:
+                continue
+            if any(tok in cl for tok in NON_PENDING_CLAUSE_WORDS):
+                continue
+            for m in re.finditer(r"\b(1[01]\d{5})\b[^,\n]{0,40}\bpending\b|\bpending\b[^,\n]{0,40}\b(1[01]\d{5})\b", clause, re.IGNORECASE):
+                jid = m.group(1) or m.group(2)
+                if jid:
+                    found.append((lineno, jid))
+    # Deduplicate preserving order
+    seen: Set[Tuple[int, str]] = set()
+    uniq: List[Tuple[int, str]] = []
+    for item in found:
+        if item not in seen:
+            seen.add(item)
+            uniq.append(item)
+    return uniq
+
+
+def _extract_certified_jids(active_text: str) -> List[Tuple[int, str]]:
+    """Collect (lineno, jobid) pairs on table rows/clauses explicitly tagged [CERTIFIED]."""
+    no_comments = _strip_html_comments(active_text)
+    found: List[Tuple[int, str]] = []
+    seen: Set[Tuple[int, str]] = set()
+    for lineno, line in enumerate(no_comments.splitlines(), 1):
+        if "[CERTIFIED]" not in line:
+            continue
+        for clause in re.split(r"[;|]", line):
+            cl = clause.lower()
+            if any(tok in cl for tok in ("cancelled", "failed", "superseded", "legacy", "quarantined", "timeout")):
+                continue
+            for jid in expand_jobids(clause):
+                if (lineno, jid) not in seen:
+                    seen.add((lineno, jid))
+                    found.append((lineno, jid))
     return found
 
 
-def query_sacct_states(jids: List[str]) -> dict[str, str]:
+def query_sacct_states(jids: List[str]) -> Dict[str, str]:
     if not jids:
         return {}
     res = subprocess.run(
@@ -254,7 +542,7 @@ def query_sacct_states(jids: List[str]) -> dict[str, str]:
         text=True,
         check=True,
     )
-    states: dict[str, str] = {}
+    states: Dict[str, str] = {}
     for line in res.stdout.splitlines():
         if "|" not in line:
             continue
@@ -265,16 +553,23 @@ def query_sacct_states(jids: List[str]) -> dict[str, str]:
     return states
 
 
-def check_sacct_states(active_text: str, states: dict[str, str]) -> List[str]:
+def check_sacct_states(active_text: str, states: Dict[str, str]) -> List[str]:
     errs: List[str] = []
-    seen = set()
+    seen: Set[Tuple[str, int, str]] = set()
     for lineno, jid in _extract_pending_jids(active_text):
         st = states.get(jid, "").upper()
-        if not st or (lineno, jid) in seen:
+        if not st or ("pend", lineno, jid) in seen:
             continue
-        seen.add((lineno, jid))
+        seen.add(("pend", lineno, jid))
         if any(st.startswith(term) for term in TERMINAL_NON_PENDING_STATES):
             errs.append(f"[sacct-stale] L{lineno}: JobID {jid} marked PENDING in results_log.md but sacct state is {st}")
+    for lineno, jid in _extract_certified_jids(active_text):
+        st = states.get(jid, "").upper()
+        if not st or ("cert", lineno, jid) in seen:
+            continue
+        seen.add(("cert", lineno, jid))
+        if not st.startswith("COMPLETED"):
+            errs.append(f"[sacct-certified] L{lineno}: JobID {jid} marked [CERTIFIED] in results_log.md but sacct state is {st}")
     return errs
 
 
@@ -310,21 +605,43 @@ def check_checkpoint_sha256(repo_root: Path) -> Tuple[List[str], str]:
     return errs, f"verified={verified}, absent_locally={missing}"
 
 
-def scan_public_repo_anon(public_dir: Path) -> List[str]:
+def _is_deferred_anon_hit(rel_path: str, line: str) -> bool:
+    for expected_rel, pat in DEFERRED_ANON_LINE_PATTERNS:
+        if rel_path == expected_rel and pat.search(line):
+            return True
+    return False
+
+
+def scan_public_repo_anon(public_dir: Path, allow_deferred: bool = False) -> List[str]:
     hits: List[str] = []
     if not public_dir.is_dir():
         return hits
-    targets = [public_dir / "README.md"]
-    for sub in ("dlm", "scripts", "tests"):
+    targets: List[Path] = []
+    for root_file in ("README.md", "pyproject.toml"):
+        rf = public_dir / root_file
+        if rf.is_file():
+            targets.append(rf)
+    for sub in ("dlm", "scripts", "tests", "reproduce", "configs"):
         sd = public_dir / sub
         if sd.is_dir():
-            targets.extend(sorted(p for p in sd.rglob("*") if p.is_file() and p.suffix in (".py", ".md", ".yaml", ".json", ".toml", ".sh")))
+            targets.extend(
+                sorted(
+                    p
+                    for p in sd.rglob("*")
+                    if p.is_file()
+                    and not any(part in SKIP_WALK_DIRS for part in p.parts)
+                    and p.suffix in (".py", ".md", ".yaml", ".yml", ".json", ".toml", ".sh", ".txt")
+                )
+            )
     for p in targets:
         if not p.is_file():
             continue
+        rel = p.relative_to(public_dir).as_posix()
         for lineno, line in enumerate(p.read_text(encoding="utf-8", errors="replace").splitlines(), 1):
             if ANON_RE.search(line):
-                hits.append(f"{p.relative_to(public_dir)}:{lineno}: {line.strip()[:140]}")
+                if allow_deferred and _is_deferred_anon_hit(rel, line):
+                    continue
+                hits.append(f"{rel}:{lineno}: {line.strip()[:140]}")
     return hits
 
 
@@ -333,10 +650,14 @@ def main(argv: List[str] | None = None) -> int:
     ap.add_argument("--log", default="results_log.md", help="Path to results_log.md")
     ap.add_argument("--staged", action="store_true", help="Read staged git index copy of --log")
     ap.add_argument("--require-local-outputs", action="store_true", help="Fail if any outputs/* file is absent locally")
-    ap.add_argument("--pre-run", action="store_true", help="Run pre-submission checks (incl. Unix LF on *.sbatch/*.sh)")
-    ap.add_argument("--check-sacct", action="store_true", help="Query sacct and fail if cancelled/failed/completed jobs are marked PENDING")
-    ap.add_argument("--check-public-repo", default=None, help="Run case-insensitive anonymization scan on public repo path")
-    ap.add_argument("--strict-anon", action="store_true", help="Treat anonymization hits as errors")
+    ap.add_argument("--require-local-logs", action="store_true", help="Fail if any referenced JobID lacks logs/*<jid>*.out")
+    ap.add_argument("--pre-run", action="store_true", help="Run pre-submission checks (recursive LF, sbatch safety)")
+    ap.add_argument("--sbatch", nargs="*", default=None, help="Specific .sbatch file(s) to check strictly (implies --pre-run sbatch checks)")
+    ap.add_argument("--check-sacct", action="store_true", help="Query sacct and fail if PENDING/CERTIFIED jobs disagree")
+    ap.add_argument("--check-public-repo", default=None, help="Run case-insensitive anonymization scan on public repo path (fails non-zero by default)")
+    ap.add_argument("--allow-deferred-anon", action="store_true", help="Ignore the 4 documented deferred double-blind README lines")
+    ap.add_argument("--strict-anon", action="store_true", help="Deprecated alias (anonymization hits now fail by default)")
+    ap.add_argument("--warn-only-anon", action="store_true", help="Downgrade anonymization hits to warnings")
     args = ap.parse_args(argv)
 
     repo_root = Path.cwd()
@@ -358,25 +679,34 @@ def main(argv: List[str] | None = None) -> int:
     warnings.extend(out_warns)
     errors.extend(check_pm_and_hw_metadata(active_text))
     errors.extend(check_canonical_splits(active_text))
+    errors.extend(check_namespace_consistency(active_text, repo_root))
 
     slurm_errs, slurm_checked, slurm_missing = check_local_slurm_logs(active_text, repo_root)
     errors.extend(slurm_errs)
     if slurm_missing > 0:
-        warnings.append(
-            f"[slurm-absent] {slurm_missing}/{slurm_checked + slurm_missing} referenced JobIDs lack local logs/*<jid>*.out"
-        )
+        msg = f"[slurm-absent] {slurm_missing}/{slurm_checked + slurm_missing} referenced JobIDs lack local logs/*<jid>*.out"
+        if args.require_local_logs:
+            errors.append(msg)
+        else:
+            warnings.append(msg)
 
-    if args.pre_run:
+    if args.pre_run or args.sbatch is not None:
         errors.extend(check_shell_lf_endings(repo_root))
+        strict_paths = [Path(s) for s in args.sbatch] if args.sbatch else None
+        sb_errs, sb_warns = check_sbatch_safety(repo_root, strict_files=strict_paths)
+        errors.extend(sb_errs)
+        warnings.extend(sb_warns)
 
     sacct_status = "skipped"
     if args.check_sacct:
-        pending_jids = sorted({jid for _, jid in _extract_pending_jids(active_text)})
+        pending_jids = {jid for _, jid in _extract_pending_jids(active_text)}
+        cert_jids = {jid for _, jid in _extract_certified_jids(active_text)}
+        all_query_jids = sorted(pending_jids | cert_jids)
         try:
-            states = query_sacct_states(pending_jids)
+            states = query_sacct_states(all_query_jids)
             sacct_errs = check_sacct_states(active_text, states)
             errors.extend(sacct_errs)
-            sacct_status = f"checked={len(pending_jids)}, stale={len(sacct_errs)}"
+            sacct_status = f"checked={len(all_query_jids)}(pend={len(pending_jids)},cert={len(cert_jids)}), stale={len(sacct_errs)}"
         except Exception as exc:
             errors.append(f"[sacct] failed to query sacct: {exc}")
             sacct_status = "error"
@@ -386,13 +716,14 @@ def main(argv: List[str] | None = None) -> int:
 
     anon_hits: List[str] = []
     if args.check_public_repo:
-        anon_hits = scan_public_repo_anon(Path(args.check_public_repo))
-        if args.strict_anon and anon_hits:
-            for h in anon_hits:
-                errors.append(f"[anon] {h}")
-        elif anon_hits:
-            for h in anon_hits:
-                warnings.append(f"[anon-warn] {h}")
+        anon_hits = scan_public_repo_anon(Path(args.check_public_repo), allow_deferred=args.allow_deferred_anon)
+        if anon_hits:
+            if args.warn_only_anon and not args.strict_anon:
+                for h in anon_hits:
+                    warnings.append(f"[anon-warn] {h}")
+            else:
+                for h in anon_hits:
+                    errors.append(f"[anon] {h}")
 
     print(
         f"[verify_results_log] active_lines={len(active_text.splitlines())} "

@@ -28,7 +28,29 @@ METHOD="${METHOD:?Must set METHOD: route_b | colar7 | colar_ca | codi | mtp | co
 SEED="${SEED:-0}"
 EPOCHS="${EPOCHS:-12}"
 MICRO_BS="${MICRO_BS:-4}"
-MAX_RUN_MIN="${MAX_RUN_MIN:-0}"
+if [ -z "${MAX_RUN_MIN:-}" ] || [ "${MAX_RUN_MIN}" = "0" ]; then
+  if [ -n "${SLURM_JOB_ID:-}" ] && command -v squeue >/dev/null 2>&1; then
+    TL=$(squeue -j "$SLURM_JOB_ID" -h -o "%l" 2>/dev/null || true)
+    MAX_RUN_MIN=$(python3 -c '
+import sys
+tl = sys.argv[1].strip()
+if not tl or tl in ("UNLIMITED", "INVALID", "NOT_SET"):
+    print(780); sys.exit(0)
+days = 0
+if "-" in tl:
+    d_s, tl = tl.split("-", 1)
+    days = int(d_s)
+parts = [int(p) for p in tl.split(":")]
+while len(parts) < 3:
+    parts.insert(0, 0)
+mins = days * 1440 + parts[0] * 60 + parts[1] + parts[2] // 60
+margin = 60 if mins >= 600 else 30
+print(max(30, mins - margin))
+' "$TL")
+  else
+    MAX_RUN_MIN=780
+  fi
+fi
 RESUME="${RESUME:-1}"
 NO_GRAD_CKPT="${NO_GRAD_CKPT:-0}"
 CODI_LR="${CODI_LR:-8e-4}"
