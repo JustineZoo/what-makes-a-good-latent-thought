@@ -20,7 +20,7 @@ import torch
 from torch.utils.data import DataLoader, Dataset
 
 from dlm.data.gsm8k_aug import GSM8KExample, load_gsm8k_aug_splits, load_gsm8k_nl_splits
-from dlm.data.ood_math import load_ood_math_split
+from dlm.data.ood_math import load_ood_math_split, load_optional_gsm_symbolic
 from dlm.data.prontoqa_nl import assert_disjoint_splits, load_prontoqa_nl_split
 from dlm.data.prosqa import load_prosqa_split
 from dlm.data.surprisal_chunking import (
@@ -87,6 +87,7 @@ def evaluate_phase2_colar(
     max_new_tokens: int = 24,
     latent_temperature: float = 0.0,
     do_sample_answer: bool = False,
+    save_preds_path: Optional[str] = None,
 ) -> Dict[str, object]:
     model.eval()
     ds = CoLaRQSADataset(examples)
@@ -96,6 +97,7 @@ def evaluate_phase2_colar(
     latent_counts: List[int] = []
     kv_lens: List[int] = []
     raw_samples = []
+    raw_rows = []
     t0 = time.perf_counter()
 
     for batch in loader:
@@ -116,12 +118,34 @@ def evaluate_phase2_colar(
         latent_counts.extend(int(x) for x in n_lat_list)
 
         for ex, p_str in zip(batch["example"], pred_strs):
+            idx = len(all_res)
             ans_extracted = extract_colar_pred_answer(p_str)
             # Pass extracted answer in canonical #### format for exact grading
             res = score_prediction(f"#### {ans_extracted}", ex.steps, ex.answer, answer_only=True)
             all_res.append(res)
+            if save_preds_path is not None:
+                raw_rows.append(
+                    {
+                        "idx": idx,
+                        "question": ex.question,
+                        "gold": ex.answer,
+                        "raw_pred": p_str,
+                        "extracted": ans_extracted,
+                        "answer_correct": bool(res.answer_correct),
+                        "n_latent_forward": latent_counts[idx],
+                    }
+                )
             if len(raw_samples) < 5:
                 raw_samples.append({"gold": ex.answer, "raw_pred": p_str, "extracted": ans_extracted, "correct": res.answer_correct})
+
+    if save_preds_path is not None:
+        import os as _os
+
+        sp = Path(save_preds_path)
+        sp.parent.mkdir(parents=True, exist_ok=True)
+        tmp = sp.with_name(f"{sp.name}.tmp.{_os.getpid()}")
+        tmp.write_text("".join(json.dumps(r) + "\n" for r in raw_rows))
+        tmp.replace(sp)
 
     elapsed = time.perf_counter() - t0
     summary = summarize_results(all_res)
@@ -394,6 +418,7 @@ def parse_args():
     p.add_argument("--prontoqa-train", default="data/prontoqa/prontoqa_train.json")
     p.add_argument("--prontoqa-val", default="data/prontoqa/prontoqa_valid.json")
     p.add_argument("--prontoqa-test", default="data/prontoqa/prontoqa_test.json")
+    p.add_argument("--gsm-symbolic-path", default=None, help="Optional local GSM-Symbolic main/test.jsonl path")
     p.add_argument("--no-grad-ckpt", action="store_true", help="Disable gradient checkpointing (faster on A100)")
     p.add_argument("--resume", action="store_true", help="Resume from resume_latest.pt and skip if summary.txt exists")
     p.add_argument("--max-run-minutes", type=float, default=0.0, help="Gracefully checkpoint & exit 0 after N minutes")
@@ -735,13 +760,22 @@ def main():
             f"#L={eff_bs1['mean_steps']:.2f} | KV={eff_bs1['mean_kv_tokens']:.1f} tok / {eff_bs1['mean_kv_kb']:.1f} KB\n"
         )
 
-    print("\n--- Running Out-of-Distribution Evaluations (SVAMP, GSM-Hard, MultiArith, ProsQA) ---")
+    print("\n--- Running Out-of-Distribution Evaluations (SVAMP, GSM-Hard, MultiArith, GSM-Symbolic, ProsQA) ---")
     ood_res = {}
     for ds_name in ["svamp", "gsm_hard", "multiarith"]:
         exs = load_ood_math_split(ds_name)
         ood_res[ds_name] = evaluate_phase2_colar(
             model, exs, batch_size=args.eval_batch_size, max_n_latent_forward=max_lat_fwd
         )
+    try:
+        ood_res["gsm_symbolic"] = evaluate_phase2_colar(
+            model,
+            load_optional_gsm_symbolic(local_path=args.gsm_symbolic_path),
+            batch_size=args.eval_batch_size,
+            max_n_latent_forward=max_lat_fwd,
+        )
+    except Exception as e:
+        print(f"Warning: GSM-Symbolic evaluation skipped due to {e}")
     try:
         prosqa_path = "data/prosqa/prosqa_test.json" if Path("data/prosqa/prosqa_test.json").exists() else None
         prosqa_exs = load_prosqa_split("test", local_path=prosqa_path)
@@ -753,6 +787,11 @@ def main():
     (out_dir / "metrics_ood.json").write_text(json.dumps(ood_res, indent=2))
 
     prosqa_acc = f"{ood_res['prosqa']['answer_accuracy']*100:.2f}%" if "prosqa" in ood_res else "N/A"
+    gsm_sym_line = (
+        f"GSM-Symbolic Ans Acc: {ood_res['gsm_symbolic']['answer_accuracy']*100:.2f}% (#L={ood_res['gsm_symbolic']['mean_n_latent_forward']:.2f})\n"
+        if "gsm_symbolic" in ood_res
+        else "GSM-Symbolic Ans Acc: N/A\n"
+    )
     summary = (
         f"True Phase 2a System: {args.system} (Seed={args.seed})\n"
         f"GSM8K Test Ans Acc  : {gsm8k_res['answer_accuracy']*100:.2f}% (#L={gsm8k_res['mean_n_latent_forward']:.2f})\n"
@@ -760,6 +799,7 @@ def main():
         f"SVAMP Ans Acc       : {ood_res['svamp']['answer_accuracy']*100:.2f}% (#L={ood_res['svamp']['mean_n_latent_forward']:.2f})\n"
         f"GSM-Hard Ans Acc    : {ood_res['gsm_hard']['answer_accuracy']*100:.2f}% (#L={ood_res['gsm_hard']['mean_n_latent_forward']:.2f})\n"
         f"MultiArith Ans Acc  : {ood_res['multiarith']['answer_accuracy']*100:.2f}% (#L={ood_res['multiarith']['mean_n_latent_forward']:.2f})\n"
+        f"{gsm_sym_line}"
         f"ProsQA Ans Acc      : {prosqa_acc}\n"
     )
     print("\n" + summary)

@@ -28,6 +28,35 @@ def test_ood_math_loaders_and_scoring(tmp_path: Path):
     ma = load_ood_math_split("multiarith", local_path=str(ma_f))
     assert len(ma) == 1 and ma[0].answer == "4"
 
+    sym_f = tmp_path / "gsm_symbolic.jsonl"
+    sym_f.write_text(
+        "\n".join(
+            [
+                json.dumps(
+                    {
+                        "id": 0,
+                        "instance": 0,
+                        "original_id": 473,
+                        "question": "Rania bought 3 apples for $2.50 each. How much?",
+                        "answer": "Step 1: <<3*2.5=7.5>>\nDraft #### 99\n#### $7.50",
+                    }
+                ),
+                json.dumps({"id": 1, "instance": 0, "original_id": 103, "question": "", "answer": "#### 5"}),
+                json.dumps({"id": 2, "instance": 1, "original_id": 103, "question": "Sci notation?", "answer": "#### 2.0107e-06"}),
+                json.dumps({"id": 3, "instance": 1, "original_id": 473, "question": "Bare num?", "answer": "1,234.00"}),
+            ]
+        )
+        + "\n"
+    )
+    sym = load_ood_math_split("GSM-Symbolic", local_path=str(sym_f))
+    assert len(sym) == 3
+    assert sym[0].answer == "7.5" and sym[0].target == "#### 7.5" and sym[0].steps == []
+    assert "<<" not in sym[0].prompt and "####" not in sym[0].prompt
+    assert sym[0].prompt == "Question: Rania bought 3 apples for $2.50 each. How much?\nSolution:\n"
+    assert score_prediction("#### 7.50", sym[0].steps, sym[0].answer, answer_only=True).answer_correct
+    assert sym[1].answer == "0.0000020107"
+    assert sym[2].answer == "1234"
+
 
 def test_prosqa_shortcut_audit():
     records = [
@@ -232,8 +261,8 @@ def test_hf_dataset_revision_pinning_defaults_and_override(monkeypatch):
 
     calls = []
 
-    def _fake_load_dataset(name, *args, **kwargs):
-        calls.append((name, kwargs))
+    def _fake_load_dataset(path, *args, **kwargs):
+        calls.append((path, kwargs))
         if "split" in kwargs:
             return []
         return {"train": [], "validation": [], "test": []}
@@ -247,6 +276,7 @@ def test_hf_dataset_revision_pinning_defaults_and_override(monkeypatch):
     load_ood_math_split("svamp")
     load_ood_math_split("gsm_hard")
     load_ood_math_split("multiarith", revision="cafebabe")
+    load_ood_math_split("gsm_symbolic")
     load_prosqa_split("test")
     load_prosqa_split("test", revision="12345678")
 
@@ -257,7 +287,37 @@ def test_hf_dataset_revision_pinning_defaults_and_override(monkeypatch):
         ("ChilleD/SVAMP", {"split": "test", "revision": OOD_REVS["svamp"]}),
         ("reasoning-machines/gsm-hard", {"split": "train", "revision": OOD_REVS["gsm_hard"]}),
         ("ChilleD/MultiArith", {"split": "test", "revision": "cafebabe"}),
+        ("apple/GSM-Symbolic", {"name": "main", "split": "test", "revision": OOD_REVS["gsm_symbolic"]}),
         ("whynlp/prosqa", {"split": "test"}),
         ("whynlp/prosqa", {"split": "test", "revision": "12345678"}),
     ]
+
+
+def test_gsm_symbolic_malformed_meta_and_optional_loader(tmp_path: Path, monkeypatch):
+    import pytest
+    from dlm.data.ood_math import load_ood_math_split_with_meta, load_optional_gsm_symbolic
+
+    bad_f = tmp_path / "bad.jsonl"
+    bad_f.write_text(json.dumps({"question": "Q?", "answer": "prose without marker"}) + "\n")
+    with pytest.raises(ValueError, match="Malformed GSM-Symbolic"):
+        load_ood_math_split("gsm_symbolic", local_path=str(bad_f))
+
+    good_f = tmp_path / "good.jsonl"
+    good_f.write_text(
+        json.dumps({"id": 0, "instance": 0, "original_id": 10, "question": "", "answer": "#### 1"}) + "\n"
+        + json.dumps({"id": 1, "instance": 2, "original_id": 20, "question": "What is 1+1?", "answer": "1+1=2\n#### 2"}) + "\n"
+    )
+    exs, meta = load_ood_math_split_with_meta("gsm_symbolic", local_path=str(good_f))
+    assert len(exs) == len(meta) == 1
+    assert exs[0].answer == "2"
+    assert meta[0]["orig_idx"] == 1 and meta[0]["original_id"] == 20 and meta[0]["instance"] == 2
+
+    monkeypatch.chdir(tmp_path)
+    default_dir = tmp_path / "data" / "gsm_symbolic" / "main"
+    default_dir.mkdir(parents=True)
+    (default_dir / "test.jsonl").write_text(json.dumps({"question": "2+3?", "answer": "#### 5"}) + "\n")
+    auto_exs = load_optional_gsm_symbolic()
+    assert len(auto_exs) == 1 and auto_exs[0].answer == "5"
+    ov_exs = load_optional_gsm_symbolic(local_path=str(good_f))
+    assert len(ov_exs) == 1 and ov_exs[0].answer == "2"
 

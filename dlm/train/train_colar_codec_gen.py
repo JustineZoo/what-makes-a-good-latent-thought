@@ -13,7 +13,7 @@ import torch
 from torch.utils.data import DataLoader, Dataset
 
 from dlm.data.gsm8k_aug import load_gsm8k_aug_splits, load_gsm8k_nl_splits
-from dlm.data.ood_math import load_ood_math_split
+from dlm.data.ood_math import load_ood_math_split, load_optional_gsm_symbolic
 from dlm.data.prontoqa_nl import assert_disjoint_splits, load_prontoqa_nl_split
 from dlm.data.prosqa import load_prosqa_split
 from dlm.data.surprisal_chunking import SurprisalChunkStore, surprisal_cache_filename
@@ -71,6 +71,7 @@ def evaluate_codec_colar_gen(
     max_new_tokens: int = 24,
     latent_temperature: float = 0.0,
     eval_teacher_forced: bool = False,
+    save_preds_path: Optional[str] = None,
 ) -> Dict[str, object]:
     """Evaluate CoLaR E2E answer accuracy, codec-decoded FR trace, and optional TF trace."""
     model.eval()
@@ -81,6 +82,7 @@ def evaluate_codec_colar_gen(
     latent_counts: List[int] = []
     kv_lens: List[int] = []
     raw_samples = []
+    raw_rows = []
     c_strat = getattr(model.codec.cfg, "chunk_strategy", "fixed")
     use_var_decode = bool(
         getattr(model.codec.cfg, "chunk_local_decode", False)
@@ -188,15 +190,38 @@ def evaluate_codec_colar_gen(
                     tf_dec_strs[b] = _decode_until_eos(tf_ids, model.codec_tokenizer)
 
         for b, (ex, p_str, d_str) in enumerate(zip(batch["example"], pred_strs, dec_strs)):
+            idx = len(e2e_res)
             ans_extracted = extract_colar_pred_answer(p_str)
             res = score_prediction(f"#### {ans_extracted}", ex.steps, ex.answer, answer_only=True)
             e2e_res.append(res)
             decoded_res.append(score_prediction(d_str, ex.steps, ex.answer))
             dec_records.append(compute_step_decodability(d_str, ex.steps))
+            if save_preds_path is not None:
+                raw_rows.append(
+                    {
+                        "idx": idx,
+                        "question": ex.question,
+                        "gold": ex.answer,
+                        "raw_pred": p_str,
+                        "extracted": ans_extracted,
+                        "answer_correct": bool(res.answer_correct),
+                        "n_latent_forward": n_lat_list[b],
+                        "decoded_trace": d_str,
+                    }
+                )
             if eval_teacher_forced:
                 tf_decoded_res.append(score_prediction(tf_dec_strs[b], ex.steps, ex.answer))
             if len(raw_samples) < 5:
                 raw_samples.append({"gold": ex.answer, "raw_pred": p_str, "extracted": ans_extracted, "correct": res.answer_correct})
+
+    if save_preds_path is not None:
+        import os as _os
+
+        sp = Path(save_preds_path)
+        sp.parent.mkdir(parents=True, exist_ok=True)
+        tmp = sp.with_name(f"{sp.name}.tmp.{_os.getpid()}")
+        tmp.write_text("".join(json.dumps(r) + "\n" for r in raw_rows))
+        tmp.replace(sp)
 
     elapsed = time.perf_counter() - t0
     summary = summarize_results(e2e_res)
@@ -245,6 +270,7 @@ def build_argparser():
     p.add_argument("--prontoqa-train", default="data/prontoqa/prontoqa_train.json")
     p.add_argument("--prontoqa-val", default="data/prontoqa/prontoqa_valid.json")
     p.add_argument("--prontoqa-test", default="data/prontoqa/prontoqa_test.json")
+    p.add_argument("--gsm-symbolic-path", default=None, help="Optional local GSM-Symbolic main/test.jsonl path")
     p.add_argument("--no-grad-ckpt", action="store_true", help="Disable gradient checkpointing for faster A100 training")
     p.add_argument("--resume", action="store_true", help="Resume from resume_latest.pt if present")
     p.add_argument("--max-run-minutes", type=float, default=0.0, help="Gracefully checkpoint & exit 0 after N minutes")
@@ -468,6 +494,15 @@ def main(argv=None):
             ood_res[ds_name] = evaluate_codec_colar_gen(
                 model, load_ood_math_split(ds_name), batch_size=args.eval_batch_size, max_n_latent_forward=args.max_n_latent_forward
             )
+        try:
+            ood_res["gsm_symbolic"] = evaluate_codec_colar_gen(
+                model,
+                load_optional_gsm_symbolic(local_path=args.gsm_symbolic_path),
+                batch_size=args.eval_batch_size,
+                max_n_latent_forward=args.max_n_latent_forward,
+            )
+        except Exception as e:
+            print(f"Warning: GSM-Symbolic evaluation skipped due to {e}")
         (out_dir / "metrics_ood.json").write_text(json.dumps(ood_res, indent=2))
 
     tf_step = test_res["teacher_forced_trace"]["step_exact_accuracy"] * 100.0
@@ -490,10 +525,16 @@ def main(argv=None):
         )
     )
     ds_label = {"prosqa": "ProsQA", "prontoqa": "ProntoQA", "gsm8k_nl": "GSM8K-NL"}.get(args.dataset, "GSM8K")
+    gsm_sym_line = (
+        f"GSM-Symbolic E2E Ans: {ood_res['gsm_symbolic']['answer_accuracy']*100:.2f}%\n"
+        if "gsm_symbolic" in ood_res
+        else "GSM-Symbolic E2E Ans: N/A\n"
+    )
     ood_block = (
         f"SVAMP E2E Ans      : {ood_res['svamp']['answer_accuracy']*100:.2f}%\n"
         f"GSM-Hard E2E Ans   : {ood_res['gsm_hard']['answer_accuracy']*100:.2f}%\n"
         f"MultiArith E2E Ans : {ood_res['multiarith']['answer_accuracy']*100:.2f}%\n"
+        f"{gsm_sym_line}"
         if ood_res
         else ""
     )

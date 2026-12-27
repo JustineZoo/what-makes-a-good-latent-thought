@@ -552,6 +552,7 @@ def aggregate_plan_report(outputs_root: Path) -> str:
             "svamp": o["svamp"]["answer_accuracy"] * 100.0 if "svamp" in o else None,
             "gsm_hard": o["gsm_hard"]["answer_accuracy"] * 100.0 if "gsm_hard" in o else None,
             "multiarith": o["multiarith"]["answer_accuracy"] * 100.0 if "multiarith" in o else None,
+            "gsm_symbolic": o["gsm_symbolic"]["answer_accuracy"] * 100.0 if "gsm_symbolic" in o else None,
             "kv_kb": s_eff.get("final_kv_kb", g.get("mean_kv_kb")),
             "recon_step": p_dec.get("reconstruction_ceiling", {}).get("step_exact_accuracy"),
             "tf_step": p_dec.get("teacher_forced", {}).get("step_exact_accuracy"),
@@ -573,11 +574,14 @@ def aggregate_plan_report(outputs_root: Path) -> str:
         svamp_vals = [r["svamp"] for r in rows if r["svamp"] is not None]
         gh_vals = [r["gsm_hard"] for r in rows if r["gsm_hard"] is not None]
         ma_vals = [r["multiarith"] for r in rows if r["multiarith"] is not None]
+        gsym_vals = [r["gsm_symbolic"] for r in rows if r["gsm_symbolic"] is not None]
         svamp_str = f"{statistics.mean(svamp_vals):5.2f}%" if svamp_vals else "  N/A "
         gh_str = f"{statistics.mean(gh_vals):5.2f}%" if gh_vals else "  N/A "
         ma_str = f"{statistics.mean(ma_vals):5.2f}%" if ma_vals else "  N/A "
         seed_tag = f"n={len(rows)} seeds" if len(rows) > 1 else "single-seed"
         extra = ""
+        if gsym_vals:
+            extra += f" | GSM-Sym={statistics.mean(gsym_vals):5.2f}%"
         if rows[0]["recon_step"] is not None:
             extra += f" | Probe(Ceil/TF/FR)={rows[0]['recon_step']*100:.1f}/{rows[0]['tf_step']*100:.1f}/{rows[0]['fr_step']*100:.1f}%"
         if rows[0]["kv_kb"] is not None:
@@ -595,6 +599,7 @@ def aggregate_plan_report(outputs_root: Path) -> str:
             "svamp_mean": statistics.mean(svamp_vals) if svamp_vals else None,
             "gsm_hard_mean": statistics.mean(gh_vals) if gh_vals else None,
             "multiarith_mean": statistics.mean(ma_vals) if ma_vals else None,
+            "gsm_symbolic_mean": statistics.mean(gsym_vals) if gsym_vals else None,
             "runs": rows,
         }
 

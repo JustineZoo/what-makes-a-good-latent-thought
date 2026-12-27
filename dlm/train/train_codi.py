@@ -19,7 +19,7 @@ import torch
 from torch.utils.data import DataLoader
 
 from dlm.data.gsm8k_aug import load_gsm8k_aug_splits
-from dlm.data.ood_math import load_ood_math_split
+from dlm.data.ood_math import load_ood_math_split, load_optional_gsm_symbolic
 from dlm.data.prontoqa_nl import assert_disjoint_splits, load_prontoqa_nl_split
 from dlm.data.prosqa import load_prosqa_split
 from dlm.eval.gsm8k_metrics import score_prediction, summarize_results
@@ -320,6 +320,7 @@ def evaluate_codi(
     examples: Sequence[object],
     batch_size: int = 32,
     max_new_tokens: Optional[int] = None,
+    save_preds_path: Optional[str] = None,
 ) -> Dict[str, object]:
     if max_new_tokens is None:
         max_new_tokens = 32 if getattr(model, "generate_from_eot", False) else 24
@@ -331,6 +332,7 @@ def evaluate_codi(
     lat_counts: List[int] = []
     kv_lens: List[int] = []
     raw_samples = []
+    raw_rows = []
     t0 = time.perf_counter()
 
     for batch in loader:
@@ -343,13 +345,35 @@ def evaluate_codi(
         kv_lens.extend(int(x) for x in kv_tok.cpu().tolist())
 
         for ex, p_str in zip(batch["example"], pred_strs):
+            idx = len(all_res)
             ans_extracted = extract_codi_pred_answer(p_str)
             res = score_prediction(f"#### {ans_extracted}", ex.steps, ex.answer, answer_only=True)
             all_res.append(res)
+            if save_preds_path is not None:
+                raw_rows.append(
+                    {
+                        "idx": idx,
+                        "question": ex.question,
+                        "gold": ex.answer,
+                        "raw_pred": p_str,
+                        "extracted": ans_extracted,
+                        "answer_correct": bool(res.answer_correct),
+                        "n_latent_forward": lat_counts[idx],
+                    }
+                )
             if len(raw_samples) < 5:
                 raw_samples.append(
                     {"gold": ex.answer, "raw_pred": p_str, "extracted": ans_extracted, "correct": res.answer_correct}
                 )
+
+    if save_preds_path is not None:
+        import os as _os
+
+        sp = Path(save_preds_path)
+        sp.parent.mkdir(parents=True, exist_ok=True)
+        tmp = sp.with_name(f"{sp.name}.tmp.{_os.getpid()}")
+        tmp.write_text("".join(json.dumps(r) + "\n" for r in raw_rows))
+        tmp.replace(sp)
 
     elapsed = time.perf_counter() - t0
     summary = summarize_results(all_res)
@@ -453,6 +477,7 @@ def build_argparser():
     p.add_argument("--prontoqa-train", default="data/prontoqa/prontoqa_train.json")
     p.add_argument("--prontoqa-val", default="data/prontoqa/prontoqa_valid.json")
     p.add_argument("--prontoqa-test", default="data/prontoqa/prontoqa_test.json")
+    p.add_argument("--gsm-symbolic-path", default=None, help="Optional local GSM-Symbolic main/test.jsonl path")
     p.add_argument("--no-grad-ckpt", action="store_true", help="Recommended on A100 for fast Student KV cache")
     p.add_argument("--resume", action="store_true")
     p.add_argument("--max-run-minutes", type=float, default=0.0)
@@ -727,12 +752,21 @@ def main(argv=None):
         ood_res["prosqa"] = evaluate_codi(model, load_prosqa_split("test", local_path=prosqa_path), batch_size=args.eval_batch_size)
     except Exception as e:
         print(f"Warning: ProsQA evaluation skipped due to {e}")
+    try:
+        ood_res["gsm_symbolic"] = evaluate_codi(
+            model,
+            load_optional_gsm_symbolic(local_path=args.gsm_symbolic_path),
+            batch_size=args.eval_batch_size,
+        )
+    except Exception as e:
+        print(f"Warning: GSM-Symbolic evaluation skipped due to {e}")
     (out_dir / "metrics_ood.json").write_text(json.dumps(ood_res, indent=2))
 
     bs1_eff = benchmark_codi_bs1_latency(model, splits["test"][: args.n_eff_samples])
     (out_dir / "efficiency_bs1.json").write_text(json.dumps(bs1_eff, indent=2))
 
     prosqa_acc = f"{ood_res['prosqa']['answer_accuracy']*100:.2f}%" if "prosqa" in ood_res else "N/A"
+    gsm_sym_acc = f"{ood_res['gsm_symbolic']['answer_accuracy']*100:.2f}%" if "gsm_symbolic" in ood_res else "N/A"
     summary = (
         f"M3 CODI Baseline ({args.recipe}): k={args.n_latents}, kd={args.kd_weight}, ep={args.epochs}, seed={args.seed}\n"
         f"GSM8K Test Ans Acc  : {gsm8k_res['answer_accuracy']*100:.2f}% (#L={gsm8k_res['mean_n_latent_forward']:.2f}, KV={gsm8k_res['mean_kv_tokens']:.1f} tok / {gsm8k_res['mean_kv_kb']:.1f} KB)\n"
@@ -740,6 +774,7 @@ def main(argv=None):
         f"SVAMP Ans Acc       : {ood_res['svamp']['answer_accuracy']*100:.2f}%\n"
         f"GSM-Hard Ans Acc    : {ood_res['gsm_hard']['answer_accuracy']*100:.2f}%\n"
         f"MultiArith Ans Acc  : {ood_res['multiarith']['answer_accuracy']*100:.2f}%\n"
+        f"GSM-Symbolic Ans Acc: {gsm_sym_acc}\n"
         f"ProsQA Ans Acc      : {prosqa_acc}\n"
         f"Checkpoints         : primary=codi_final.pt (fixed-epoch); diagnostic_best=best_val.pt (ep={best_val_epoch}, val={best_val_acc*100:.2f}%)\n"
     )

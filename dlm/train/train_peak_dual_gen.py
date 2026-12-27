@@ -14,7 +14,7 @@ import torch
 from torch.utils.data import DataLoader
 
 from dlm.data.gsm8k_aug import load_gsm8k_aug_splits, load_gsm8k_nl_splits
-from dlm.data.ood_math import load_ood_math_split
+from dlm.data.ood_math import load_ood_math_split, load_optional_gsm_symbolic
 from dlm.data.peak_dual import PeakDualChunkStore
 from dlm.data.surprisal_chunking import SurprisalChunkStore, surprisal_cache_filename
 from dlm.eval.eval_phase2_suite import benchmark_bs1_latency
@@ -31,6 +31,7 @@ def build_argparser():
     p.add_argument("--dataset", choices=["gsm8k", "gsm8k_nl"], default="gsm8k")
     p.add_argument("--gsm8k-nl-dir", default=None)
     p.add_argument("--surprisal-cache-dir", default="outputs/surprisal_cache_tail")
+    p.add_argument("--gsm-symbolic-path", default=None, help="Optional local GSM-Symbolic main/test.jsonl path")
     p.add_argument("--lora-r", type=int, default=128)
     p.add_argument("--lora-alpha", type=int, default=32)
     p.add_argument("--target-modules", default="q_proj,k_proj,v_proj,o_proj,gate_proj,up_proj,down_proj")
@@ -256,16 +257,31 @@ def main(argv=None):
             ood_res[ds_name] = evaluate_codec_colar_gen(
                 model, load_ood_math_split(ds_name), batch_size=args.eval_batch_size, max_n_latent_forward=max_lat_fwd
             )
+        try:
+            ood_res["gsm_symbolic"] = evaluate_codec_colar_gen(
+                model,
+                load_optional_gsm_symbolic(local_path=args.gsm_symbolic_path),
+                batch_size=args.eval_batch_size,
+                max_n_latent_forward=max_lat_fwd,
+            )
+        except Exception as e:
+            print(f"Warning: GSM-Symbolic evaluation skipped due to {e}")
         (out_dir / "metrics_ood.json").write_text(json.dumps(ood_res, indent=2))
 
     tf_step = test_res["teacher_forced_trace"]["step_exact_accuracy"] * 100.0
     fr_trace = test_res["codec_decoded_trace"]
     dec_m = test_res.get("decodability", {})
     ds_label = "GSM8K-NL" if is_nl else "GSM8K"
+    gsm_sym_line = (
+        f"GSM-Symbolic E2E Ans: {ood_res['gsm_symbolic']['answer_accuracy']*100:.2f}%\n"
+        if "gsm_symbolic" in ood_res
+        else "GSM-Symbolic E2E Ans: N/A\n"
+    )
     ood_block = (
         f"SVAMP E2E Ans      : {ood_res['svamp']['answer_accuracy']*100:.2f}%\n"
         f"GSM-Hard E2E Ans   : {ood_res['gsm_hard']['answer_accuracy']*100:.2f}%\n"
         f"MultiArith E2E Ans : {ood_res['multiarith']['answer_accuracy']*100:.2f}%\n"
+        f"{gsm_sym_line}"
         if ood_res
         else ""
     )

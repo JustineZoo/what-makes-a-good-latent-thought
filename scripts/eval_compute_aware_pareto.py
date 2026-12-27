@@ -179,6 +179,7 @@ def extract_pareto_row(
         "svamp": (ood.get("svamp") or {}).get("answer_accuracy") if ood else None,
         "gsm_hard": (ood.get("gsm_hard") or {}).get("answer_accuracy") if ood else None,
         "multiarith": (ood.get("multiarith") or {}).get("answer_accuracy") if ood else None,
+        "gsm_symbolic": (ood.get("gsm_symbolic") or {}).get("answer_accuracy") if ood else None,
         "bs1_ms_per_sample": eff.get("ms_per_sample") if eff else None,
         "bs1_kv_kb": eff.get("mean_kv_kb") if eff else None,
         "bs1_kv_tokens": eff.get("mean_kv_tokens") if eff else None,
@@ -192,21 +193,24 @@ def extract_pareto_row(
 
 def format_pareto_summary(rows: Sequence[Dict[str, object]]) -> str:
     """Render a side-by-side Pareto frontier table and chunk-role/stop-horizon breakdown."""
+    has_gsym = any(r.get("gsm_symbolic") is not None for r in rows)
+    gsym_hdr = f" | {'GSM-Sym':>7}" if has_gsym else ""
     lines: List[str] = [
         "============================================================================================================================================",
         " Rank 4: Compute-Aware Ablation & Pareto Frontier Summary (Llama-3.2-1B-Instruct, GSM8K-Aug, s0, 3 epochs, 7-mod LoRA)",
         "============================================================================================================================================",
         (
             f"{'System':<24} | {'E2E':>7} | {'Ceil':>7} | {'TF':>7} | {'FR':>7} | {'StepFull':>8} | "
-            f"{'ProbAll':>7} | {'Valid':>7} | {'#L':>5} | {'SVAMP':>7} | {'GSM-H':>7} | {'MultiA':>7} | "
+            f"{'ProbAll':>7} | {'Valid':>7} | {'#L':>5} | {'SVAMP':>7} | {'GSM-H':>7} | {'MultiA':>7}{gsym_hdr} | "
             f"{'bs1 ms':>7} | {'bs1 KV (KB / tok)':>18}"
         ),
-        "-" * 140,
+        "-" * (140 + (10 if has_gsym else 0)),
     ]
     for r in rows:
         kv_kb = r.get("bs1_kv_kb")
         kv_tok = r.get("bs1_kv_tokens")
         kv_str = f"{kv_kb:.1f} / {kv_tok:.1f}" if kv_kb is not None and kv_tok is not None else "—"
+        gsym_col = f" | {_fmt_pct(r.get('gsm_symbolic')):>7}" if has_gsym else ""
         lines.append(
             f"{str(r['label']):<24} | "
             f"{_fmt_pct(r.get('e2e_ans')):>7} | "
@@ -219,7 +223,7 @@ def format_pareto_summary(rows: Sequence[Dict[str, object]]) -> str:
             f"{_fmt_num(r.get('mean_n_latent')):>5} | "
             f"{_fmt_pct(r.get('svamp')):>7} | "
             f"{_fmt_pct(r.get('gsm_hard')):>7} | "
-            f"{_fmt_pct(r.get('multiarith')):>7} | "
+            f"{_fmt_pct(r.get('multiarith')):>7}{gsym_col} | "
             f"{_fmt_num(r.get('bs1_ms_per_sample'), 1):>7} | "
             f"{kv_str:>18}"
         )

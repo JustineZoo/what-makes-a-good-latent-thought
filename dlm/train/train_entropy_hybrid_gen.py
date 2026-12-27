@@ -7,13 +7,13 @@ import math
 import random
 import time
 from pathlib import Path
-from typing import Dict, List, Sequence
+from typing import Dict, List, Optional, Sequence
 
 import torch
 from torch.utils.data import DataLoader
 
 from dlm.data.gsm8k_aug import load_gsm8k_aug_splits, load_gsm8k_nl_splits
-from dlm.data.ood_math import load_ood_math_split
+from dlm.data.ood_math import load_ood_math_split, load_optional_gsm_symbolic
 from dlm.data.surprisal_chunking import SurprisalChunkStore, surprisal_cache_filename
 from dlm.eval.eval_phase2_suite import benchmark_bs1_latency
 from dlm.eval.gsm8k_metrics import compute_step_decodability, score_prediction, summarize_decodability, summarize_results
@@ -37,6 +37,7 @@ def evaluate_entropy_hybrid_gen(
     max_n_hybrid_steps: int = 96,
     max_new_tokens: int = 24,
     eval_teacher_forced: bool = False,
+    save_preds_path: Optional[str] = None,
 ) -> Dict[str, object]:
     """Evaluate E2E accuracy, decoded hybrid FR/TF traces, #L, discrete tokens emitted, and KV footprint."""
     model.eval()
@@ -48,6 +49,7 @@ def evaluate_entropy_hybrid_gen(
     disc_counts: List[int] = []
     kv_lens: List[int] = []
     raw_samples = []
+    raw_rows = []
     t0 = time.perf_counter()
 
     for batch in loader:
@@ -76,15 +78,39 @@ def evaluate_entropy_hybrid_gen(
             tf_strs = decode_hybrid_traces(tf_traces, model.codec, model.codec_tokenizer)
 
         for b, (ex, p_str, d_str) in enumerate(zip(batch["example"], pred_strs, fr_strs)):
+            idx = len(e2e_res)
             ans_extracted = extract_colar_pred_answer(p_str)
             res = score_prediction(f"#### {ans_extracted}", ex.steps, ex.answer, answer_only=True)
             e2e_res.append(res)
             fr_res.append(score_prediction(d_str, ex.steps, ex.answer))
             dec_records.append(compute_step_decodability(d_str, ex.steps))
+            if save_preds_path is not None:
+                raw_rows.append(
+                    {
+                        "idx": idx,
+                        "question": ex.question,
+                        "gold": ex.answer,
+                        "raw_pred": p_str,
+                        "extracted": ans_extracted,
+                        "answer_correct": bool(res.answer_correct),
+                        "n_latent_forward": lat_counts[idx],
+                        "n_discrete_tokens": disc_counts[idx],
+                        "decoded_trace": d_str,
+                    }
+                )
             if eval_teacher_forced:
                 tf_res.append(score_prediction(tf_strs[b], ex.steps, ex.answer))
             if len(raw_samples) < 5:
                 raw_samples.append({"gold": ex.answer, "raw_pred": p_str, "extracted": ans_extracted, "correct": res.answer_correct})
+
+    if save_preds_path is not None:
+        import os as _os
+
+        sp = Path(save_preds_path)
+        sp.parent.mkdir(parents=True, exist_ok=True)
+        tmp = sp.with_name(f"{sp.name}.tmp.{_os.getpid()}")
+        tmp.write_text("".join(json.dumps(r) + "\n" for r in raw_rows))
+        tmp.replace(sp)
 
     elapsed = time.perf_counter() - t0
     summary = summarize_results(e2e_res)
@@ -112,6 +138,7 @@ def build_argparser():
     p.add_argument("--dataset", choices=["gsm8k", "gsm8k_nl"], default="gsm8k")
     p.add_argument("--gsm8k-nl-dir", default=None)
     p.add_argument("--entropy-cache-dir", default="outputs/entropy_cache")
+    p.add_argument("--gsm-symbolic-path", default=None, help="Optional local GSM-Symbolic main/test.jsonl path")
     p.add_argument("--lora-r", type=int, default=128)
     p.add_argument("--lora-alpha", type=int, default=32)
     p.add_argument("--target-modules", default="q_proj,k_proj,v_proj,o_proj,gate_proj,up_proj,down_proj")
@@ -329,16 +356,31 @@ def main(argv=None):
             ood_res[ds_name] = evaluate_entropy_hybrid_gen(
                 model, load_ood_math_split(ds_name), batch_size=args.eval_batch_size, max_n_hybrid_steps=max_steps
             )
+        try:
+            ood_res["gsm_symbolic"] = evaluate_entropy_hybrid_gen(
+                model,
+                load_optional_gsm_symbolic(local_path=args.gsm_symbolic_path),
+                batch_size=args.eval_batch_size,
+                max_n_hybrid_steps=max_steps,
+            )
+        except Exception as e:
+            print(f"Warning: GSM-Symbolic evaluation skipped due to {e}")
         (out_dir / "metrics_ood.json").write_text(json.dumps(ood_res, indent=2))
 
     tf_step = test_res["teacher_forced_trace"]["step_exact_accuracy"] * 100.0
     fr_trace = test_res["codec_decoded_trace"]
     dec_m = test_res.get("decodability", {})
     ds_label = "GSM8K-NL" if is_nl else "GSM8K"
+    gsm_sym_line = (
+        f"GSM-Symbolic E2E Ans: {ood_res['gsm_symbolic']['answer_accuracy']*100:.2f}%\n"
+        if "gsm_symbolic" in ood_res
+        else "GSM-Symbolic E2E Ans: N/A\n"
+    )
     ood_block = (
         f"SVAMP E2E Ans      : {ood_res['svamp']['answer_accuracy']*100:.2f}%\n"
         f"GSM-Hard E2E Ans   : {ood_res['gsm_hard']['answer_accuracy']*100:.2f}%\n"
         f"MultiArith E2E Ans : {ood_res['multiarith']['answer_accuracy']*100:.2f}%\n"
+        f"{gsm_sym_line}"
         if ood_res
         else ""
     )

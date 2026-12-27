@@ -16,7 +16,7 @@ from torch.utils.data import DataLoader
 
 from dlm.data.chunking import build_codec_chunks
 from dlm.data.gsm8k_aug import load_gsm8k_aug_splits
-from dlm.data.ood_math import load_ood_math_split
+from dlm.data.ood_math import load_ood_math_split, load_optional_gsm_symbolic
 from dlm.eval.eval_phase2_suite import benchmark_bs1_latency
 from dlm.eval.gsm8k_metrics import score_prediction
 from dlm.models.codec_colar_gen import CodecTargetCoLaR
@@ -299,6 +299,11 @@ def format_sched_stop_report(report: Dict[str, object]) -> str:
     def _pct(v):
         return f"{v*100:.2f}%" if v is not None else "N/A"
 
+    gsm_sym_seg = (
+        f" | GSM-Symbolic={ood['gsm_symbolic']['answer_accuracy']*100:.2f}%"
+        if "gsm_symbolic" in ood
+        else ""
+    )
     lines = [
         "=========================================================================================",
         f" Track 2: Scheduled Sampling ({report['ss_start']}->{report['ss_end']}) + Stop Weight ({report['stop_weight']}x)",
@@ -307,7 +312,7 @@ def format_sched_stop_report(report: Dict[str, object]) -> str:
         f"GSM8K Test E2E Ans : {g['answer_accuracy']*100:.2f}% | #L={g['mean_n_latent_forward']:.2f} | KV={g['mean_kv_tokens']:.1f} tok / {g['mean_kv_kb']:.1f} KB | Lat(batch)={g['ms_per_sample']:.1f} ms/ex",
         f"GSM8K Trace Steps  : TF Step={_pct(tf.get('step_exact_accuracy'))} | FR Step={_pct(fr.get('step_exact_accuracy'))} | StepFullDecod={_pct(dec.get('full_step_decodability'))} | ProbAllSteps={_pct(dec.get('problem_full_step_decodability'))} | ValidStep={_pct(dec.get('valid_step_rate'))}",
         f"Stop-Horizon (#L)  : Exact={sh['exact_rate']*100:.2f}% ({sh['exact_count']}/{sh['n']}, E2E={_pct(sh['exact_e2e_acc'])}) | Early={sh['early_rate']*100:.2f}% ({sh['early_count']}, E2E={_pct(sh['early_e2e_acc'])}) | Late={sh['late_rate']*100:.2f}% ({sh['late_count']}, E2E={_pct(sh['late_e2e_acc'])}) | Cap={sh['hit_max_cap_rate']*100:.2f}% | mean_abs_delta={sh['mean_abs_delta']:.2f}",
-        f"OOD Math E2E Ans   : SVAMP={ood['svamp']['answer_accuracy']*100:.2f}% | GSM-Hard={ood['gsm_hard']['answer_accuracy']*100:.2f}% | MultiArith={ood['multiarith']['answer_accuracy']*100:.2f}%",
+        f"OOD Math E2E Ans   : SVAMP={ood['svamp']['answer_accuracy']*100:.2f}% | GSM-Hard={ood['gsm_hard']['answer_accuracy']*100:.2f}% | MultiArith={ood['multiarith']['answer_accuracy']*100:.2f}%{gsm_sym_seg}",
     ]
     if eff:
         lines.append(
@@ -334,6 +339,7 @@ def build_argparser():
     p.add_argument("--log-every", type=int, default=50)
     p.add_argument("--no-grad-ckpt", action="store_true")
     p.add_argument("--skip-bs1", action="store_true")
+    p.add_argument("--gsm-symbolic-path", default=None, help="Optional local GSM-Symbolic main/test.jsonl path")
     p.add_argument("--out-json", default="outputs/route_b_sched_stop_s0.json")
     p.add_argument("--out-txt", default="outputs/route_b_sched_stop_s0.txt")
     return p
@@ -542,6 +548,15 @@ def main(argv=None):
             batch_size=args.eval_batch_size,
             max_n_latent_forward=max_lat_fwd,
         )
+    try:
+        ood_res["gsm_symbolic"] = evaluate_codec_colar_gen(
+            model,
+            load_optional_gsm_symbolic(local_path=args.gsm_symbolic_path),
+            batch_size=args.eval_batch_size,
+            max_n_latent_forward=max_lat_fwd,
+        )
+    except Exception as e:
+        print(f"Warning: GSM-Symbolic evaluation skipped due to {e}")
     _atomic_write_text(out_dir / "metrics_ood.json", json.dumps(ood_res, indent=2))
 
     eff_bs1: Dict[str, object] = {}

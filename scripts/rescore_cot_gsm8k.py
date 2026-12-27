@@ -13,7 +13,7 @@ from typing import Dict, List
 import torch
 
 from dlm.data.gsm8k_aug import load_gsm8k_aug_splits
-from dlm.data.ood_math import load_ood_math_split
+from dlm.data.ood_math import load_ood_math_split, load_optional_gsm_symbolic
 from dlm.train.train_llm_baseline import evaluate_split
 
 
@@ -33,6 +33,7 @@ def main() -> None:
     p.add_argument("--batch-size", type=int, default=32)
     p.add_argument("--max-new-tokens", type=int, default=160)
     p.add_argument("--dtype", choices=["bf16", "fp16", "fp32"], default="bf16")
+    p.add_argument("--gsm-symbolic-path", default=None, help="Optional local GSM-Symbolic main/test.jsonl path")
     args = p.parse_args()
 
     from peft import PeftModel
@@ -49,6 +50,10 @@ def main() -> None:
         tok.pad_token = tok.eos_token
 
     ood_splits = {ds: load_ood_math_split(ds) for ds in ("svamp", "gsm_hard", "multiarith")}
+    try:
+        ood_splits["gsm_symbolic"] = load_optional_gsm_symbolic(local_path=args.gsm_symbolic_path)
+    except Exception as e:
+        print(f"Warning: GSM-Symbolic evaluation skipped due to {e}", flush=True)
     all_summary: Dict[str, Dict[str, object]] = {"dtype": args.dtype, "model_name": args.model_name, "runs": {}}
 
     for run_dir_str in args.run_dirs:
@@ -99,12 +104,17 @@ def main() -> None:
         (run_out / "metrics_fixed.json").write_text(json.dumps(res, indent=2))
         all_summary["runs"][run_dir.name] = res
 
+        gsm_sym_seg = (
+            f" | GSM-Sym={ood_res['gsm_symbolic']['answer_accuracy']*100:.2f}%"
+            if "gsm_symbolic" in ood_res
+            else ""
+        )
         print(
             f"[{run_dir.name} s{seed}] val={res['validation']['answer_accuracy']*100:.2f}% | "
             f"test={res['test']['answer_accuracy']*100:.2f}% | "
             f"SVAMP={ood_res['svamp']['answer_accuracy']*100:.2f}% | "
             f"GSM-Hard={ood_res['gsm_hard']['answer_accuracy']*100:.2f}% | "
-            f"MA={ood_res['multiarith']['answer_accuracy']*100:.2f}%",
+            f"MA={ood_res['multiarith']['answer_accuracy']*100:.2f}%{gsm_sym_seg}",
             flush=True,
         )
         del model, base

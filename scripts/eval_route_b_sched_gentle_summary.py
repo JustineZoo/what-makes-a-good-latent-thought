@@ -66,6 +66,11 @@ def _format_row(label: str, blk: Dict[str, object]) -> str:
     svamp = _pct(ood.get("svamp", {}).get("answer_accuracy")) if ood else "N/A"
     ghard = _pct(ood.get("gsm_hard", {}).get("answer_accuracy")) if ood else "N/A"
     marith = _pct(ood.get("multiarith", {}).get("answer_accuracy")) if ood else "N/A"
+    gsym_seg = (
+        f" | GSM-Symbolic={_pct(ood.get('gsm_symbolic', {}).get('answer_accuracy'))}"
+        if ood and "gsm_symbolic" in ood
+        else ""
+    )
     return (
         f"{label}\n"
         f"  GSM8K Test : E2E={_pct(g.get('answer_accuracy'))} | TF={_pct(tf.get('step_exact_accuracy'))} | "
@@ -76,7 +81,7 @@ def _format_row(label: str, blk: Dict[str, object]) -> str:
         f"Early={_pct(sh.get('early_rate'))} (E2E={_pct(sh.get('early_e2e_acc'))}) | "
         f"Late={_pct(sh.get('late_rate'))} (E2E={_pct(sh.get('late_e2e_acc'))}) | "
         f"MAE(|dL|)={sh.get('mean_abs_delta', 0.0):.2f}\n"
-        f"  OOD E2E    : SVAMP={svamp} | GSM-Hard={ghard} | MultiArith={marith}"
+        f"  OOD E2E    : SVAMP={svamp} | GSM-Hard={ghard} | MultiArith={marith}{gsym_seg}"
     )
 
 

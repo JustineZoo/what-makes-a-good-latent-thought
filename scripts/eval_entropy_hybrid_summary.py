@@ -68,10 +68,15 @@ def main():
             )
         if blk.get("ood"):
             ood = blk["ood"]
+            gsym_seg = (
+                f" | GSM-Symbolic={ood['gsm_symbolic']['answer_accuracy']*100:.2f}%"
+                if "gsm_symbolic" in ood
+                else ""
+            )
             lines.append(
                 f"{tag} OOD Math E2E  : SVAMP={ood['svamp']['answer_accuracy']*100:.2f}% | "
                 f"GSM-Hard={ood['gsm_hard']['answer_accuracy']*100:.2f}% | "
-                f"MultiArith={ood['multiarith']['answer_accuracy']*100:.2f}%"
+                f"MultiArith={ood['multiarith']['answer_accuracy']*100:.2f}%{gsym_seg}"
             )
         lines.append("-" * 89)
 
