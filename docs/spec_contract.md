@@ -6,7 +6,7 @@ Concise 1-page anchor for active, non-superseded project rules. Canonical full t
 - **Active (Track M — Method paper):**
   - M1 (`R=1` chunk-local two-stage, CoLaR-recipe generator): **PASSED** (`47.16%` test / `53.60%` val vs. `50%` approx target; `local_colar_gen_r1_s0`).
   - M2 (matched-latent `c ≈ 5`, `3 ep`, 7-module LoRA, 3 seeds): **PASSED** (`Route B 12/4` `35.86 ± 0.46%` vs. `CoLaR c=5` `25.57 ± 0.24%` [`+10.29 pp`] and `CoLaR c=4` `27.65 ± 0.43%` [`+8.21 pp`]; historical gate adjusted `+8.00 → +7.50` after initial `+7.96` check).
-  - M3 (10-ep GSM8K-Aug + OOD math, 15-ep ProntoQA-NL v2 & ProsQA, Llama-3.2-1B-Instruct): **IN PROGRESS** — non-CODI baselines complete (ProntoQA v2 full-A100 BF16 `bs=1` timing pending); faithful `CODI k=6` (`recipe="faithful"`, `Eff=128`) running/queued (`1153424–1153453`, `1154544–1154552`).
+  - M3 (10-ep GSM8K-Aug + OOD math, 15-ep ProntoQA-NL v2 & ProsQA, Llama-3.2-1B-Instruct): **IN PROGRESS** — non-CODI baselines complete (ProntoQA v2 full-A100 BF16 `bs=1` timing pending); faithful `CODI k=6` (`recipe="faithful"`, `Eff=128`): `1153424` (`pq2_codif_s0`) completed `50.75%` (constant `"True"`), `1154544` cancelled, remaining 20 pending (`1153425/26, 1153444–53, 1154545–52`).
 - **Parallel / Completed (Track A — Analysis fallback, reused by Track M):**
   - Unified 4-layer tied-embedding CoLaR probe (`c ∈ {1,2,3,5}`), step-count/C1/LoRA data audits, C3a synthetic mechanism controls (BBH R32K8, 25k), C1 3-seed identical-token check (`c=2, 3`).
 - **`[POST-PLAN EXTENSION]` (do NOT sync to `/home/justin/good-latent-thought`):**

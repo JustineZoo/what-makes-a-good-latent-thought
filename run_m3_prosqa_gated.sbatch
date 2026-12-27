@@ -117,7 +117,7 @@ case "$TASK" in
       --dataset "$DATASET" \
       --codec-ckpt "${CODEC_DIR}/codec_final.pt" \
       --model-name "$MODEL" --target-modules "$TARGET_MODS" \
-      --epochs "$EPOCHS" --batch-size 256 --micro-batch-size 2 --eval-batch-size 16 --max-n-latent-forward 64 \
+      --epochs "$EPOCHS" --batch-size 256 --micro-batch-size 2 --eval-batch-size "$EVAL_BS" --max-n-latent-forward 64 \
       --lr 1e-4 --seed "$SEED" --out-dir "outputs/m3_${DATASET}_rb_gen_${EPOCHS}ep_s${SEED}" \
       "${RESUME_ARGS[@]}"
     ;;
@@ -136,7 +136,7 @@ case "$TASK" in
       --dataset "$DATASET" \
       --codec-ckpt "${CODEC_DIR}/codec_final.pt" \
       --model-name "$MODEL" --target-modules "$TARGET_MODS" \
-      --epochs "$EPOCHS" --batch-size 256 --micro-batch-size 2 --eval-batch-size 16 --max-n-latent-forward 64 \
+      --epochs "$EPOCHS" --batch-size 256 --micro-batch-size 2 --eval-batch-size "$EVAL_BS" --max-n-latent-forward 64 \
       --lr 1e-4 --seed "$SEED" --out-dir "outputs/m3_${DATASET}_rap_gen_${EPOCHS}ep_s${SEED}" \
       "${RESUME_ARGS[@]}"
     ;;
@@ -144,7 +144,7 @@ case "$TASK" in
     python -m dlm.train.train_phase2_colar \
       --dataset "$DATASET" \
       --system colar --model-name "$MODEL" --c 5 --c-prime 6 --K 4 --refine-steps 4 \
-      --epochs "$EPOCHS" --batch-size 256 --micro-batch-size 2 --eval-batch-size 16 \
+      --epochs "$EPOCHS" --batch-size 256 --micro-batch-size 2 --eval-batch-size "$EVAL_BS" \
       --lr 1e-4 --seed "$SEED" --target-modules "$TARGET_MODS" \
       --out-dir "outputs/m3_${DATASET}_colar7_${EPOCHS}ep_s${SEED}" \
       "${RESUME_ARGS[@]}"
@@ -153,7 +153,7 @@ case "$TASK" in
     python -m dlm.train.train_phase2_colar \
       --dataset "$DATASET" \
       --system colar_compute_aware --model-name "$MODEL" --c 5 --chunk-strategy compute_aware --c-expr 12 --c-res 4 --max-cot-len 160 \
-      --epochs "$EPOCHS" --batch-size 256 --micro-batch-size 2 --eval-batch-size 16 \
+      --epochs "$EPOCHS" --batch-size 256 --micro-batch-size 2 --eval-batch-size "$EVAL_BS" \
       --lr 1e-4 --seed "$SEED" --target-modules "$TARGET_MODS" \
       --out-dir "outputs/m3_${DATASET}_colar_ca_b12_4_${EPOCHS}ep_s${SEED}" \
       "${RESUME_ARGS[@]}"

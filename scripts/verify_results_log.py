@@ -37,10 +37,24 @@ CANONICAL_SPLITS: Tuple[Tuple[str, Tuple[str, ...]], ...] = (
 )
 ANON_RE = re.compile(
     r"justin|/home/|/scratch/|/lustre/|/share/|aida|cac\.cornell|cornell|allaccess|sbatch|slurm|"
-    r"c00[0-9]{2}|gpu-[0-9a-f-]+|results_log|what-makes-a-good-latent-thought|yingheng|"
+    r"c00[0-9]{2}|gpu-[0-9a-f-]+|results_log|what-makes-a-good-latent-thought|yingheng|isjakewong|"
     r"@[a-z0-9.-]+\.(?:edu|com)|\b1[0-9]{6}\b",
     re.IGNORECASE,
 )
+KNOWN_TRACEBACK_JOBS = frozenset({"1154743", "1154745", "1145621", "1145622"})
+TERMINAL_NON_PENDING_STATES = (
+    "CANCELLED",
+    "FAILED",
+    "TIMEOUT",
+    "NODE_FAIL",
+    "OUT_OF_MEMORY",
+    "COMPLETED",
+    "PREEMPTED",
+    "BOOT_FAIL",
+    "DEADLINE",
+)
+PENDING_BRACKET_RE = re.compile(r"\[PENDING[^\]]*\]", re.IGNORECASE)
+BULLET_JOB_RE = re.compile(r"^\s*-\s+\*\*`(\d{7})`(?:\*\*|`)", re.MULTILINE)
 
 
 def _strip_html_comments(text: str) -> str:
@@ -196,10 +210,72 @@ def check_local_slurm_logs(active_text: str, repo_root: Path) -> Tuple[List[str]
         err_p = outs[0].with_suffix(".err")
         if err_p.exists():
             err_txt = err_p.read_text(encoding="utf-8", errors="replace")
-            # Known failed/superseded jobs explicitly documented in results_log.md (not active passes)
-            if "Traceback (most recent call last):" in err_txt and jid not in ("1154743", "1145621", "1145622"):
+            # Known failed/cancelled/superseded jobs explicitly documented in results_log.md (not active passes)
+            if "Traceback (most recent call last):" in err_txt and jid not in KNOWN_TRACEBACK_JOBS:
                 errs.append(f"[slurm-err] {err_p.name} contains uncaught Traceback")
     return errs, checked, missing
+
+
+def check_shell_lf_endings(repo_root: Path) -> List[str]:
+    errs: List[str] = []
+    for pat in ("*.sbatch", "*.sh"):
+        for p in sorted(repo_root.glob(pat)):
+            if p.is_file() and b"\r\n" in p.read_bytes():
+                errs.append(f"[crlf] {p.name} contains CRLF line endings (convert to Unix LF)")
+    return errs
+
+
+def _extract_pending_jids(active_text: str) -> List[Tuple[int, str]]:
+    """Collect (lineno, jobid) pairs explicitly tagged PENDING in active results_log.md."""
+    no_comments = _strip_html_comments(active_text)
+    found: List[Tuple[int, str]] = []
+    for lineno, line in enumerate(no_comments.splitlines(), 1):
+        for bm in PENDING_BRACKET_RE.finditer(line):
+            for clause in bm.group(0).split(";"):
+                cl = clause.lower()
+                if any(tok in cl for tok in ("excluded from", "legacy", "quarantined", "cancelled", "completed", "superseded")):
+                    continue
+                for jm in JOBID_RE.finditer(clause):
+                    found.append((lineno, jm.group(1)))
+        b = BULLET_JOB_RE.match(line)
+        if b and re.search(r"(?:\*\*`?|`)\s*PENDING\b", line):
+            low = line.lower()
+            if not any(tok in low for tok in ("cancelled", "completed", "failed", "superseded")):
+                found.append((lineno, b.group(1)))
+    return found
+
+
+def query_sacct_states(jids: List[str]) -> dict[str, str]:
+    if not jids:
+        return {}
+    res = subprocess.run(
+        ["sacct", "-j", ",".join(sorted(set(jids))), "-X", "-n", "-P", "--format=JobID,State"],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    states: dict[str, str] = {}
+    for line in res.stdout.splitlines():
+        if "|" not in line:
+            continue
+        jid_raw, st_raw = line.split("|", 1)
+        base_jid = jid_raw.strip().split(".", 1)[0]
+        if base_jid:
+            states[base_jid] = st_raw.strip().split()[0].upper()
+    return states
+
+
+def check_sacct_states(active_text: str, states: dict[str, str]) -> List[str]:
+    errs: List[str] = []
+    seen = set()
+    for lineno, jid in _extract_pending_jids(active_text):
+        st = states.get(jid, "").upper()
+        if not st or (lineno, jid) in seen:
+            continue
+        seen.add((lineno, jid))
+        if any(st.startswith(term) for term in TERMINAL_NON_PENDING_STATES):
+            errs.append(f"[sacct-stale] L{lineno}: JobID {jid} marked PENDING in results_log.md but sacct state is {st}")
+    return errs
 
 
 def check_checkpoint_sha256(repo_root: Path) -> Tuple[List[str], str]:
@@ -257,6 +333,8 @@ def main(argv: List[str] | None = None) -> int:
     ap.add_argument("--log", default="results_log.md", help="Path to results_log.md")
     ap.add_argument("--staged", action="store_true", help="Read staged git index copy of --log")
     ap.add_argument("--require-local-outputs", action="store_true", help="Fail if any outputs/* file is absent locally")
+    ap.add_argument("--pre-run", action="store_true", help="Run pre-submission checks (incl. Unix LF on *.sbatch/*.sh)")
+    ap.add_argument("--check-sacct", action="store_true", help="Query sacct and fail if cancelled/failed/completed jobs are marked PENDING")
     ap.add_argument("--check-public-repo", default=None, help="Run case-insensitive anonymization scan on public repo path")
     ap.add_argument("--strict-anon", action="store_true", help="Treat anonymization hits as errors")
     args = ap.parse_args(argv)
@@ -283,6 +361,25 @@ def main(argv: List[str] | None = None) -> int:
 
     slurm_errs, slurm_checked, slurm_missing = check_local_slurm_logs(active_text, repo_root)
     errors.extend(slurm_errs)
+    if slurm_missing > 0:
+        warnings.append(
+            f"[slurm-absent] {slurm_missing}/{slurm_checked + slurm_missing} referenced JobIDs lack local logs/*<jid>*.out"
+        )
+
+    if args.pre_run:
+        errors.extend(check_shell_lf_endings(repo_root))
+
+    sacct_status = "skipped"
+    if args.check_sacct:
+        pending_jids = sorted({jid for _, jid in _extract_pending_jids(active_text)})
+        try:
+            states = query_sacct_states(pending_jids)
+            sacct_errs = check_sacct_states(active_text, states)
+            errors.extend(sacct_errs)
+            sacct_status = f"checked={len(pending_jids)}, stale={len(sacct_errs)}"
+        except Exception as exc:
+            errors.append(f"[sacct] failed to query sacct: {exc}")
+            sacct_status = "error"
 
     sha_errs, sha_status = check_checkpoint_sha256(repo_root)
     errors.extend(sha_errs)
@@ -301,6 +398,7 @@ def main(argv: List[str] | None = None) -> int:
         f"[verify_results_log] active_lines={len(active_text.splitlines())} "
         f"legacy_lines={len(legacy_text.splitlines())} "
         f"slurm_checked={slurm_checked} slurm_absent={slurm_missing} "
+        f"sacct=({sacct_status}) "
         f"sha256={sha_status} warnings={len(warnings)} errors={len(errors)}"
     )
     for w in warnings[:25]:

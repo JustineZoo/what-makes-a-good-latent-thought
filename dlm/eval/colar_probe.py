@@ -244,7 +244,11 @@ def truncate_at_first_eos(
 
 
 def has_trailing_junk(text: str) -> bool:
-    """Detect common unmasked-probe tail gibberish markers in decoded math/logic traces."""
+    """Detect math-marker-only tail gibberish (`<< <<`, `0000000`, `>>7`, `>>+`).
+
+    Does not detect natural-language / logic-prose repetition; keep semantics
+    fixed for comparability across saved probe JSON artifacts.
+    """
     return any(tok in text for tok in ("<< <<", "0000000", ">>7", ">>+"))
 
 
