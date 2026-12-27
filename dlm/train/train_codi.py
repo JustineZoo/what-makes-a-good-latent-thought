@@ -34,6 +34,23 @@ from dlm.train.train_phase2_colar import CoLaRQSADataset, collate_qsa
 from dlm.train.train_phase2_token_mtp import compute_kv_cache_kb
 
 
+def should_stop_for_time_budget(
+    wall_elapsed_sec: float,
+    max_run_minutes: float,
+    max_epoch_sec: float,
+    safety_factor: float = 1.15,
+) -> Tuple[bool, str, float]:
+    """Return `(stop, reason, remaining_sec)` for epoch-boundary slicing with next-epoch projection."""
+    if max_run_minutes <= 0.0:
+        return False, "", float("inf")
+    remaining_sec = float(max_run_minutes) * 60.0 - float(wall_elapsed_sec)
+    if remaining_sec <= 0.0:
+        return True, "budget_reached", remaining_sec
+    if max_epoch_sec > 0.0 and remaining_sec < float(safety_factor) * float(max_epoch_sec):
+        return True, "projected_next_epoch", remaining_sec
+    return False, "", remaining_sec
+
+
 def format_codi_startup_banner(
     args: argparse.Namespace,
     resolved_cfg: Mapping[str, Any],
@@ -511,6 +528,8 @@ def main(argv=None):
         print(f"[resume] {out_dir}/summary.txt already exists; skipping completed run.")
         return
     wall_t0 = time.time()
+    wall_mono_t0 = time.monotonic()
+    max_epoch_sec = 0.0
 
     build_kw = codi_build_kwargs_from_cfg(resolved_cfg)
     model = build_codi_model(
@@ -575,6 +594,7 @@ def main(argv=None):
     print(format_codi_startup_banner(args, resolved_cfg, total_updates, eff_bs, amp_dtype, device), flush=True)
 
     for epoch in range(start_epoch, args.epochs + 1):
+        epoch_t0 = time.monotonic()
         for micro_idx, batch in enumerate(loader, start=1):
             # Historical key name `tokens_seen` kept for resume_latest.pt compatibility; counts examples seen.
             tokens_seen += len(batch["question"])
@@ -660,9 +680,22 @@ def main(argv=None):
                     "best_val_epoch": best_val_epoch,
                 },
             )
-            if epoch < args.epochs and time_budget_exceeded(wall_t0, args.max_run_minutes):
-                print(f"[resume] Time budget {args.max_run_minutes}m reached after epoch {epoch}; exiting 0 for next slice.", flush=True)
-                return
+            max_epoch_sec = max(max_epoch_sec, time.monotonic() - epoch_t0)
+            if epoch < args.epochs and args.max_run_minutes > 0:
+                stop_for_budget, stop_reason, remaining_sec = should_stop_for_time_budget(
+                    time.monotonic() - wall_mono_t0,
+                    args.max_run_minutes,
+                    max_epoch_sec,
+                )
+                if time_budget_exceeded(wall_t0, args.max_run_minutes) or stop_for_budget:
+                    print(
+                        f"[resume] Time budget stop ({stop_reason or 'budget_reached'}): "
+                        f"max_run_minutes={args.max_run_minutes}m, remaining={remaining_sec/60:.1f}m, "
+                        f"max_epoch={max_epoch_sec/60:.1f}m, threshold={1.15*max_epoch_sec/60:.1f}m "
+                        f"after epoch {epoch}; exiting 0 for next slice.",
+                        flush=True,
+                    )
+                    return
 
     (out_dir / "epoch_history.json").write_text(json.dumps(epoch_history, indent=2))
     torch.save(

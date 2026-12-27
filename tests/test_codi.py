@@ -443,3 +443,37 @@ def test_codi_best_val_atomic_resume_and_banner(tmp_path):
     assert "Device: cpu" in banner
     assert "dtype=torch.float32" in banner
     assert "Namespace(" in banner and "seed=1" in banner and "recipe='faithful'" in banner and "epochs=10" in banner
+
+
+def test_codi_projected_next_epoch_time_budget_guard():
+    from dlm.train.train_codi import should_stop_for_time_budget
+
+    # (a) Exits cleanly after epoch 1 when remaining_sec < 1.15 * max_epoch_sec (even while remaining_sec > 0)
+    # Example: 780m budget, epoch 1 took 516m -> remaining=264m < 1.15*516=593.4m
+    stop, reason, rem = should_stop_for_time_budget(
+        wall_elapsed_sec=516.0 * 60.0,
+        max_run_minutes=780.0,
+        max_epoch_sec=516.0 * 60.0,
+    )
+    assert stop is True and reason == "projected_next_epoch" and rem > 0.0
+
+    # (b) Continues into epoch 2 when remaining_sec >= 1.15 * max_epoch_sec (exact boundary and strictly above)
+    stop_eq, reason_eq, rem_eq = should_stop_for_time_budget(
+        wall_elapsed_sec=600.0,
+        max_run_minutes=19.2,  # 1152s -> remaining = 552s == 1.15 * 480s
+        max_epoch_sec=480.0,
+    )
+    assert stop_eq is False and reason_eq == "" and abs(rem_eq - 552.0) < 1e-6
+
+    stop_hi, reason_hi, rem_hi = should_stop_for_time_budget(
+        wall_elapsed_sec=517.0 * 60.0,
+        max_run_minutes=1200.0,  # 20h budget -> remaining=683m >= 1.15*517=594.55m
+        max_epoch_sec=517.0 * 60.0,
+    )
+    assert stop_hi is False and reason_hi == "" and rem_hi > 0.0
+
+    # Edge cases: exhausted budget, disabled budget, zero observed epoch time
+    stop_zero, reason_zero, rem_zero = should_stop_for_time_budget(600.0, 10.0, 100.0)
+    assert stop_zero is True and reason_zero == "budget_reached" and rem_zero == 0.0
+    assert should_stop_for_time_budget(9999.0, 0.0, 100.0)[0] is False
+    assert should_stop_for_time_budget(100.0, 10.0, 0.0)[0] is False
