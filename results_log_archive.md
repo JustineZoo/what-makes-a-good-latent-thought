@@ -583,3 +583,26 @@ Superseded when `results_log.md` active sections (`L1–L481`) were swept for st
 | ProsQA (`n=500`) | `CoLaR + CA 12/4` (3 seeds `s0..s2`) | 95.60 ± 1.06% (94.80, 96.80, 95.20) | 98.45% | **94.99%** | 69.63% | 69.01% / 2.73 ± 0.23% / 92.11% | 8.71 | 11162.4 KB | — / 446.6 |
 
 *(Per-seed pre-EOS `ProbAllSteps`: `pq2_colar7=[6.62, 11.62, 7.38]`, `psq_colar7=[1.60, 1.60, 2.60]`, `psq_ca=[2.60, 3.00, 2.60]`, `pq2_ca=[28.25, 19.88, 17.75]`.)*
+
+---
+
+## §10. Superseded ProntoQA v2 `4k` Provisional EOS & Table 8 Pre-EOS `CoLaR+CA` Rows (Replaced 2026-12-27 by `1157557`/`1159954` & `1157556`/`1159955`)
+
+*Reason for supersession: Completed full 3/3-seed `8k`-step EOS probes on `ProntoQA-NL v2` (`1157557` + `1159954`, `V100 FP16 backbone / FP32 probe`, `constant AdamW lr=3e-4`, closing the `4k` `loss=0.0290` undertraining gap on `CoLaR+CA`: `Ceil 85.27% → 94.94%`, `ProbAll 21.46% → 41.04%`; `CoLaR c=5`: `Ceil 95.35% → 97.61%`, `ProbAll 19.38% → 36.75%`) and full 3/3-seed `20k`-step EOS probes on 10-epoch GSM8K-Aug `CoLaR+CA 12/4` (`1157556` + `1159955`, `V100 FP16 backbone / FP32 probe`: `Ceil 85.17% → 90.03%`, `ProbAll 0.15% → 2.40%`). Earlier `probe_decomposition*.json` files remain untouched on disk.*
+
+### Table 7 — Superseded `4k` Provisional ProntoQA v2 EOS Rows (`1156756`)
+
+| Dataset | System | Test E2E Ans | Recon Ceiling | TF Step | FR Step | Decodability (`StepFull / ProbAllSteps / Valid`) | `#L` | KV Cache (`bs=1` / V100 batch `[PENDING: A100 BF16 bs=1]` for ProntoQA v2) | Lat (V100 Batch / Matched `bs=1`, ms/ex) |
+| :--- | :--- | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: |
+| ProntoQA v2 (`n=800`, clean) | `CoLaR c=5` (`7-mod`, 3 seeds `s0..s2`, EOS probe `[4k provisional — 8k completed in 1157557; held pending lock decision]`) `[PARTIAL]` | 99.58 ± 0.26% (99.38, 99.88, 99.50) | 95.35% | 90.84 ± 0.31% | 75.35 ± 5.17% | 75.35% / **19.38 ± 6.25%** / 96.78% | 17.03 ± 0.06 | 7424.4 KB (batch) | 75.7 / `[PENDING: A100 BF16 bs=1]` |
+| ProntoQA v2 (`n=800`, clean) | `CoLaR + CA 12/4` (3 seeds `s0..s2`, EOS probe* `[4k provisional — 8k completed in 1157557; held pending lock decision]`) `[PARTIAL]` | 99.08 ± 0.69% (99.12, 98.38, 99.75) | 85.27%* | 82.23 ± 2.03% | 73.29 ± 4.43% | 73.29% / **21.46 ± 5.74%** / 94.92% | 14.51 ± 0.04 | 7344.0 KB (batch) | 74.8 / `[PENDING: A100 BF16 bs=1]` |
+
+*(Per-seed `4k` EOS `ProbAllSteps`: `pq2_colar7=[13.00, 25.50, 19.62]` [`ddof=0: 5.11%`], `pq2_ca=[27.75, 16.50, 20.12]` [`ddof=0: 4.69%`].)*
+
+### Table 8 — Superseded Pre-EOS 10-Epoch GSM8K-Aug `CoLaR + CA 12/4` Row
+
+| System | Seeds | GSM8K Test | `#L` | Probe `TF / FR` | `StepFullDecod / ProbAllSteps / ValidStep` | `bs=1` Lat (ms/ex) / KV Cache | SVAMP (`n=300`) | GSM-Hard (`n=1,319`, `1156580`, `New%` / `Dec%`*) | MultiArith (`n=180`) |
+| :--- | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: |
+| `CoLaR + CA 12/4` `[CERTIFIED]` (pre-EOS probe; `1139440 A100 bs=1`) | 3 (`s0..s2`) | 39.93 ± 0.31% (40.26, 39.65, 39.88) | 6.32 | 73.48% / 42.06% | 14.02% / 0.15% / 26.89% | 256.7 / 2621.1 KB | 54.56 ± 1.64% | 8.90 ± 0.29% (`8.57, 9.10, 9.02`) | 94.26 ± 2.63% (93.33, 97.22, 92.22) |
+
+*(Per-seed pre-EOS `probe_decomposition.json` metrics: `Ceil=85.17%`, `R_ProbAll=4.62%`, `R_Val=41.72%`, `FR StepFull=[14.22, 13.80, 14.04]%` [`ddof=1: 0.21%`], `FR ProbAll=[0.08, 0.30, 0.08]%` [`ddof=1: 0.13%, ddof=0: 0.11%`], `FR Valid=[26.99, 26.57, 27.09]%` [`ddof=1: 0.28%`], `ratio(R/FR)=1.059/1.183×`.)*
