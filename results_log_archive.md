@@ -606,3 +606,46 @@ Superseded when `results_log.md` active sections (`L1–L481`) were swept for st
 | `CoLaR + CA 12/4` `[CERTIFIED]` (pre-EOS probe; `1139440 A100 bs=1`) | 3 (`s0..s2`) | 39.93 ± 0.31% (40.26, 39.65, 39.88) | 6.32 | 73.48% / 42.06% | 14.02% / 0.15% / 26.89% | 256.7 / 2621.1 KB | 54.56 ± 1.64% | 8.90 ± 0.29% (`8.57, 9.10, 9.02`) | 94.26 ± 2.63% (93.33, 97.22, 92.22) |
 
 *(Per-seed pre-EOS `probe_decomposition.json` metrics: `Ceil=85.17%`, `R_ProbAll=4.62%`, `R_Val=41.72%`, `FR StepFull=[14.22, 13.80, 14.04]%` [`ddof=1: 0.21%`], `FR ProbAll=[0.08, 0.30, 0.08]%` [`ddof=1: 0.13%, ddof=0: 0.11%`], `FR Valid=[26.99, 26.57, 27.09]%` [`ddof=1: 0.28%`], `ratio(R/FR)=1.059/1.183×`.)*
+
+---
+
+## §11. Superseded Table 8 Pre-EOS `CoLaR c=5` & `CoLaR c=4` Rows and Unverified `srun` Diagnostic Notes (Replaced 2026-12-27 by `1159956`, `1159957`, & `1160064`)
+
+*Reason for supersession: Completed full 3/3-seed `20k`-step EOS-supervised 4L probes (`--probe-eos-stop`, `fixed_out_len=192`, `constant AdamW lr=3e-4`, `V100 FP16 backbone / FP32 probe`) on 10-epoch GSM8K-Aug `CoLaR c=5` (`1159956`, `c0013`, `00:38:28`: `Ceil 74.01% → 87.21%`, `ProbAll 1.44% → 5.10%`) and `CoLaR c=4` (`1159957`, `c0014`, `00:39:51`: `Ceil 80.71% → 92.08%`, `ProbAll 2.20% → 5.26%`), and completed disk-logged V100 reproduction `1160064` (`c0014`, `00:04:05`) of interactive `srun` diagnostics `1157543` and `1156754`. Earlier `probe_decomposition.json` files remain untouched on disk.*
+
+### Table 8 — Superseded Pre-EOS 10-Epoch GSM8K-Aug `CoLaR c=5` & `CoLaR c=4` Rows
+
+| System | Seeds | GSM8K Test | `#L` | Probe `TF / FR` | `StepFullDecod / ProbAllSteps / ValidStep` | `bs=1` Lat (ms/ex) / KV Cache | SVAMP (`n=300`) | GSM-Hard (`n=1,319`, `1156580`, `New%` / `Dec%`*) | MultiArith (`n=180`) |
+| :--- | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: |
+| `CoLaR c=5` `[PARTIAL]` (`V100` train; pre-EOS probe — `1159956` `COMPLETED 0:0`, awaiting merge; `1139440 A100 bs=1`) | 3 (`s0..s2`) | 33.74 ± 0.50% (34.27, 33.66, 33.28) | 5.75 | 54.37% / 36.31% | 14.23% / 1.44% / 27.92% | 256.9 / 2602.6 KB | 51.44 ± 0.51% | 7.73 ± 0.27% (`8.04, 7.51, 7.66`) | 86.67 ± 3.09% (89.44, 87.22, 83.33) |
+| `CoLaR c=4` `[PARTIAL]` (pre-EOS probe — `1159957` `COMPLETED 0:0`, awaiting merge; `1139440 A100 bs=1`) | 3 (`s0..s2`) | 35.10 ± 0.72% (34.27, 35.56, 35.48) | 6.77 | 63.93% / 39.03% | 14.04% / 2.20% / 29.88% | 271.7 / 2638.4 KB | 53.00 ± 2.85% (50.00, 55.67, 53.33) | 8.29 ± 0.23% (`8.04, 8.34, 8.49`) | 94.81 ± 1.79% |
+
+*(Per-seed pre-EOS `probe_decomposition.json` metrics: `c=5`: `Ceil=[74.01, 74.01, 74.01]%`, `R_ProbAll=[13.72, 13.72, 13.72]%`, `TF=[54.07, 55.13, 53.93]%` [`ddof=1: 0.65%`], `FR=[36.35, 36.39, 36.18]%` [`ddof=1: 0.11%`], `StepFull=[14.20, 13.90, 14.60]%` [`ddof=1: 0.35%`], `ProbAll=[1.59, 1.36, 1.36]%` [`ddof=1: 0.13%, ddof=0: 0.11%`], `Valid=[27.62, 27.65, 28.51]%` [`ddof=1: 0.51%`]; `c=4`: `Ceil=[80.71, 80.71, 80.71]%`, `R_ProbAll=[14.86, 14.78, 14.78]%`, `TF=[63.94, 64.20, 63.66]%` [`ddof=1: 0.27%`], `FR=[38.49, 38.92, 39.69]%` [`ddof=1: 0.61%`], `StepFull=[13.22, 14.15, 14.76]%` [`ddof=1: 0.78%`], `ProbAll=[2.27, 1.97, 2.35]%` [`ddof=1: 0.20%, ddof=0: 0.16%`], `Valid=[29.25, 29.82, 30.58]%` [`ddof=1: 0.67%`].)*
+
+### Unverified Interactive `srun` Notes (`1157543`, `1156754`) — Discrepancies Caught by `1160064`
+
+- **`1157543` (verbatim prior quote):** `ckpt_step_355.pt pre-spike ep 5 gave Gold-CoT Teacher 394/800 = 49.25% [800/800 False], FR Teacher n=200: 103/200 = 51.50% [199 False, 1 other], Student n=200: 52.00% [constant False]; codi_final.pt post-spike ep 15 gave Gold-CoT Teacher 406/800 = 50.75% [800/800 True], FR Teacher n=200: 96/200 = 48.00% [200/200 True, repetitive/degraded proofs], Student n=200: 48.00% [constant True].` *(Logged `1160064` `V100 FP16` matched everything except ep-5 `FRTea`: `104/200 = 52.00% {'False': 200}` vs. `103/200` `199 False, 1 other`.)*
+- **`1156754` (verbatim prior quote):** `new_TF_EOS == new_TF_GL == 82.81%, max |gold_comp - gold_comp_a| = 0.0; loss=0.0005 probe overfit gold_comp, amplifying off-manifold tf_comp shift (cos=0.7050, L2=0.0667, mean_CE 0.0931 -> 0.4124), 117 old>new vs 23 new>old.` *(Logged `1160064` `V100 FP16/FP32` confirmed `max_abs_gold_comp_diff=0.0`, `old_CE=0.0931 → eos_CE=0.4132`, `TF_EOS == TF_GL == 84.00%`, `old_gt_new=117, new_gt_old=23`, but measured **`gold_vs_tf_cos_mean=0.9742, gold_vs_tf_l2_mean=0.0930`** — correcting the unverified `cos=0.7050, L2=0.0667` figure.)*
+
+---
+
+## §12. Superseded Pre-Fix `No-CoT SFT` `SVAMP`/`MultiArith` & Pre-Decimal `sched_*` `GSM-Hard` Values (Replaced 2026-12-27 by `1160062`)
+
+*Reason for supersession: `1160062` (`v100_rescores`, `c0014`, `V100 FP16`, `COMPLETED 0:0`, `00:07:14`) rescored `M3 No-CoT SFT` `s0..s2` on `SVAMP` (`n=300`) and `MultiArith` (`n=180`) with fixed `_FINAL_HASH_RE` (`F!=D=0` across all 6), and rescored `[POST-PLAN EXTENSION]` `sched_*` 1-ep pilots on exact-`Decimal` `GSM-Hard` (`n=1,319`, `F!=D=0` across all 3).*
+
+- **`No-CoT SFT` old `SVAMP` / `MultiArith` (`metrics_ood.json`):** `SVAMP` **`43.56 ± 1.17%`** (`ddof=1`; `[42.33, 43.67, 44.67]%`, `ddof=0: 0.96%`); `MultiArith` **`57.78 ± 2.55%`** (`ddof=1`; `[60.56, 57.22, 55.56]%`, `ddof=0: 2.08%`). Replaced by `1160062`: `SVAMP 43.44 ± 1.35%` (`s0: 127→126/300`), `MultiArith 57.59 ± 2.25%` (`s0: 109→108/180`).
+- **`sched_*` old `GSM-Hard` (`metrics_ood.json`, `[POST-PLAN EXTENSION]`):** `sched_stop_rb_s0`: `9.40%` (`0.094011` → **`9.63%`** `127/1,319`, `+0.23 pp`); `sched_ss035_sw10_rb_s0`: `9.25%` (unchanged `122/1,319`); `sched_ss035_sw13_rb_s0`: `9.33%` (unchanged `123/1,319`).
+
+---
+
+## §13. Superseded Pre-EOS Table 6 `M2 CoLaR` / `CoLaR+CA` Rows (Replaced 2026-12-27 by `1160061`)
+
+*Reason for supersession: `1160061` (`m2_eos_20k`, `c0013`, `V100 FP16 backbone / FP32 probe`, `COMPLETED 0:0`, `00:22:30`) evaluated all `9/9` 3-epoch `M2` `CoLaR`-family checkpoints reusing the cached `20k`-step EOS-supervised 4L probes (`outputs/phase2_probes_v2/probe_*_s20000_nl4_09a3e243_eos.pt`, matching Table 8's harness `1157556`/`1159955`/`1159956`/`1159957`). Earlier `probe_decomposition.json` files remain untouched on disk.*
+
+| System | GSM8K Val E2E | GSM8K Test E2E | Recon Ceiling | TF Step | FR Step | Decodability (`StepFull / ProbAllSteps / Valid`) | `#L` | KV Cache | Lat (Batch / `bs=1`, ms/ex) | SVAMP | GSM-Hard (`1156580`, `F!=D=0`) | MultiArith |
+| :--- | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: | :-: |
+| `CoLaR c=5` (`7-mod`, 3 seeds `s0..s2`, `1095065 c0011/12 V100`) `[CERTIFIED]` | 28.67% | **25.57 ± 0.24%** (25.40, 25.47, 25.85) | 74.01 ± 0.00% | 49.71 ± 0.77% | 31.31 ± 0.34% | 10.75 ± 0.24% / **1.04 ± 0.19%** / 22.06 ± 0.59% | 5.80 | 2602.8 KB (81.3 tok) | — / 303.7 | 46.00 ± 0.88% | 5.53 ± 0.35% | 83.15 ± 1.16% |
+| `CoLaR c=4` (`7-mod`, 3 seeds `s0..s2`, `1099048 c0020 A100, 1099050/1 c0013 V100`) `[CERTIFIED]` | 30.80 ± 1.31% | **27.65 ± 0.43%** (27.29, 28.13, 27.52) | 80.71 ± 0.00% | 60.94 ± 1.21% | 34.64 ± 0.08% | 10.65 ± 0.25% / **1.57 ± 0.16%** / 22.50 ± 0.47% | 7.16 ± 0.29 | 2648.9 ± 9.4 KB (`bs=1`) | — / 336.5 ± 6.9 | 47.44 ± 2.78% | 6.22 ± 0.15% | 90.93 ± 1.40% |
+| `CoLaR + compute_aware 12/4` (`7-mod` mean-pool, 3 seeds `s0..s2`, `1099049 c0020 A100, 1099377 c0011 V100`) `[CERTIFIED]` | 39.07 ± 0.61% | **33.41 ± 1.31%** (33.97, 31.92, 34.34) | 85.17 ± 0.00% | 69.06 ± 2.20% | 36.82 ± 0.47% | 11.39 ± 0.31% / **0.05 ± 0.04%** / 23.16 ± 0.67% | 6.18 ± 0.07 | 2615.4 ± 2.7 KB (`bs=1`) | — / 307.9 ± 3.3 | 53.78 ± 2.69% | 7.35 ± 0.47% | 92.41 ± 1.16% |
+
+*(Per-seed pre-EOS `probe_decomposition.json` metrics: `m2_c5`: `Ceil=74.01%, R_ProbAll=13.72%, R_Val=49.55%, TF=[49.21, 50.60, 49.33]%, FR=[30.94, 31.61, 31.38]%, StepFull=[10.49, 10.95, 10.81]%, ProbAll=[1.06, 0.83, 1.21]% [ddof=0: 0.16%], ProbVal=[7.05, 6.22, 6.44]%, Valid=[22.44, 21.38, 22.36]%`; `m2_c4`: `Ceil=80.71%, R_ProbAll=14.86%, R_Val=53.13%, TF=[62.31, 60.46, 60.04]%, FR=[34.56, 34.72, 34.65]%, StepFull=[10.84, 10.74, 10.37]%, ProbAll=[1.44, 1.52, 1.74]% [ddof=0: 0.13%], ProbVal=[11.83, 10.31, 10.31]%, Valid=[22.94, 22.56, 22.01]%`; `m2_ca`: `Ceil=85.17%, R_ProbAll=4.62%, R_Val=41.72%, TF=[69.90, 66.57, 70.72]%, FR=[37.36, 36.56, 36.54]%, StepFull=[11.47, 11.05, 11.65]%, ProbAll=[0.08, 0.00, 0.08]% [ddof=0: 0.04%], ProbVal=[1.44, 2.50, 1.67]%, Valid=[23.44, 22.39, 23.63]%`.)*
