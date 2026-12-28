@@ -655,3 +655,17 @@ Superseded when `results_log.md` active sections (`L1–L481`) were swept for st
 ## §14. Failed CoLaR Upstream Parity Attempt (`1160415`, 2026-12-27)
 
 - **`1160415`** (`colar_parity`, `gpu:v100:1`, `c0014`, `QOS=normal`, **`FAILED 1:0`**, `00:00:52`, `logs/colar_parity_1160415.{out,err}`, empty `outputs/v100_audit_20261226/colar_parity_fp16/`): failed inside unmodified upstream `src/models/model_base.py:194` on `transformers 5.24.0` (`AttributeError: TokenizersBackend has no attribute batch_encode_plus`, both 1-batch `bf16-mixed` probe and `official_default_sampled_16` arm) after loading `colar_best.ckpt` (`13,631,488` trainable / `1,249,447,936` total). Patched subprocess-only `batch_encode_plus -> __call__` shim in `scripts/eval_colar_parity_v100.py` (mirror untouched; disclosed via `batch_encode_plus_shimmed` in JSON) ahead of rerun.
+
+---
+
+## §15. Failed / Superseded Rank 2c, 2d & 5 Attempts (2026-12-27)
+
+*All attempts below were superseded by clean reruns (`1160545` Rank 2c, `1160909`/`1160910` Rank 2d, `1160546`/`1160926`/`1160927` Rank 5) after targeted fixes verified by `pytest` locally and on `aida`.*
+
+- **`1160527`** (`r2c_up_pq`, `c0015`, `V100`, **`FAILED 1:0`**, `00:00:13`): `HfArgumentParser` rejected removed `--logging_dir` / `--save_safetensors` flags under `transformers 5.24.0`; removed from `run_rank2c_upstream_codi_v100.sbatch`.
+- **`1160530`** (`r2c_up_pq`, `c0014`, `V100`, **`FAILED 1:0`**, `00:00:11`): `LlamaForCausalLM.__init__()` rejected `resume_download`; popped in `scripts/rank2c_upstream_codi_launcher.py`.
+- **`1160535`** (`r2c_up_pq`, `c0014`, `V100`, **`FAILED 1:0`**, `00:00:41`): `torch.OutOfMemoryError` at `MICRO_BS=8` on 16 GB V100; reduced to `MICRO_BS=4, GRAD_ACCUM=32` (`eff_bs=128`) in `1160545`.
+- **`1160528`** (`r5_gsub_g8k`, `c0015`, `V100`, **`FAILED 1:0`**, `00:00:23`) & **`1160529`** (`r5_gsub_psq`, `c0015`, `V100`, **`FAILED 1:0`**, `00:00:05`): `KeyError: 'max_k_cap'` in `BaseCausalAdapter.__init__`; added `max_k_cap` to `MODEL_SPECS` in `scripts/rank5_grad_subspace.py`.
+- **`1160532`** (`r5_gsub_psq`, `c0014`, `V100`, **`FAILED 1:0`**, `00:13:46`) & **`1160531`** (`r5_gsub_g8k`, `c0015`, `V100`, **`CANCELLED 0:0`**, `00:15:51`): `KeyError: 'gold'` at `scripts/rank5_grad_subspace.py:806` (`cached["vecs"][sp][lt][t]` → `cached["vecs"][sp][t]`); fixed with regression test, `1160531` cancelled cleanly.
+- **`1160547`** (`r5_gsub_g8k`, `c0014`, `V100`, **`FAILED 1:0`**, `00:52:56`): `KeyError: 8` in `_run_route_b_idea2_projection` (`1/420` Idea-2 row had `t=8`, outside `t=1..6` cached gradients); fixed in `scripts/rank5_grad_subspace.py` to skip and record `skipped_t_outside_cache`, split into `1160926` (`gsm8k_route_b`) and `1160927` (`gsm8k_colar_ca gsm8k_colar_c5`).
+- **`1160889`** (`r2d_kd0`, `c0014`, `V100`, **`FAILED 1:0`**, `00:00:32`) & **`1160890`** (`r2d_lr1e4`, `c0015`, `V100`, **`FAILED 1:0`**, `00:00:44`): `torch.OutOfMemoryError` (`28 MiB` short) at `MICRO_BS=4, GradCkpt=True` on 16 GB V100; resubmitted as `1160909` / `1160910` with `MICRO_BS=2` (`eff_bs=128` unchanged).
