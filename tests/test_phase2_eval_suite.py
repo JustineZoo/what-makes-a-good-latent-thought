@@ -354,9 +354,9 @@ def test_eval_m3_efficiency_logic_baseline_mtp_codi_and_baseline_maxlen(tmp_path
     assert (mtp_dir / "efficiency_bs1.json").exists()
 
     # 2. CODI on prontoqa detects prontoqa and calls benchmark_codi_bs1_latency
-    codi_dir = tmp_path / "m3_prontoqa_codi_k6_15ep_s0"
+    codi_dir = tmp_path / "m3_prontoqa_codi_faithful_k6_15ep_s0"
     codi_dir.mkdir()
-    torch.save({"cfg": {"dataset": "prontoqa", "n_latents": 6}, "state_dict": {}}, codi_dir / "codi_final.pt")
+    torch.save({"cfg": {"dataset": "prontoqa", "n_latents": 6, "recipe": "faithful"}, "state_dict": {}}, codi_dir / "codi_final.pt")
     codi_dummy = SimpleNamespace(load_state_dict=lambda sd, strict=False: None)
     monkeypatch.setattr(eff_ood, "build_codi_model", lambda **kw: codi_dummy)
     monkeypatch.setattr(

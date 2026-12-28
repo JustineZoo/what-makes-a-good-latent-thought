@@ -80,7 +80,7 @@ case "$TASK" in
   rap_s2)  _CHECK_DIR="outputs/m3_${DATASET}_rap_gen_${EPOCHS}ep_s${SEED}" ;;
   colar7)  _CHECK_DIR="outputs/m3_${DATASET}_colar7_${EPOCHS}ep_s${SEED}" ;;
   colar_ca) _CHECK_DIR="outputs/m3_${DATASET}_colar_ca_b12_4_${EPOCHS}ep_s${SEED}" ;;
-  codi)    _CHECK_DIR="outputs/m3_${DATASET}_codi_k6_${EPOCHS}ep_s${SEED}" ;;
+  codi) echo "Use run_m3_codi_faithful.sbatch" >&2; exit 2 ;;
   cot)     _CHECK_DIR="outputs/m3_${DATASET}_cot_${EPOCHS}ep_s${SEED}" ;;
   nocot)   _CHECK_DIR="outputs/m3_${DATASET}_nocot_${EPOCHS}ep_s${SEED}" ;;
   mtp)     _CHECK_DIR="outputs/m3_${DATASET}_mtp_c5_${EPOCHS}ep_s${SEED}" ;;
@@ -178,16 +178,6 @@ case "$TASK" in
       --epochs "$EPOCHS" --batch-size 256 --micro-batch-size 2 --eval-batch-size "$EVAL_BS" \
       --lr 1e-4 --seed "$SEED" --target-modules "$TARGET_MODS" \
       --out-dir "outputs/m3_${DATASET}_colar_ca_b12_4_${EPOCHS}ep_s${SEED}" \
-      "${RESUME_ARGS[@]}"
-    ;;
-  codi)
-    python -m dlm.train.train_codi \
-      --recipe legacy \
-      --dataset "$DATASET" \
-      --model-name "$MODEL" --n-latents 6 --kd-weight 20.0 \
-      --epochs "$EPOCHS" --batch-size 256 --micro-batch-size "${MICRO_BS:-${CODI_MICRO_BS:-2}}" --eval-batch-size "$EVAL_BS" \
-      --lr 8e-4 --seed "$SEED" --target-modules "$TARGET_MODS" \
-      --out-dir "outputs/m3_${DATASET}_codi_k6_${EPOCHS}ep_s${SEED}" \
       "${RESUME_ARGS[@]}"
     ;;
   cot)

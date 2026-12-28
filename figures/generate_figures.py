@@ -88,7 +88,7 @@ def _seed_vals(rel_pat: str, fn: Callable[[dict], float], seeds: Sequence[int] =
         d = _load_json(rel_pat.format(s))
         if d is not None:
             out.append(float(fn(d)))
-    return out
+    return out if len(out) == len(seeds) and all(map(math.isfinite, out)) else []
 
 
 def _load_latest_metrics() -> Dict[str, object]:
@@ -103,7 +103,7 @@ def _load_latest_metrics() -> Dict[str, object]:
 
     # Matched single-node full-A100 BF16 bs=1 latencies (c0019, NVIDIA A100 80GB PCIe, n=200)
     gsm_eff = _load_json("m3_gsm8k_bs1_a100_matched.json")
-    pq_eff = _load_json("m3_prontoqa_bs1_a100_matched.json")
+    pq_eff = _load_json("m3_prontoqa_v2_bs1_a100_matched.json")
     ps_eff = _load_json("m3_prosqa_bs1_a100_matched.json")
     split_doc = _load_json("cot_verified_flagged_split_fixed_regex.json")
 
@@ -149,18 +149,18 @@ def _load_latest_metrics() -> Dict[str, object]:
         },
         "colar_ca": {
             "acc": _m3("m3_colar_ca_b12_4_10ep_s{}/metrics_gsm8k.json", lambda d: d["answer_accuracy"] * 100.0, (nan, nan)),
-            "ver": _m3("m3_colar_ca_b12_4_10ep_s{}/probe_decomposition_eos_fixed.json", lambda d: d["free_running_decodability"]["problem_full_step_decodability"] * 100.0, (nan, nan)),
+            "ver": _m3("m3_colar_ca_b12_4_10ep_s{}/probe_decomposition_eos_s20000.json", lambda d: d["free_running_decodability"]["problem_full_step_decodability"] * 100.0, (nan, nan)),
             "ma": _m3("m3_colar_ca_b12_4_10ep_s{}/metrics_ood.json", lambda d: d["multiarith"]["answer_accuracy"] * 100.0, (nan, nan)),
             "lat": _matched_lat(gsm_eff, "m3_colar_ca_b12_4_10ep", nan),
         },
         "colar_c4": {
             "acc": _m3("m3_colar7_c4_10ep_s{}/metrics_gsm8k.json", lambda d: d["answer_accuracy"] * 100.0, (nan, nan)),
-            "ver": _m3("m3_colar7_c4_10ep_s{}/probe_decomposition_eos_fixed.json", lambda d: d["free_running_decodability"]["problem_full_step_decodability"] * 100.0, (nan, nan)),
+            "ver": _m3("m3_colar7_c4_10ep_s{}/probe_decomposition_eos_s20000.json", lambda d: d["free_running_decodability"]["problem_full_step_decodability"] * 100.0, (nan, nan)),
             "lat": _matched_lat(gsm_eff, "m3_colar7_c4_10ep", nan),
         },
         "colar_c5": {
             "acc": _m3("m3_colar7_10ep_s{}/metrics_gsm8k.json", lambda d: d["answer_accuracy"] * 100.0, (nan, nan)),
-            "ver": _m3("m3_colar7_10ep_s{}/probe_decomposition_eos_fixed.json", lambda d: d["free_running_decodability"]["problem_full_step_decodability"] * 100.0, (nan, nan)),
+            "ver": _m3("m3_colar7_10ep_s{}/probe_decomposition_eos_s20000.json", lambda d: d["free_running_decodability"]["problem_full_step_decodability"] * 100.0, (nan, nan)),
             "ma": _m3("m3_colar7_10ep_s{}/metrics_ood.json", lambda d: d["multiarith"]["answer_accuracy"] * 100.0, (nan, nan)),
             "lat": _matched_lat(gsm_eff, "m3_colar7_10ep", nan),
         },
@@ -171,7 +171,7 @@ def _load_latest_metrics() -> Dict[str, object]:
         # Faithful CODI re-runs (1153425/26/452/453 + resume slices) are pending; never fall back to quarantined legacy CODI
         "codi": {
             "acc": _m3("m3_gsm8k_codi_faithful_k6_10ep_s{}/metrics_gsm8k.json", lambda d: d["answer_accuracy"] * 100.0, (nan, nan)),
-            "ver": _m3("m3_gsm8k_codi_faithful_k6_10ep_s{}/probe_decomposition.json", lambda d: d["free_running_decodability"]["problem_full_step_decodability"] * 100.0, (nan, nan)),
+            "ver": _m3("m3_gsm8k_codi_faithful_k6_10ep_s{}/probe_decomposition_eos_fixed.json", lambda d: d["free_running_decodability"]["problem_full_step_decodability"] * 100.0, (nan, nan)),
             "ma": _m3("m3_gsm8k_codi_faithful_k6_10ep_s{}/metrics_ood.json", lambda d: d["multiarith"]["answer_accuracy"] * 100.0, (nan, nan)),
             "lat": _matched_lat(gsm_eff, "m3_gsm8k_codi_faithful_k6_10ep", nan),
         },
@@ -190,27 +190,34 @@ def _load_latest_metrics() -> Dict[str, object]:
     )
 
     # Logic 15-epoch (3 seeds each; ProntoQA uses clean disjoint v2 splits;
-    # NOTE: regenerating figures/report.pdf awaits faithful CODI runs & clean v2 m3_prontoqa_bs1_a100_matched.json)
+    # NOTE: regenerating figures/report.pdf awaits faithful CODI runs & clean v2 m3_prontoqa_v2_bs1_a100_matched.json)
     logic = {}
     for ds, ds_prefix, mf, eff_doc in [
         ("prontoqa", "prontoqa_v2", "metrics_prontoqa.json", pq_eff),
         ("prosqa", "prosqa", "metrics_prosqa.json", ps_eff),
     ]:
+        probe_file = "probe_decomposition_eos_s8000.json" if ds == "prontoqa" else "probe_decomposition_eos_fixed.json"
         logic[ds] = {
             "cot_acc": _m3(f"m3_{ds_prefix}_cot_15ep_s{{}}/metrics.json", lambda d: d["test"]["answer_accuracy"] * 100.0, (nan, nan)),
-            "cot_lat": _matched_lat(eff_doc, f"m3_{ds}_cot_15ep", nan),
-            "rb_lat": _matched_lat(eff_doc, f"m3_{ds}_rb_gen_15ep", nan),
+            "cot_lat": _matched_lat(eff_doc, f"m3_{ds_prefix}_cot_15ep", nan),
+            "rb_lat": _matched_lat(eff_doc, f"m3_{ds_prefix}_rb_gen_15ep", nan),
             "codi_ans": _m3(f"m3_{ds}_codi_faithful_k6_15ep_s{{}}/{mf}", lambda d: d["answer_accuracy"] * 100.0, (nan, nan)),
-            "codi_prf": _m3(f"m3_{ds}_codi_faithful_k6_15ep_s{{}}/probe_decomposition.json", lambda d: d["free_running_decodability"]["problem_full_step_decodability"] * 100.0, (nan, nan)),
+            "codi_prf": _m3(f"m3_{ds}_codi_faithful_k6_15ep_s{{}}/probe_decomposition_eos_fixed.json", lambda d: d["free_running_decodability"]["problem_full_step_decodability"] * 100.0, (nan, nan)),
             "colar5_ans": _m3(f"m3_{ds_prefix}_colar7_15ep_s{{}}/{mf}", lambda d: d["answer_accuracy"] * 100.0, (nan, nan)),
-            "colar5_prf": _m3(f"m3_{ds_prefix}_colar7_15ep_s{{}}/probe_decomposition_eos_fixed.json", lambda d: d["free_running_decodability"]["problem_full_step_decodability"] * 100.0, (nan, nan)),
+            "colar5_prf": _m3(f"m3_{ds_prefix}_colar7_15ep_s{{}}/{probe_file}", lambda d: d["free_running_decodability"]["problem_full_step_decodability"] * 100.0, (nan, nan)),
             "ca_ans": _m3(f"m3_{ds_prefix}_colar_ca_b12_4_15ep_s{{}}/{mf}", lambda d: d["answer_accuracy"] * 100.0, (nan, nan)),
-            "ca_prf": _m3(f"m3_{ds_prefix}_colar_ca_b12_4_15ep_s{{}}/probe_decomposition_eos_fixed.json", lambda d: d["free_running_decodability"]["problem_full_step_decodability"] * 100.0, (nan, nan)),
+            "ca_prf": _m3(f"m3_{ds_prefix}_colar_ca_b12_4_15ep_s{{}}/{probe_file}", lambda d: d["free_running_decodability"]["problem_full_step_decodability"] * 100.0, (nan, nan)),
             "rap_ans": _m3(f"m3_{ds_prefix}_rap_gen_15ep_s{{}}/{mf}", lambda d: d["answer_accuracy"] * 100.0, (nan, nan)),
             "rap_prf": _m3(f"m3_{ds_prefix}_rap_gen_15ep_s{{}}/{mf}", lambda d: d["decodability"]["problem_full_step_decodability"] * 100.0, (nan, nan)),
             "rb_ans": _m3(f"m3_{ds_prefix}_rb_gen_15ep_s{{}}/{mf}", lambda d: d["answer_accuracy"] * 100.0, (nan, nan)),
             "rb_prf": _m3(f"m3_{ds_prefix}_rb_gen_15ep_s{{}}/{mf}", lambda d: d["decodability"]["problem_full_step_decodability"] * 100.0, (nan, nan)),
         }
+
+    required = [value for row in m10.values() for value in row.values()]
+    required.extend(value for row in logic.values() for value in row.values())
+    if not all(math.isfinite(item) for value in required
+               for item in (value if isinstance(value, tuple) else (value,))):
+        raise ValueError("Incomplete seed, probe or timing inputs. Keep prior report quarantined.")
 
     # Verify-then-fallback (full A100 BF16, 3 seeds, paired per-example, fixed regex only — never fall back to pre-fix JSON)
     vfb = _load_json("cot_verified_flagged_split_fixed_regex.json")

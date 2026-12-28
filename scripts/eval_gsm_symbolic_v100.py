@@ -22,7 +22,6 @@ import subprocess
 import sys
 import time
 from collections import defaultdict
-from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
@@ -31,6 +30,8 @@ from dlm.data.ood_math import _clean_numeric_answer
 from dlm.eval.gsm8k_metrics import (
     _FINAL_HASH_RE,
     extract_final_answer,
+    extract_final_answer_text,
+    parse_decimal,
     extract_steps,
     nums_equal,
     parse_number,
@@ -168,14 +169,8 @@ def select_stratified_subset(
 
 
 def decimal_exact_match(pred_str: Optional[str], gold_str: str) -> bool:
-    if pred_str is None:
-        return False
-    p = _clean_numeric_answer(pred_str)
-    g = _clean_numeric_answer(gold_str)
-    try:
-        return Decimal(p) == Decimal(g)
-    except InvalidOperation:
-        return p == g
+    p, g = parse_decimal(pred_str), parse_decimal(gold_str)
+    return p is not None and g is not None and p == g
 
 
 def score_decoded_route_b_trace(decoded_trace: str) -> Dict[str, Any]:
@@ -329,8 +324,8 @@ def _eval_one_model(
                     if ext_val is not None and not math.isfinite(ext_val):
                         nonfinite_count += 1
                     sc = score_prediction(pred_txt, [], ex.answer, answer_only=True)
-                    hash_matches = _FINAL_HASH_RE.findall(pred_txt)
-                    ext_str = _clean_numeric_answer(hash_matches[-1]) if hash_matches else (str(ext_val) if ext_val is not None else None)
+                    literal = extract_final_answer_text(pred_txt)
+                    ext_str = _clean_numeric_answer(literal) if literal else None
                     rows_out.append({
                         "orig_idx": mr["orig_idx"],
                         "original_id": mr["original_id"],

@@ -53,10 +53,10 @@ def inspect_examples(
     n_false: int = 2,
     use_newline_delims: bool = True,
 ) -> Dict[str, Any]:
-    from transformers import AutoTokenizer
+    from transformers import AutoConfig, AutoTokenizer
 
     tok = AutoTokenizer.from_pretrained(model_name)
-    orig_vocab = int(tok.vocab_size)
+    orig_vocab = int(AutoConfig.from_pretrained(model_name).vocab_size)
     if tok.pad_token_id is None:
         tok.add_special_tokens({"pad_token": "[PAD]"})
     tok.pad_token_id = orig_vocab

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+from decimal import Decimal, InvalidOperation
 import re
 import subprocess
 import sys
@@ -39,8 +40,8 @@ STALE_QUALIFIER_RE = re.compile(
 
 INVALID_PATH_RE = re.compile(r"outputs/[A-Za-z0-9_./{}-]*_INVALID_[A-Za-z0-9_./{}-]*")
 OUTPUT_PATH_RE = re.compile(r"outputs/[A-Za-z0-9_./-]+\.(?:json|txt|pt|jsonl|ckpt)")
-JOBID_RE = re.compile(r"\b(1[01]\d{5})\b")
-JOBID_RANGE_RE = re.compile(r"\b(1[01]\d{5})\s*[–—-]\s*(1[01]\d{5}|\d{2,6})\b")
+JOBID_RE = re.compile(r"\b(1\d{6})\b")
+JOBID_RANGE_RE = re.compile(r"\b(1\d{6})\s*[–—-]\s*(1\d{6}|\d{2,6})\b")
 CANONICAL_SPLITS: Tuple[Tuple[str, Tuple[str, ...]], ...] = (
     ("GSM8K-Aug", ("1,319", "1319")),
     ("SVAMP", ("300",)),
@@ -321,6 +322,10 @@ def _parse_out_metadata(out_txt: str) -> Dict[str, str]:
             km = re.search(rf"\b{key}\s*=\s*(\d+)\b", body)
             if km:
                 meta[key] = km.group(1)
+        for key in ("lr", "micro_batch_size", "batch_size", "dataset"):
+            match = re.search(rf"\b{key}\s*=\s*['\"]?([\w.+-]+)", body)
+            if match:
+                meta[key] = match[1].lower()
         rm = re.search(r"\brecipe\s*=\s*['\"]?([A-Za-z0-9_-]+)['\"]?", body)
         if rm:
             meta["recipe"] = rm.group(1).lower()
@@ -356,7 +361,7 @@ def check_namespace_consistency(active_text: str, repo_root: Path) -> List[str]:
         if not line_jids:
             continue
         # Only cross-check clauses that bind tightly to a single JobID to avoid multi-seed table row false positives.
-        for clause in re.split(r"[;|]", line):
+        for clause in ([line] if len(expand_jobids(line)) == 1 else re.split(r"[;|]", line)):
             c_jids = list(dict.fromkeys(JOBID_RE.findall(clause)))
             if len(c_jids) != 1:
                 continue
@@ -364,6 +369,20 @@ def check_namespace_consistency(active_text: str, repo_root: Path) -> List[str]:
             meta = meta_by_jid.get(jid)
             if not meta:
                 continue
+            for key in ("lr", "micro_batch_size", "batch_size", "dataset"):
+                claim = re.search(rf"\b{key}\s*=\s*['\"]?([\w.+-]+)", clause, re.I)
+                if not claim or key not in meta:
+                    continue
+                value = claim[1].lower().rstrip(".")
+                if key == "lr" and value != "none" and meta[key] != "none":
+                    try:
+                        match = Decimal(value) == Decimal(meta[key])
+                    except InvalidOperation:
+                        match = False
+                else:
+                    match = value == meta[key]
+                if not match:
+                    errs.append(f"[ns-{key}] L{lineno}: JobID {jid} claims {value}, printed {meta[key]}")
             if "seed" in meta:
                 sm = re.search(r"\bseed\s*=\s*(\d+)\b", clause, re.IGNORECASE)
                 if sm and sm.group(1) != meta["seed"]:
@@ -436,7 +455,11 @@ def check_sbatch_safety(repo_root: Path, strict_files: Sequence[Path] | None = N
     strict_resolved = {p.resolve() for p in (strict_files or ())}
     targets: List[Path] = []
     if strict_files:
-        targets.extend(p for p in strict_files if p.is_file())
+        for path in strict_files:
+            if not path.is_file():
+                errs.append(f"[sbatch-missing] {path}")
+            else:
+                targets.append(path)
     else:
         for p in sorted(repo_root.rglob("*.sbatch")):
             if any(part in SKIP_WALK_DIRS for part in p.parts):
@@ -452,20 +475,28 @@ def check_sbatch_safety(repo_root: Path, strict_files: Sequence[Path] | None = N
         is_strict = p.resolve() in strict_resolved
         if re.search(r"(?m)^#SBATCH\s+(?:-p|--partition[=\s])\s*regular\b", txt):
             errs.append(f"[sbatch-partition] {rel}: uses '-p regular' (must use '-p full --qos=normal -A allaccess')")
-        if re.search(r"(?m)^#SBATCH\s+--gres=gpu:1\b", txt):
+        if re.search(r"(?m)^#SBATCH\s+--gres(?:=|\s+)gpu:\d+\b", txt):
             errs.append(f"[sbatch-gres] {rel}: uses generic '--gres=gpu:1' (specify gpu:a100:1, gpu:3g.40gb:1, or gpu:v100:1)")
+        for key, flag, required in (("account", "-A|--account", "allaccess"),
+                                    ("partition", "-p|--partition", "full"), ("qos", "--qos", "normal")):
+            for value in re.findall(rf"(?m)^#SBATCH\s+(?:{flag})(?:=|\s+)(\S+)", txt):
+                if value != required:
+                    errs.append(f"[sbatch-{key}] {rel}: expected {required}, found {value}")
         if "afterany" in txt:
-            warns.append(f"[sbatch-afterany] {rel}: references 'afterany' — ensure MAX_RUN_MIN is set so timeouts save resume_latest.pt")
+            (errs if is_strict else warns).append(f"[sbatch-afterany] {rel}: references 'afterany' — ensure MAX_RUN_MIN is set so timeouts save resume_latest.pt")
         # Check explicit MAX_RUN_MIN=0 / ${MAX_RUN_MIN:-0}
         if re.search(r'\bMAX_RUN_MIN\s*=\s*["\']?(?:0|\$\{MAX_RUN_MIN:-0\})["\']?', txt):
             errs.append(f"[sbatch-max-run] {rel}: defaults MAX_RUN_MIN to 0 (use a safe wall-time-derived margin)")
         # Long-slice check (--time >= 8h)
-        tm = re.search(r"(?m)^#SBATCH\s+--time=(\d+):(\d+):(\d+)", txt)
+        tm = re.search(r"(?m)^#SBATCH\s+(?:--time|-t)(?:=|\s+)(?:(\d+)-)?(\d+):(\d+):(\d+)", txt)
         if tm:
-            hrs = int(tm.group(1)) + int(tm.group(2)) / 60.0 + int(tm.group(3)) / 3600.0
+            hrs = int(tm[1] or 0) * 24 + int(tm[2]) + int(tm[3]) / 60 + int(tm[4]) / 3600
+            for minutes in re.findall(r"""(?m)^MAX_RUN_MIN=["']?(?:\$\{MAX_RUN_MIN:-)?(\d+)""", txt):
+                if int(minutes) >= 60 * hrs:
+                    (errs if is_strict else warns).append(f"[sbatch-max-run] {rel}: {minutes} min exceeds budget")
             has_mrm = bool(re.search(r"\bMAX_RUN_MIN\b|--max-run-minutes", txt))
             if hrs >= LONG_SLICE_HOURS and not has_mrm:
-                msg = f"[sbatch-max-run] {rel}: walltime {tm.group(1)}:{tm.group(2)}:{tm.group(3)} (>=8h) lacks MAX_RUN_MIN"
+                msg = f"[sbatch-max-run] {rel}: walltime {tm[0]} (>=8h) lacks MAX_RUN_MIN"
                 if is_strict:
                     errs.append(msg)
                 else:
@@ -500,7 +531,10 @@ def _extract_pending_jids(active_text: str) -> List[Tuple[int, str]]:
                 continue
             if any(tok in cl for tok in NON_PENDING_CLAUSE_WORDS):
                 continue
-            for m in re.finditer(r"\b(1[01]\d{5})\b[^,\n]{0,40}\bpending\b|\bpending\b[^,\n]{0,40}\b(1[01]\d{5})\b", clause, re.IGNORECASE):
+            for span in JOBID_RANGE_RE.finditer(clause):
+                if re.search(r"(?i)\bpending\b", clause[max(0, span.start()-40):span.end()+40]):
+                    found.extend((lineno, jid) for jid in expand_jobids(span[0]))
+            for m in re.finditer(r"\b(1\d{6})\b[^,\n]{0,40}\bpending\b|\bpending\b[^,\n]{0,40}\b(1\d{6})\b", clause, re.IGNORECASE):
                 jid = m.group(1) or m.group(2)
                 if jid:
                     found.append((lineno, jid))
@@ -520,6 +554,8 @@ def _extract_certified_jids(active_text: str) -> List[Tuple[int, str]]:
     found: List[Tuple[int, str]] = []
     seen: Set[Tuple[int, str]] = set()
     for lineno, line in enumerate(no_comments.splitlines(), 1):
+        for claim in re.finditer(r"\b(1\d{6})\b[`* ,():-]*COMPLETED\b", line, re.I):
+            found.append((lineno, claim[1]))
         if "[CERTIFIED]" not in line:
             continue
         for clause in re.split(r"[;|]", line):
@@ -537,7 +573,7 @@ def query_sacct_states(jids: List[str]) -> Dict[str, str]:
     if not jids:
         return {}
     res = subprocess.run(
-        ["sacct", "-j", ",".join(sorted(set(jids))), "-X", "-n", "-P", "--format=JobID,State"],
+        ["sacct", "-j", ",".join(sorted(set(jids))), "-X", "-n", "-P", "--format=JobID,State,ExitCode"],
         capture_output=True,
         text=True,
         check=True,
@@ -546,26 +582,36 @@ def query_sacct_states(jids: List[str]) -> Dict[str, str]:
     for line in res.stdout.splitlines():
         if "|" not in line:
             continue
-        jid_raw, st_raw = line.split("|", 1)
-        base_jid = jid_raw.strip().split(".", 1)[0]
-        if base_jid:
-            states[base_jid] = st_raw.strip().split()[0].upper()
+        jid_raw, st_raw, *rest = line.split("|")
+        base_jid = jid_raw.strip().split(".", 1)[0].split("_", 1)[0]
+        state = st_raw.strip().split()[0].upper()
+        if state == "COMPLETED" and (not rest or rest[0] != "0:0"):
+            state = "BAD_EXIT"
+        # Never let one successful array element conceal a failed sibling.
+        if base_jid in states and states[base_jid] != state:
+            state = "MIXED_ARRAY"
+        states[base_jid] = state
     return states
 
 
 def check_sacct_states(active_text: str, states: Dict[str, str]) -> List[str]:
     errs: List[str] = []
     seen: Set[Tuple[str, int, str]] = set()
+    for lineno, line in enumerate(_strip_html_comments(active_text).splitlines(), 1):
+        for claim in re.findall(r"\[RUNNING\b([^\]]*)\]", line, re.I):
+            for jid in expand_jobids(claim):
+                if states.get(jid) != "RUNNING":
+                    errs.append(f"[sacct-running] L{lineno}: JobID {jid} is {states.get(jid)}")
     for lineno, jid in _extract_pending_jids(active_text):
         st = states.get(jid, "").upper()
-        if not st or ("pend", lineno, jid) in seen:
+        if ("pend", lineno, jid) in seen:
             continue
         seen.add(("pend", lineno, jid))
-        if any(st.startswith(term) for term in TERMINAL_NON_PENDING_STATES):
+        if st != "PENDING":
             errs.append(f"[sacct-stale] L{lineno}: JobID {jid} marked PENDING in results_log.md but sacct state is {st}")
     for lineno, jid in _extract_certified_jids(active_text):
         st = states.get(jid, "").upper()
-        if not st or ("cert", lineno, jid) in seen:
+        if ("cert", lineno, jid) in seen:
             continue
         seen.add(("cert", lineno, jid))
         if not st.startswith("COMPLETED"):
@@ -573,7 +619,7 @@ def check_sacct_states(active_text: str, states: Dict[str, str]) -> List[str]:
     return errs
 
 
-def check_checkpoint_sha256(repo_root: Path) -> Tuple[List[str], str]:
+def check_checkpoint_sha256(repo_root: Path, *, source_only: bool = False) -> Tuple[List[str], str]:
     manifest = repo_root / "configs" / "verified_checkpoints.sha256"
     if not manifest.exists():
         return [], "skipped (configs/verified_checkpoints.sha256 not present)"
@@ -590,7 +636,9 @@ def check_checkpoint_sha256(repo_root: Path) -> Tuple[List[str], str]:
             continue
         expected, rel = parts[0].lower(), parts[1].strip().lstrip("*")
         fp = repo_root / rel
-        if not fp.exists():
+        if not fp.is_file():
+            if not source_only:
+                errs.append(f"[sha256] missing {rel}")
             missing += 1
             continue
         h = hashlib.sha256()
@@ -648,6 +696,7 @@ def scan_public_repo_anon(public_dir: Path, allow_deferred: bool = False) -> Lis
 def main(argv: List[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="Verify results_log.md compliance (read-only).")
     ap.add_argument("--log", default="results_log.md", help="Path to results_log.md")
+    ap.add_argument("--source-only", action="store_true", help="Advisory missing logs and weights on a source checkout")
     ap.add_argument("--staged", action="store_true", help="Read staged git index copy of --log")
     ap.add_argument("--require-local-outputs", action="store_true", help="Fail if any outputs/* file is absent locally")
     ap.add_argument("--require-local-logs", action="store_true", help="Fail if any referenced JobID lacks logs/*<jid>*.out")
@@ -660,6 +709,8 @@ def main(argv: List[str] | None = None) -> int:
     ap.add_argument("--warn-only-anon", action="store_true", help="Downgrade anonymization hits to warnings")
     args = ap.parse_args(argv)
 
+    if args.source_only and args.check_sacct:
+        ap.error("scheduler certification requires artifacts")
     repo_root = Path.cwd()
     log_path = Path(args.log)
     try:
@@ -685,7 +736,7 @@ def main(argv: List[str] | None = None) -> int:
     errors.extend(slurm_errs)
     if slurm_missing > 0:
         msg = f"[slurm-absent] {slurm_missing}/{slurm_checked + slurm_missing} referenced JobIDs lack local logs/*<jid>*.out"
-        if args.require_local_logs:
+        if args.require_local_logs or not (args.source_only or args.check_sacct):
             errors.append(msg)
         else:
             warnings.append(msg)
@@ -701,17 +752,29 @@ def main(argv: List[str] | None = None) -> int:
     if args.check_sacct:
         pending_jids = {jid for _, jid in _extract_pending_jids(active_text)}
         cert_jids = {jid for _, jid in _extract_certified_jids(active_text)}
-        all_query_jids = sorted(pending_jids | cert_jids)
+        all_query_jids = expand_jobids(_strip_html_comments(active_text))
         try:
             states = query_sacct_states(all_query_jids)
             sacct_errs = check_sacct_states(active_text, states)
+            for jid in all_query_jids:
+                state = states.get(jid)
+                if not state:
+                    errors.append(f"[sacct-absent] {jid}")
+                if state in {"PENDING", "CANCELLED"} and jid not in cert_jids:
+                    continue
+                outs = sorted((repo_root / "logs").glob(f"*{jid}*.out"))
+                if not outs or any(not out.with_suffix(".err").exists() for out in outs):
+                    msg = f"[slurm-absent] missing .out/.err pair for {jid}"
+                    retired = f"[UNVERIFIED — no retained logs {jid}]" in active_text
+                    transcript = bool(outs) and f"[UNVERIFIED — no retained log pair {jid}]" in active_text
+                    (warnings if (retired or transcript) and jid not in cert_jids else errors).append(msg)
             errors.extend(sacct_errs)
             sacct_status = f"checked={len(all_query_jids)}(pend={len(pending_jids)},cert={len(cert_jids)}), stale={len(sacct_errs)}"
         except Exception as exc:
             errors.append(f"[sacct] failed to query sacct: {exc}")
             sacct_status = "error"
 
-    sha_errs, sha_status = check_checkpoint_sha256(repo_root)
+    sha_errs, sha_status = check_checkpoint_sha256(repo_root, source_only=args.source_only)
     errors.extend(sha_errs)
 
     anon_hits: List[str] = []

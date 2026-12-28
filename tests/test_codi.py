@@ -333,6 +333,14 @@ def test_codi_faithful_recipe_matches_paper_and_official_git():
     assert (n_lat == 6).all()
     assert kv_len.shape == (2,)
 
+    v2 = CODI(llm=llm, tokenizer=tok, recipe="faithful", protocol="v2",
+              orig_vocab_size=orig_vocab, pad_token_id=orig_vocab)
+    assert v2.decode_budget == 256 and v2.decode_vocab_limit == orig_vocab + 2
+    v2_ids, _, _ = v2.eval().codi_generate(questions, max_new_tokens=2)
+    assert (v2_ids == orig_vocab + 1).all()
+    assert torch.isfinite(v2.train()(questions, steps, answers)["total_loss"])
+    assert model.decode_budget == 32
+
     # 6. Parser handles official 'The answer is:' plus legacy fallbacks
     assert extract_codi_pred_answer("The answer is: 42") == "42"
     assert extract_codi_pred_answer("The answer is: True") == "True"
@@ -419,6 +427,9 @@ def test_codi_best_val_atomic_resume_and_banner(tmp_path):
     assert torch.equal(ckpt4["state_dict"]["weight"], torch.full((2, 4), 4.0))
     assert not list(tmp_path.glob("*.tmp.*"))
 
+    peaks = list(tmp_path.glob("peak_e1_*.pt"))
+    assert len(peaks) == 1 and torch.load(peaks[0], weights_only=False)["epoch"] == 1
+
     # (b) Resuming from old-format resume_latest.pt lacking best_val_acc / best_val_epoch
     opt = torch.optim.AdamW(m.parameters(), lr=1e-3)
     old_resume = tmp_path / "resume_latest.pt"
@@ -477,3 +488,22 @@ def test_codi_projected_next_epoch_time_budget_guard():
     assert stop_zero is True and reason_zero == "budget_reached" and rem_zero == 0.0
     assert should_stop_for_time_budget(9999.0, 0.0, 100.0)[0] is False
     assert should_stop_for_time_budget(100.0, 10.0, 0.0)[0] is False
+
+
+def test_faithful_eval_guard_and_tail_weighting(tmp_path):
+    import pytest
+    from dlm.train.train_codi import accumulation_weight, faithful_codi_kwargs, save_once
+
+    for cfg in ({}, {"recipe": "legacy"}, {"recipe": None}):
+        with pytest.raises(ValueError, match="faithful"):
+            faithful_codi_kwargs(cfg)
+    assert faithful_codi_kwargs({"recipe": "faithful"})["recipe"] == "faithful"
+    assert [accumulation_weight(i, 14, 4, 8) for i in range(1, 5)] == [0.5, 0.5, 4/6, 2/6]
+    assert accumulation_weight(3, 12, 4, 8) == 1
+    with pytest.raises(ValueError):
+        accumulation_weight(1, 14, 3, 8)
+    path = tmp_path / "codi_final.pt"
+    save_once({"epoch": 1}, path)
+    with pytest.raises(FileExistsError):
+        save_once({"epoch": 2}, path)
+    assert torch.load(path)["epoch"] == 1

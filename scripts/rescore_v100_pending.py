@@ -25,7 +25,7 @@ from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 import torch
 
 from dlm.data.ood_math import load_ood_math_split
-from dlm.eval.gsm8k_metrics import _FINAL_HASH_RE, extract_final_answer
+from dlm.eval.gsm8k_metrics import extract_final_answer_text
 from dlm.train.train_llm_baseline import evaluate_split
 from dlm.train.train_phase2_colar import extract_colar_pred_answer
 from scripts.run_residual_rescores import (
@@ -163,7 +163,7 @@ def run_nocot_ood_phase(
             raw_rows = [json.loads(ln) for ln in tmp_raw.read_text().splitlines() if ln.strip()]
             pred_texts = [r["pred_text"] for r in raw_rows]
             ext_preds = [
-                (_FINAL_HASH_RE.findall(t)[-1] if _FINAL_HASH_RE.findall(t) else (extract_final_answer(t) or ""))
+                extract_final_answer_text(t) or ""
                 for t in pred_texts
             ]
             dec_summary, annot_rows = _score_gsm_hard_rows(

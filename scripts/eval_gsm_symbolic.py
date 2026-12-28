@@ -545,11 +545,11 @@ def _eval_one_dir(
         _cleanup(device)
 
     elif family == "codi":
-        from dlm.train.train_codi import build_codi_model, codi_build_kwargs_from_cfg, evaluate_codi
+        from dlm.train.train_codi import build_codi_model, faithful_codi_kwargs, evaluate_codi
 
         ck = torch.load(run_dir / "codi_final.pt", map_location="cpu", weights_only=False)
         cfg = dict(ck.get("cfg", {}))
-        build_kw = codi_build_kwargs_from_cfg(cfg)
+        build_kw = faithful_codi_kwargs(cfg)
         recipe_tag = str(build_kw.get("recipe", "legacy"))
         if recipe_tag == "legacy":
             print(f"[WARN] {run_dir.name} uses CODI recipe='legacy' (non-faithful).", flush=True)

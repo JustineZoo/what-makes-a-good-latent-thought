@@ -289,7 +289,7 @@ def main():
                 f_ids = probe(fr_comp, out_len=out_len).argmax(-1).cpu()
 
             for key, mat, dst in (("recon", r_ids, recon_strs), ("tf", t_ids, tf_strs), ("fr", f_ids, fr_strs)):
-                for x in mat:
+                for x, ex in zip(mat, batch["examples"]):
                     if args.eos_fixed:
                         trunc = truncate_at_first_eos(x, eos_id, bos_id=bos_id)
                         if len(trunc) < int(x.numel()):
@@ -297,7 +297,7 @@ def main():
                         s = tok.decode(trunc, skip_special_tokens=True)
                     else:
                         s = tok.decode(x, skip_special_tokens=True)
-                    if has_trailing_junk(s):
+                    if has_trailing_junk(s, ex.steps):
                         junk[key] += 1
                     dst.append(s)
             all_exs.extend(batch["examples"])

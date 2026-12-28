@@ -32,7 +32,7 @@ from dlm.eval.gsm8k_metrics import (
     summarize_results,
 )
 from dlm.models.codi import CODI
-from dlm.train.train_codi import build_codi_model, codi_build_kwargs_from_cfg
+from dlm.train.train_codi import build_codi_model, faithful_codi_kwargs
 
 DEFAULT_MODEL = "meta-llama/Llama-3.2-1B-Instruct"
 
@@ -150,7 +150,7 @@ def evaluate_codi_probe(
                 txt = tok.decode(trunc, skip_special_tokens=True)
             else:
                 txt = tok.decode(row, skip_special_tokens=True)
-            if has_trailing_junk(txt):
+            if has_trailing_junk(txt, ex.steps):
                 trailing_junk_count += 1
             fr_res.append(score_prediction(txt, ex.steps, ex.answer))
             fr_dec.append(compute_step_decodability(txt, ex.steps))
@@ -199,15 +199,15 @@ def main():
         d = Path(rdir)
         ckpt_p = d / "codi_final.pt"
         if not ckpt_p.exists():
-            print(f"[skip] missing {ckpt_p}")
-            continue
+            raise FileNotFoundError(ckpt_p)
+        ck = torch.load(ckpt_p, map_location="cpu", weights_only=False)
+        cfg = dict(ck.get("cfg", {}))
+        model_kwargs = faithful_codi_kwargs(cfg)
         out_probe_name = "probe_decomposition_eos_fixed.json" if args.eos_fixed else "probe_decomposition.json"
         if args.skip_existing and (d / out_probe_name).exists():
             print(f"[skip] {d / out_probe_name} exists")
             continue
 
-        ck = torch.load(ckpt_p, map_location="cpu", weights_only=False)
-        cfg = dict(ck.get("cfg", {}))
         ds_name = _detect_dataset(d.name, cfg)
         if ds_name not in splits_cache:
             splits_cache[ds_name] = load_splits_for_dataset(
@@ -220,7 +220,7 @@ def main():
             base_dtype=base_dtype,
             device=device,
             gradient_checkpointing=False,
-            **codi_build_kwargs_from_cfg(cfg),
+            **model_kwargs,
         )
         model.load_state_dict(ck["state_dict"], strict=False)
         model.eval()

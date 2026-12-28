@@ -12,11 +12,11 @@ from typing import Dict, List, Optional, Sequence, Tuple
 _STEP_RE = re.compile(r"(?:<<|«)\s*([^<>«»=]+?)\s*=\s*([^<>«»]+?)\s*(?:>>|»)")
 _TEXT_STEP_RE = re.compile(r"[^.?!\n]+[.?!]?")
 _LOGIC_TAIL_RE = re.compile(r"\b(?:is|are)\s+(not\s+)?(?:(?:a|an|the)\s+)?([^\s.?!]+)", re.I)
-_FINAL_HASH_RE = re.compile(
-    r"####\s*((?:[-+]?\$|\$[-+]?|[-+])?(?:\d[\d,]*(?:\.\d+)?|\.\d+)(?:[eE][-+]?\d+)?)"
-)
-_FINAL_HASH_TEXT_RE = re.compile(r"####\s*([^\n\r]+)")
-_NUM_RE = re.compile(r"[-+]?(?:\d[\d,]*(?:\.\d+)?|\.\d+)(?:[eE][-+]?\d+)?")
+_NUMBER = r"(?:[-+]?\$|\$[-+]?|[-+])?(?:(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?|\.\d+)(?:[eE][-+]?\d+)?"
+_LITERAL = re.compile(_NUMBER)
+_FINAL_HASH_RE = re.compile(rf"####\s*({_NUMBER})\s*(?:####\s*)*\Z")
+_FINAL_HASH_TEXT_RE = re.compile(r"####\s*([^#\n\r]+)\s*\Z")
+_NUM_RE = re.compile(rf"(?<![\w.,/$+-])({_NUMBER})\s*\Z")
 
 _BIN_OPS = {
     ast.Add: operator.add,
@@ -37,7 +37,9 @@ def parse_number(text: str) -> Optional[float]:
     """Parse a numeric string (handling commas and optional leading $)."""
     if text is None:
         return None
-    cleaned = text.strip().replace(",", "").replace("$", "")
+    if not _LITERAL.fullmatch(str(text).strip()):
+        return None
+    cleaned = str(text).strip().replace(",", "").replace("$", "")
     if not cleaned:
         return None
     try:
@@ -51,10 +53,14 @@ def safe_eval_expr(expr: str) -> Optional[float]:
     """Safely evaluate an arithmetic expression string using Python AST."""
     if not expr or not expr.strip():
         return None
+    if re.search(r"[,$\d.]+", expr) and any(
+        not _LITERAL.fullmatch(part) for part in re.findall(r"[,$\d.]+", expr)
+    ):
+        return None
     cleaned = expr.strip().replace(",", "").replace("$", "")
     try:
         tree = ast.parse(cleaned, mode="eval")
-    except SyntaxError:
+    except (SyntaxError, RecursionError):
         return None
 
     def _eval(node: ast.AST) -> float:
@@ -75,13 +81,13 @@ def safe_eval_expr(expr: str) -> Optional[float]:
     try:
         val = _eval(tree)
         return val if math.isfinite(val) else None
-    except (ZeroDivisionError, ValueError, TypeError, OverflowError):
+    except (RecursionError, ZeroDivisionError, ValueError, TypeError, OverflowError):
         return None
 
 
 def parse_decimal(text: object) -> Optional[Decimal]:
     """Parse a numeric string (commas, optional $, scientific notation) into a finite Decimal."""
-    if text is None or isinstance(text, bool):
+    if text is None or isinstance(text, bool) or not _LITERAL.fullmatch(str(text).strip()):
         return None
     cleaned = str(text).strip().replace(",", "").replace("$", "")
     if not cleaned:
@@ -109,6 +115,10 @@ def decimals_equal(
         return False
     if b == 0:
         return a == 0
+    if a == b:
+        return True
+    if max(abs(a.adjusted()), abs(b.adjusted())) > 999000:
+        return False
     diff = abs(a - b)
     if abs(b) >= 1:
         return diff <= abs_tol
@@ -133,10 +143,10 @@ def extract_steps(text_or_steps: str | Sequence[str]) -> List[Tuple[str, str, Op
 def extract_final_answer_text(text: str) -> Optional[str]:
     """Extract raw numeric answer string after '####', falling back to last step/number."""
     matches = _FINAL_HASH_RE.findall(text)
-    if matches:
-        return matches[-1]
+    if "####" in text:
+        return matches[-1] if matches else None
     steps = extract_steps(text)
-    if steps and steps[-1][1]:
+    if steps and text.rstrip().endswith((">>", "»")) and parse_decimal(steps[-1][1]) is not None:
         return steps[-1][1]
     nums = _NUM_RE.findall(text)
     return nums[-1] if nums else None
@@ -151,7 +161,7 @@ def extract_final_answer(text: str) -> Optional[float]:
 class TraceEvalResult:
     answer_correct: bool
     step_exact_acc: float
-    arithmetic_consistency: float
+    arithmetic_consistency: Optional[float]
     n_gold_steps: int
     n_pred_steps: int
     first_error_pos: int      # 0-indexed first failing step, or -1 if all gold steps match
@@ -192,6 +202,8 @@ def score_prediction(
         if m:
             pred_str = m.group(1).strip().rstrip(".").lower()
             answer_correct = (pred_str == gold_clean)
+        elif "####" in pred_text:
+            answer_correct = False
         else:
             words = [w.strip(".,;:?!'\"()[]{}").lower() for w in pred_text.split() if w.strip()]
             answer_correct = bool(words and words[-1] == gold_clean)
@@ -200,7 +212,7 @@ def score_prediction(
         return TraceEvalResult(
             answer_correct=answer_correct,
             step_exact_acc=1.0 if answer_correct else 0.0,
-            arithmetic_consistency=1.0 if answer_correct else 0.0,
+            arithmetic_consistency=None,
             n_gold_steps=0,
             n_pred_steps=0,
             first_error_pos=-1 if answer_correct else 0,
@@ -228,25 +240,26 @@ def score_prediction(
             clean_pred = _split_clean_sentences(pred_body)
             matched_t = sum(1 for i, gs in enumerate(clean_gold) if i < len(clean_pred) and clean_pred[i] == gs)
             first_err = next((i for i, gs in enumerate(clean_gold) if i >= len(clean_pred) or clean_pred[i] != gs), -1)
-            err_t = "none" if first_err == -1 else ("malformed_step" if first_err >= len(clean_pred) else "wrong_operand")
+            if first_err >= 0:
+                err_t = "missing_logic_step" if first_err >= len(clean_pred) else "wrong_logic_step"
+            elif len(clean_pred) > len(clean_gold):
+                first_err, err_t = len(clean_gold), "extra_logic_step"
+            else:
+                err_t = "none" if answer_correct else "wrong_answer"
             return TraceEvalResult(
                 answer_correct=answer_correct,
-                step_exact_acc=matched_t / len(clean_gold),
-                arithmetic_consistency=1.0 if clean_pred else 0.0,
+                step_exact_acc=matched_t / max(len(clean_pred), len(clean_gold)),
+                arithmetic_consistency=None,
                 n_gold_steps=len(clean_gold),
                 n_pred_steps=len(clean_pred),
                 first_error_pos=first_err,
                 error_type=err_t,
             )
-        err = (
-            "none"
-            if answer_correct
-            else ("malformed_step" if pred_ans_val is None else "arithmetic_error")
-        )
+        err = "none" if answer_correct else "wrong_answer"
         return TraceEvalResult(
             answer_correct=answer_correct,
-            step_exact_acc=1.0 if (n_pred == 0 or answer_correct) else 0.0,
-            arithmetic_consistency=arith_consistency,
+            step_exact_acc=0.0,
+            arithmetic_consistency=None,
             n_gold_steps=0,
             n_pred_steps=n_pred,
             first_error_pos=-1 if answer_correct else 0,
@@ -299,11 +312,13 @@ def summarize_results(results: Sequence[TraceEvalResult]) -> Dict[str, object]:
         err_counts[r.error_type] = err_counts.get(r.error_type, 0) + 1
         if r.first_error_pos >= 0:
             err_positions.append(r.first_error_pos)
+    arithmetic = [r.arithmetic_consistency for r in results if r.arithmetic_consistency is not None]
     return {
         "n": n,
         "answer_accuracy": sum(r.answer_correct for r in results) / n,
         "step_exact_accuracy": sum(r.step_exact_acc for r in results) / n,
-        "arithmetic_consistency": sum(r.arithmetic_consistency for r in results) / n,
+        "arithmetic_consistency": sum(arithmetic) / len(arithmetic) if arithmetic else None,
+        "n_arithmetic": len(arithmetic),
         "mean_first_error_pos": (sum(err_positions) / len(err_positions)) if err_positions else -1.0,
         "error_type_counts": err_counts,
     }
@@ -357,6 +372,7 @@ def compute_step_decodability(pred_text: str, gold_steps: Sequence[str]) -> Dict
             "all_steps_full_match": bool(n_cgold > 0 and n_cpred == n_cgold and full_m == n_cgold),
         }
 
+    clean_trace = not _STEP_RE.sub("", pred_text.split("####", 1)[0]).strip()
     val_matches = 0
     full_matches = 0
     for i, (g_expr, _, g_val) in enumerate(gold_parsed):
@@ -366,10 +382,10 @@ def compute_step_decodability(pred_text: str, gold_steps: Sequence[str]) -> Dict
         v_ok = nums_equal(p_val, g_val)
         if v_ok:
             val_matches += 1
-            if _norm_expr(p_expr) == _norm_expr(g_expr):
+            if clean_trace and _norm_expr(p_expr) == _norm_expr(g_expr):
                 full_matches += 1
 
-    valid_pred = sum(1 for expr, _, val in pred_parsed if nums_equal(safe_eval_expr(expr), val))
+    valid_pred = sum(1 for expr, _, val in pred_parsed if clean_trace and nums_equal(safe_eval_expr(expr), val))
     return {
         "n_gold_steps": n_gold,
         "n_pred_steps": n_pred,

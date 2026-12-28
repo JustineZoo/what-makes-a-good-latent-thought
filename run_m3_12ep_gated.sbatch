@@ -66,7 +66,7 @@ case "$METHOD" in
     fi
     ;;
   colar_ca) OUT_DIR="outputs/m3_colar_ca_b12_4_${EPOCHS}ep_s${SEED}" ;;
-  codi)    OUT_DIR="outputs/m3_codi_k6_${EPOCHS}ep_s${SEED}" ;;
+  codi) echo "Use run_m3_codi_faithful.sbatch" >&2; exit 2 ;;
   mtp)     OUT_DIR="outputs/m3_mtp_c5_${EPOCHS}ep_s${SEED}" ;;
   cot)     OUT_DIR="outputs/m3_cot_${EPOCHS}ep_s${SEED}" ;;
   nocot)   OUT_DIR="outputs/m3_nocot_${EPOCHS}ep_s${SEED}" ;;
@@ -178,22 +178,6 @@ case "$METHOD" in
       --micro-batch-size "$MICRO_BS" \
       --eval-batch-size 32 \
       --lr 1e-4 \
-      --seed "$SEED" \
-      --target-modules "$TARGET_MODS" \
-      --out-dir "$OUT_DIR" \
-      "${EXTRA_ARGS[@]}"
-    ;;
-  codi)
-    python -m dlm.train.train_codi \
-      --recipe legacy \
-      --model-name "$MODEL" \
-      --n-latents 6 \
-      --kd-weight 20.0 \
-      --epochs "$EPOCHS" \
-      --batch-size 256 \
-      --micro-batch-size "$MICRO_BS" \
-      --eval-batch-size 32 \
-      --lr "$CODI_LR" \
       --seed "$SEED" \
       --target-modules "$TARGET_MODS" \
       --out-dir "$OUT_DIR" \

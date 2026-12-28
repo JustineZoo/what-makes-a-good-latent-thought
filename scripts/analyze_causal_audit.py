@@ -1051,11 +1051,14 @@ def run_analysis(audit_dir: Path, make_plots: bool = True) -> Dict[str, Any]:
         "premature_stop_stability": {},
     }
 
+    def model_dir(key):
+        return audit_dir / "faithful_codi" if key.endswith("_codi") else audit_dir
+
     for mk in list(GSM8K_MODELS) + list(PROSQA_MODELS):
-        cs = _load_json_if_exists(audit_dir / f"{mk}_cache_summary.json")
+        cs = _load_json_if_exists(model_dir(mk) / f"{mk}_cache_summary.json")
         if cs:
             if mk == "gsm8k_route_b":
-                c_rows = read_jsonl(audit_dir / f"{mk}_cache_test.jsonl")
+                c_rows = read_jsonl(model_dir(mk) / f"{mk}_cache_test.jsonl")
                 if c_rows:
                     tot = bin_n = agr = 0
                     for cr in c_rows:
@@ -1073,13 +1076,13 @@ def run_analysis(audit_dir: Path, make_plots: bool = True) -> Dict[str, Any]:
                         "coverage_binary": (bin_n / tot) if tot > 0 else float("nan"),
                     }
             summary["cache"][mk] = cs
-        sm = _load_json_if_exists(audit_dir / f"{mk}_smoke.json")
+        sm = _load_json_if_exists(model_dir(mk) / f"{mk}_smoke.json")
         if sm:
             summary["smoke"][mk] = sm
 
     for mk in GSM8K_MODELS:
-        r1 = read_jsonl(audit_dir / f"{mk}_rq1.jsonl")
-        r2 = read_jsonl(audit_dir / f"{mk}_rq2.jsonl")
+        r1 = read_jsonl(model_dir(mk) / f"{mk}_rq1.jsonl")
+        r2 = read_jsonl(model_dir(mk) / f"{mk}_rq2.jsonl")
         if r1:
             summary["rq1"][mk] = _summarize_rq1_model(r1)
         if r2:
@@ -1088,7 +1091,7 @@ def run_analysis(audit_dir: Path, make_plots: bool = True) -> Dict[str, Any]:
             summary["stratified"][mk] = _stratify_drift_and_buckets(r1, r2)
 
     for mk in ("gsm8k_route_b", "gsm8k_colar_ca"):
-        ss = _load_json_if_exists(audit_dir / f"{mk}_semantic_summary.json")
+        ss = _load_json_if_exists(model_dir(mk) / f"{mk}_semantic_summary.json")
         if ss:
             summary["semantic"][mk] = ss
 
@@ -1097,7 +1100,7 @@ def run_analysis(audit_dir: Path, make_plots: bool = True) -> Dict[str, Any]:
         summary["route_b_zero_hook_check"] = zero_chk
 
     for mk in ("gsm8k_codi", "gsm8k_colar_ca", "gsm8k_route_b") + PROSQA_MODELS:
-        es_rows = read_jsonl(audit_dir / f"{mk}_earlystop.jsonl")
+        es_rows = read_jsonl(model_dir(mk) / f"{mk}_earlystop.jsonl")
         if es_rows:
             cap = 6 if "codi" in mk else 12
             summary["earlystop"][mk] = _summarize_earlystop(es_rows, max_k=cap)
@@ -1105,9 +1108,9 @@ def run_analysis(audit_dir: Path, make_plots: bool = True) -> Dict[str, Any]:
                 summary["premature_stop_stability"] = _summarize_premature_stop_stability(es_rows)
 
     for mk in PROSQA_MODELS:
-        tf_rows = read_jsonl(audit_dir / f"{mk}_rq3_tf.jsonl")
-        pr = _load_json_if_exists(audit_dir / f"{mk}_rq3_probe.json")
-        h_pt = audit_dir / f"{mk}_rq3_hidden_test.pt"
+        tf_rows = read_jsonl(model_dir(mk) / f"{mk}_rq3_tf.jsonl")
+        pr = _load_json_if_exists(model_dir(mk) / f"{mk}_rq3_probe.json")
+        h_pt = model_dir(mk) / f"{mk}_rq3_hidden_test.pt"
         if tf_rows or pr:
             entry_rq3: Dict[str, Any] = {
                 "tf_by_t": _summarize_rq3_tf(tf_rows) if tf_rows else {},

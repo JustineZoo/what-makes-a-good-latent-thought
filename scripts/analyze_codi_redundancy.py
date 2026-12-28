@@ -981,7 +981,8 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
         summary["mu_t_pooled_1_6"][ds] = {}
 
         for m in DATASET_MODELS[ds]:
-            vd_path = audit_dir / "var_decomp" / f"{ds}_{m}_s0.json"
+            model_dir = audit_dir / "faithful_codi" if m == "codi" else audit_dir
+            vd_path = model_dir / "var_decomp" / f"{ds}_{m}_s0.json"
             if vd_path.exists():
                 vd_obj = json.loads(vd_path.read_text())
                 summary["var_decomp"][ds][m] = vd_obj
@@ -994,10 +995,10 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
             bm_map: Dict[str, Any] = {}
             fb_map: Dict[str, Any] = {}
             for s in args.seeds:
-                mp = audit_dir / "baseline" / f"{ds}_{m}_s{s}_meta.json"
+                mp = model_dir / "baseline" / f"{ds}_{m}_s{s}_meta.json"
                 if mp.exists():
                     bm_map[str(s)] = json.loads(mp.read_text())
-                eff = compute_effective_fallbacks(audit_dir, ds, m, s)
+                eff = compute_effective_fallbacks(model_dir, ds, m, s)
                 if eff is not None:
                     fb_map[str(s)] = eff
             if bm_map:
@@ -1005,12 +1006,12 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
             if fb_map:
                 summary["fallbacks_effective"][ds][m] = fb_map
 
-            per_seed, agg = load_and_verify_all_slot(audit_dir, ds, m, args.seeds)
+            per_seed, agg = load_and_verify_all_slot(model_dir, ds, m, args.seeds)
             if per_seed:
                 summary["all_slot_per_seed"][ds][m] = {str(s): v for s, v in per_seed.items()}
                 summary["all_slot_agg"][ds][m] = agg
 
-            mt = analyze_m_of_t(audit_dir, ds, m, seed=0)
+            mt = analyze_m_of_t(model_dir, ds, m, seed=0)
             if mt is not None:
                 summary["m_of_t"][ds][m] = mt
 

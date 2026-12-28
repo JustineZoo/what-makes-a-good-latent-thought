@@ -103,7 +103,7 @@ def test_answer_only_logic_scoring():
     r_ok = score_prediction("#### False", steps, "False", answer_only=True)
     assert r_ok.answer_correct is True
     assert r_ok.step_exact_acc == 1.0
-    assert r_ok.arithmetic_consistency == 1.0
+    assert r_ok.arithmetic_consistency is None
     assert r_ok.n_gold_steps == 0 and r_ok.n_pred_steps == 0
     assert r_ok.first_error_pos == -1
     assert r_ok.error_type == "none"
@@ -111,7 +111,7 @@ def test_answer_only_logic_scoring():
     r_bad = score_prediction("#### True", steps, "False", answer_only=True)
     assert r_bad.answer_correct is False
     assert r_bad.step_exact_acc == 0.0
-    assert r_bad.arithmetic_consistency == 0.0
+    assert r_bad.arithmetic_consistency is None
     assert r_bad.first_error_pos == 0
     assert r_bad.error_type == "wrong_answer"
 
@@ -148,3 +148,23 @@ def test_scientific_notation_and_large_decimal_exactness():
     assert score_prediction("#### 0.0000020107", [], "2.0107e-6").answer_correct is True
     assert score_prediction("#### 0.000001", [], "0").answer_correct is False
     assert decimals_equal(parse_decimal("1e-7"), Decimal("0")) is False
+
+
+def test_literal_boundaries_and_logic_errors():
+    for malformed in ("1,2", "1/2", "1e+", "1 and 2", "1.0.1", "1$2", "1\n2"):
+        assert extract_final_answer("<<0+1=1>> #### " + malformed) is None
+    assert not compute_step_decodability("nonsense <<1+1=2>> extra", ["<<1+1=2>>"])["all_steps_full_match"]
+    for body, kind in [("", "missing"), ("Ada is hot.", "wrong"), ("Ada is cold. Ada is hot.", "extra")]:
+        result = score_prediction(body + "#### False", ["Ada is cold."], "False")
+        assert result.error_type == f"{kind}_logic_step"
+        assert result.arithmetic_consistency is None
+        assert result.step_exact_acc < 1
+    assert not score_prediction("#### True\njunk", [], "True").answer_correct
+
+
+def test_logic_junk_does_not_depend_on_math_markers():
+    from dlm.eval.colar_probe import has_trailing_junk
+    gold = ["Ada is cold."]
+    assert not has_trailing_junk("Ada is cold.", gold)
+    assert has_trailing_junk("Ada is cold. Ada is cold.", gold)
+    assert has_trailing_junk("Ada is cold. nonsense", gold)

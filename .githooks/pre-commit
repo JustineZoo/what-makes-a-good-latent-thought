@@ -9,6 +9,6 @@ case "$STAGED" in
     else
       PY="python3"
     fi
-    "$PY" scripts/verify_results_log.py --staged --log results_log.md
+    "$PY" scripts/verify_results_log.py --source-only --staged --log results_log.md
     ;;
 esac

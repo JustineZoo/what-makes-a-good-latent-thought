@@ -75,14 +75,10 @@ MODEL_SPECS: Dict[Tuple[str, str], Dict[str, Any]] = {
     },
     ("gsm8k", "codi"): {
         "family": "codi",
-        "run_dir_tmpl": "outputs/m3_codi_k6_10ep_s{seed}",
+        "run_dir_tmpl": "outputs/m3_gsm8k_codi_faithful_k6_10ep_s{seed}",
         "ckpt_file": "codi_final.pt",
         "max_new_tokens": 24,
-        "expected_acc": {
-            0: 0.4184988627748294,
-            1: 0.3858984078847612,
-            2: 0.42456406368460955,
-        },
+        "expected_acc": None,
         "no_cot_ref_acc": 0.2820,
     },
     ("gsm8k", "colar_ca"): {
@@ -119,10 +115,10 @@ MODEL_SPECS: Dict[Tuple[str, str], Dict[str, Any]] = {
     },
     ("prosqa", "codi"): {
         "family": "codi",
-        "run_dir_tmpl": "outputs/m3_prosqa_codi_k6_15ep_s{seed}",
+        "run_dir_tmpl": "outputs/m3_prosqa_codi_faithful_k6_15ep_s{seed}",
         "ckpt_file": "codi_final.pt",
         "max_new_tokens": 24,
-        "expected_acc": {0: 0.964, 1: 0.996, 2: 0.994},
+        "expected_acc": None,
         "no_cot_ref_acc": 0.9987,
     },
     ("prosqa", "colar_ca"): {
@@ -138,7 +134,6 @@ MODEL_SPECS: Dict[Tuple[str, str], Dict[str, Any]] = {
 # Prior completed RQ1 reference flip rates (s0 GSM8K-Aug, val mu_t, closed_loop m=1).
 RQ1_REF_FLIP: Dict[Tuple[str, str], float] = {
     ("gsm8k", "route_b"): 0.3617,
-    ("gsm8k", "codi"): 0.0345,
 }
 
 # Trainable checkpoint key substrings that MUST never be missing on load.
@@ -1907,7 +1902,7 @@ class CODIStandaloneAdapter:
     """Adapter for CODI (fixed k=6 continuous thoughts, answer_prefix='Answer:')."""
 
     def __init__(self, dataset: str, model_name: str, seed: int, device: torch.device, dtype: torch.dtype):
-        from dlm.train.train_codi import build_codi_model, codi_build_kwargs_from_cfg
+        from dlm.train.train_codi import build_codi_model, faithful_codi_kwargs
 
         spec = MODEL_SPECS[(dataset, "codi")]
         self.dataset = dataset
@@ -1929,7 +1924,7 @@ class CODIStandaloneAdapter:
             base_dtype=dtype,
             device=device,
             gradient_checkpointing=False,
-            **codi_build_kwargs_from_cfg(self.cfg),
+            **faithful_codi_kwargs(self.cfg),
         )
         incompat = self.model.load_state_dict(ck["state_dict"], strict=False)
         self.load_report = verify_loaded_state_dict(
@@ -1947,11 +1942,8 @@ class CODIStandaloneAdapter:
         self.bias_norm = 0.0
         self.hook_description = "post-prj thought vector z at fixed slots t=1..6 between <bot> and <eot>"
         self.generate_from_eot = bool(getattr(self.model, "generate_from_eot", False))
-        self.logit_limit = (
-            getattr(self.model, "orig_vocab_size", None)
-            if self.generate_from_eot
-            else None
-        )
+        self.logit_limit = self.model.decode_vocab_limit
+        self.max_new_tokens = self.model.decode_budget
         k0_tail_desc = (
             "eot_embed (generate_from_eot=True; no answer prefix appended)"
             if self.generate_from_eot
@@ -1962,7 +1954,8 @@ class CODIStandaloneAdapter:
             f"(recipe={getattr(self.model, 'recipe', 'legacy')}, generate_from_eot={self.generate_from_eot}). "
             f"k0_strip feeds [Q, bot_embed, {k0_tail_desc}] directly (0 thought forward passes, 0 thought vectors)."
         )
-        self.expected_acc = float(spec["expected_acc"][seed])
+        metrics = self.run_dir / f"metrics_{dataset}.json"
+        self.expected_acc = float(json.loads(metrics.read_text())["answer_accuracy"])
         self.no_cot_ref_acc = float(spec["no_cot_ref_acc"])
         print(
             f"[load:{dataset}:codi:s{seed}] ckpt={self.ckpt_path} n_latents={self.n_latents} "
@@ -3646,6 +3639,8 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
     splits = load_dataset_all_splits(args.dataset) if args.mode != "var_decomp" else {}
 
     for mk in args.models:
+        out_dir = Path(args.out_dir) / "faithful_codi" if mk == "codi" else Path(args.out_dir)
+        out_dir.mkdir(parents=True, exist_ok=True)
         for seed in args.seeds:
             if args.mode == "stats_cache":
                 run_stats_cache(args.dataset, mk, seed, args.model_name, out_dir, device, dtype, env_info, splits, args.resume)

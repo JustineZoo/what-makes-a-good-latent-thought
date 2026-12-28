@@ -126,6 +126,10 @@ def maybe_save_best_val_ckpt(
     }
     tmp = best_path.with_name(f"{best_path.name}.tmp.{os.getpid()}")
     torch.save(payload, tmp)
+    # Keep the old inode, including peaks written before versioned snapshots.
+    if best_path.exists():
+        old = best_path.with_name(f"peak_e{best_val_epoch}_before_step{update_step}.pt")
+        os.link(best_path, old)
     tmp.replace(best_path)
     return val_f, int(epoch), True
 
@@ -159,6 +163,7 @@ def codi_build_kwargs_from_cfg(cfg: Mapping[str, Any]) -> Dict[str, Any]:
         "recipe": recipe,
     }
     for key in (
+        "protocol",
         "answer_prefix",
         "include_last_cot",
         "use_bos",
@@ -178,12 +183,40 @@ def codi_build_kwargs_from_cfg(cfg: Mapping[str, Any]) -> Dict[str, Any]:
     return kw
 
 
+def faithful_codi_kwargs(cfg: Mapping[str, Any]) -> Dict[str, Any]:
+    """Evaluation must never infer a recipe from the directory name."""
+    if cfg.get("recipe") != "faithful":
+        raise ValueError("Expected an explicitly faithful CODI checkpoint")
+    return codi_build_kwargs_from_cfg(cfg)
+
+
+def accumulation_weight(index: int, n: int, micro: int, effective: int) -> float:
+    """Sample share of a one-based microbatch in its actual optimizer window."""
+    if micro <= 0 or effective <= 0 or effective % micro:
+        raise ValueError("effective batch must be a positive multiple of micro batch")
+    offset = (index - 1) * micro
+    if not 0 <= offset < n:
+        raise ValueError("microbatch outside dataset")
+    return min(micro, n - offset) / min(effective, n - offset // effective * effective)
+
+
+def save_once(payload, path: Path) -> None:
+    """Publish a complete snapshot atomically, with no replacement race."""
+    tmp = path.with_name(f"{path.name}.tmp.{os.getpid()}")
+    try:
+        torch.save(payload, tmp)
+        os.link(tmp, path)
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
 def filter_codi_train_examples(
     examples: Sequence[object],
     tokenizer,
     max_token_num: int = 0,
     skip_non_digit_answer: bool = False,
     use_newline_delims: bool = False,
+    historical_prefix: bool = False,
 ) -> List[object]:
     """Match official `zhenyi4/codi` train.py filtering (`max_token_num`, non-digit-start answers)."""
     if max_token_num <= 0 and not skip_non_digit_answer:
@@ -202,7 +235,8 @@ def filter_codi_train_examples(
             if use_newline_delims:
                 text = f"{ex.question.strip()}\n{sep}{cot}\n{sep}The answer is: {ans}"
             else:
-                text = f"{ex.question.strip()}{cot}The answer is: {ans}"
+                prefix = "The answer is: " if historical_prefix else ""
+                text = f"{ex.question.strip()}{cot}{prefix}{ans}"
             if len(tokenizer.encode(text)) > max_token_num:
                 n_too_long += 1
                 continue
@@ -242,6 +276,7 @@ def build_codi_model(
     use_newline_delims: Optional[bool] = None,
     leading_space_answer: Optional[bool] = None,
     generate_from_eot: Optional[bool] = None,
+    protocol: str = "v1",
 ) -> CODI:
     from peft import LoraConfig, TaskType, get_peft_model
     from transformers import AutoModelForCausalLM, AutoTokenizer
@@ -309,6 +344,7 @@ def build_codi_model(
         use_newline_delims=use_newline_delims,
         leading_space_answer=leading_space_answer,
         generate_from_eot=generate_from_eot,
+        protocol=protocol,
         orig_vocab_size=orig_vocab_size,
         pad_token_id=explicit_pad_id,
     ).to(device)
@@ -323,7 +359,7 @@ def evaluate_codi(
     save_preds_path: Optional[str] = None,
 ) -> Dict[str, object]:
     if max_new_tokens is None:
-        max_new_tokens = 32 if getattr(model, "generate_from_eot", False) else 24
+        max_new_tokens = getattr(model, "decode_budget", 24)
     model.eval()
     ds = CoLaRQSADataset(examples)
     loader = DataLoader(ds, batch_size=batch_size, shuffle=False, collate_fn=collate_qsa)
@@ -391,7 +427,7 @@ def evaluate_codi(
 
 @torch.no_grad()
 def benchmark_codi_bs1_latency(model: CODI, examples: Sequence[object]) -> Dict[str, float]:
-    max_new = 32 if getattr(model, "generate_from_eot", False) else 24
+    max_new = getattr(model, "decode_budget", 24)
     model.eval()
     device = next(model.llm.parameters()).device
     for ex in examples[:2]:
@@ -479,6 +515,7 @@ def build_argparser():
     p.add_argument("--prontoqa-test", default="data/prontoqa/prontoqa_test.json")
     p.add_argument("--gsm-symbolic-path", default=None, help="Optional local GSM-Symbolic main/test.jsonl path")
     p.add_argument("--no-grad-ckpt", action="store_true", help="Recommended on A100 for fast Student KV cache")
+    p.add_argument("--protocol", choices=["v1", "v2"], help="Explicit historical replay or corrected training/decoding")
     p.add_argument("--resume", action="store_true")
     p.add_argument("--max-run-minutes", type=float, default=0.0)
     p.add_argument("--n-eff-samples", type=int, default=200)
@@ -552,6 +589,23 @@ def main(argv=None):
     if args.resume and should_skip_completed(out_dir):
         print(f"[resume] {out_dir}/summary.txt already exists; skipping completed run.")
         return
+    if (out_dir / "codi_final.pt").exists():
+        raise FileExistsError("Final weights already exist. Use evaluation-only recovery or a fresh directory.")
+    # Existing resume files predate v2. Never switch algorithms mid-chain.
+    marker = out_dir / "codi_protocol.txt"
+    continuing = (out_dir / "resume_latest.pt").exists()
+    if continuing and not args.resume:
+        raise FileExistsError("Existing resume checkpoint requires --resume")
+    prior = marker.read_text().strip() if marker.exists() else ("v1" if continuing else None)
+    protocol = args.protocol or prior or "v2"
+    if protocol not in ("v1", "v2") or (prior and prior != protocol):
+        raise ValueError("CODI protocol mismatch. Use a fresh output directory.")
+    if not marker.exists():
+        with marker.open("x") as f:
+            f.write(protocol)
+    args.protocol = resolved_cfg["protocol"] = protocol
+    historical = protocol == "v1"
+    print(f"[CODI] protocol={protocol}, historical_tail_and_filter={historical}", flush=True)
     wall_t0 = time.time()
     wall_mono_t0 = time.monotonic()
     max_epoch_sec = 0.0
@@ -588,11 +642,13 @@ def main(argv=None):
         max_token_num=int(resolved_cfg["max_token_num"]),
         skip_non_digit_answer=bool(resolved_cfg["skip_non_digit_answer"]),
         use_newline_delims=bool(resolved_cfg["use_newline_delims"]),
+        historical_prefix=historical,
     )
     train_ds = CoLaRQSADataset(train_examples)
-    loader = DataLoader(train_ds, batch_size=args.micro_batch_size, shuffle=True, collate_fn=collate_qsa, drop_last=True)
+    loader = DataLoader(train_ds, batch_size=args.micro_batch_size, shuffle=True, collate_fn=collate_qsa, drop_last=historical)
     eff_bs = int(resolved_cfg["batch_size"])
-    grad_accum = max(1, eff_bs // args.micro_batch_size)
+    accumulation_weight(1, len(train_ds), args.micro_batch_size, eff_bs)
+    grad_accum = eff_bs // args.micro_batch_size
     total_updates = math.ceil(len(loader) / grad_accum) * args.epochs
     snap_1, snap_2 = max(1, total_updates // 3), max(1, (2 * total_updates) // 3)
 
@@ -625,13 +681,16 @@ def main(argv=None):
             tokens_seen += len(batch["question"])
             with torch.amp.autocast("cuda", dtype=amp_dtype, enabled=(device.type == "cuda")):
                 loss_dict = model(batch["question"], batch["steps"], batch["answer"])
-                loss = loss_dict["total_loss"] / grad_accum
+                weight = 1 / grad_accum if historical else accumulation_weight(
+                    micro_idx, len(train_ds), args.micro_batch_size, eff_bs
+                )
+                loss = loss_dict["total_loss"] * weight
 
             scaler.scale(loss).backward()
             run_loss += float(loss.detach())
-            run_stu += float(loss_dict["student_loss"]) / grad_accum
-            run_tea += float(loss_dict["teacher_loss"]) / grad_accum
-            run_kd += float(loss_dict["kd_loss"]) / grad_accum
+            run_stu += float(loss_dict["student_loss"]) * weight
+            run_tea += float(loss_dict["teacher_loss"]) * weight
+            run_kd += float(loss_dict["kd_loss"]) * weight
 
             if micro_idx % grad_accum == 0 or micro_idx == len(loader):
                 cur_lr = _compute_lr(update_step, total_updates, args.lr, args.warmup_frac, not args.no_cosine_decay)
@@ -639,9 +698,14 @@ def main(argv=None):
                     g["lr"] = cur_lr
                 scaler.unscale_(optimizer)
                 torch.nn.utils.clip_grad_norm_(trainable, float(resolved_cfg["max_grad_norm"]))
+                old_scale = scaler.get_scale()
                 scaler.step(optimizer)
                 scaler.update()
                 optimizer.zero_grad(set_to_none=True)
+                if scaler.get_scale() < old_scale:
+                    print("[CODI] nonfinite gradients, optimizer step skipped", flush=True)
+                    run_loss, run_stu, run_tea, run_kd, log_window = 0., 0., 0., 0., 0
+                    continue
                 update_step += 1
                 log_window += 1
 
@@ -656,7 +720,7 @@ def main(argv=None):
                     run_loss, run_stu, run_tea, run_kd, log_window = 0.0, 0.0, 0.0, 0.0, 0
 
                 if update_step in (snap_1, snap_2):
-                    torch.save(
+                    save_once(
                         {"state_dict": {k: v.cpu() for k, v in model.state_dict().items() if k in save_names}, "cfg": resolved_cfg, "step": update_step},
                         out_dir / f"ckpt_step_{update_step}.pt",
                     )
@@ -723,7 +787,7 @@ def main(argv=None):
                     return
 
     (out_dir / "epoch_history.json").write_text(json.dumps(epoch_history, indent=2))
-    torch.save(
+    save_once(
         {"state_dict": {k: v.cpu() for k, v in model.state_dict().items() if k in save_names}, "cfg": resolved_cfg, "step": update_step},
         out_dir / "codi_final.pt",
     )

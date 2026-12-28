@@ -262,6 +262,6 @@ def test_pareto_aggregator_extract_and_format(tmp_path):
     pareto_main(["--outputs-root", str(tmp_path), "--out-json", str(out_json), "--out-txt", str(out_txt)])
     assert out_json.exists() and out_txt.exists()
     payload = json.loads(out_json.read_text())
-    assert len(payload["rows"]) == 7
+    assert len(payload["rows"]) == 6  # Quarantined CODI excluded
     assert payload["rows"][0]["e2e_ans"] == pytest.approx(0.375)
     assert "CA 8/8 (s0, sym)" in out_txt.read_text()

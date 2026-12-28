@@ -245,12 +245,17 @@ def truncate_at_first_eos(
     return ids
 
 
-def has_trailing_junk(text: str) -> bool:
-    """Detect math-marker-only tail gibberish (`<< <<`, `0000000`, `>>7`, `>>+`).
+def has_trailing_junk(text: str, gold_steps=()) -> bool:
+    """Flag syntactic residue or repeated logic sentences, without claiming entailment."""
+    from dlm.eval.gsm8k_metrics import _STEP_RE, _logic_tail_value, _split_clean_sentences
 
-    Does not detect natural-language / logic-prose repetition; keep semantics
-    fixed for comparability across saved probe JSON artifacts.
-    """
+    if gold_steps and not any(_STEP_RE.search(step) for step in gold_steps):
+        sentences = _split_clean_sentences(text.split("####", 1)[0])
+        return (not sentences or len(set(sentences)) < len(sentences)
+                or any(_logic_tail_value(step) is None for step in sentences))
+    if gold_steps:
+        body = text.split("####", 1)[0]
+        return not body.strip() or bool(_STEP_RE.sub("", body).strip())
     return any(tok in text for tok in ("<< <<", "0000000", ">>7", ">>+"))
 
 
@@ -311,7 +316,7 @@ def evaluate_factor_c(
                     txt = tok.decode(trunc, skip_special_tokens=True)
                 else:
                     txt = tok.decode(row, skip_special_tokens=True)
-                if has_trailing_junk(txt):
+                if has_trailing_junk(txt, ex.steps):
                     junk_counts[key] += 1
                 pred_step_counts[key] += int(compute_step_decodability(txt, ex.steps)["n_pred_steps"])
                 bucket.append(score_prediction(txt, ex.steps, ex.answer))

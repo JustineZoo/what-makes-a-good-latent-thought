@@ -23,7 +23,6 @@ REFERENCE_BASELINES: List[Tuple[str, str, Optional[str]]] = [
     ("Route B 12/4 (s0, ref)", "m2_compute_aware_gen_b12_4_s0", "m2_compute_aware_b12_4_s0"),
     ("CoLaR c=4 (s0, ref)", "m2_colar_7mod_c4_s0", None),
     ("CoLaR c=5 (s0, ref)", "m2_colar_7mod_c5_s0", None),
-    ("CODI k=6 (s0, ref)", "m2_codi_k6_3ep_s0", None),
 ]
 
 

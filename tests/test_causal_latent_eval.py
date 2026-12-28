@@ -415,3 +415,19 @@ def test_evaluate_route_b_3seed_position_ids_shape(monkeypatch):
     recs = rq3_mod.evaluate_route_b_3seed(items, exs, "dummy", torch.device("cpu"), torch.float32)
     assert len(recs) == 1 and recs[0]["n_latent_pred"] == 2
     assert seen_pos == [[[0, 1, 2, 3, 4]], [[5]], [[6]]]
+
+
+def test_empty_semantic_arm_is_not_a_rate(tmp_path, monkeypatch):
+    import json
+    from types import SimpleNamespace
+    from scripts import causal_latent_eval as audit
+
+    adapter = SimpleNamespace(family="colar", dataset="gsm8k", model_key="demo", tok=None)
+    (tmp_path / "demo_cache_test.jsonl").write_text("")
+    audit.torch.save({"z_lists": []}, tmp_path / "demo_baseline_latents_test.pt")
+    audit.torch.save({"mu_by_step": {}, "mu_global": None}, tmp_path / "demo_val_means.pt")
+    monkeypatch.setattr(audit, "load_dataset_splits", lambda _: {"test": []})
+    audit.run_semantic_mode(adapter, tmp_path)
+    data = json.loads((tmp_path / "demo_semantic_summary.json").read_text())
+    assert data["empty_reason"] and data["pos_control_match_rate"] is None
+    assert all(rate is None for rate in data["local_operand_uptake_all_eligible"].values())

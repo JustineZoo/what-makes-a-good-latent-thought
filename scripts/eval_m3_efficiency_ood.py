@@ -16,7 +16,7 @@ from transformers import AutoModelForCausalLM, AutoTokenizer
 from dlm.data.ood_math import load_ood_math_split
 from dlm.eval.eval_phase2_suite import benchmark_bs1_latency, eval_colar_with_kv, load_splits_for_dataset
 from dlm.models.codec_colar_gen import CodecTargetCoLaR
-from dlm.train.train_codi import benchmark_codi_bs1_latency, build_codi_model, codi_build_kwargs_from_cfg
+from dlm.train.train_codi import benchmark_codi_bs1_latency, build_codi_model, faithful_codi_kwargs
 from dlm.train.train_colar_codec_gen import load_frozen_codec
 from dlm.train.train_llm_baseline import evaluate_split
 from dlm.train.train_phase2_colar import build_colar_model
@@ -309,10 +309,10 @@ def eval_mtp_dir(d: Path, splits_cache: Dict[str, dict], device: torch.device, d
 def eval_codi_dir(d: Path, splits_cache: Dict[str, dict], device: torch.device, dtype, model_name: str = DEFAULT_MODEL) -> None:
     ckpt_p = d / "codi_final.pt"
     if not ckpt_p.exists():
-        print(f"[skip] missing {ckpt_p}")
-        return
+        raise FileNotFoundError(ckpt_p)
     ck = torch.load(ckpt_p, map_location="cpu", weights_only=False)
     cfg = dict(ck.get("cfg", {}))
+    model_kwargs = faithful_codi_kwargs(cfg)
     ds_name = _detect_dataset(d.name, cfg)
     ds_splits = _get_splits(splits_cache, ds_name)
     model = build_codi_model(
@@ -320,7 +320,7 @@ def eval_codi_dir(d: Path, splits_cache: Dict[str, dict], device: torch.device, 
         base_dtype=dtype,
         device=device,
         gradient_checkpointing=False,
-        **codi_build_kwargs_from_cfg(cfg),
+        **model_kwargs,
     )
     model.load_state_dict(ck["state_dict"], strict=False)
     eff = benchmark_codi_bs1_latency(model, ds_splits["test"][:200])

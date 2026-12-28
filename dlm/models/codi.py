@@ -52,6 +52,7 @@ class CODI(nn.Module):
         use_newline_delims: Optional[bool] = None,
         leading_space_answer: Optional[bool] = None,
         generate_from_eot: Optional[bool] = None,
+        protocol: str = "v1",
         orig_vocab_size: Optional[int] = None,
         pad_token_id: Optional[int] = None,
     ):
@@ -78,6 +79,14 @@ class CODI(nn.Module):
         self.use_newline_delims = False if use_newline_delims is None else bool(use_newline_delims)
         self.leading_space_answer = faithful if leading_space_answer is None else bool(leading_space_answer)
         self.generate_from_eot = faithful if generate_from_eot is None else bool(generate_from_eot)
+        if protocol not in ("v1", "v2"):
+            raise ValueError(f"Unknown CODI protocol {protocol}")
+        self.protocol = protocol
+        self.decode_budget = (256 if protocol == "v2" else 32) if self.generate_from_eot else 24
+        self.decode_vocab_limit = None
+        if self.generate_from_eot and orig_vocab_size is not None:
+            # Upstream test.py slices resized vocab minus EOT (orig + 3 - 1).
+            self.decode_vocab_limit = orig_vocab_size + (2 if protocol == "v2" else 0)
         self._explicit_pad_token_id = int(pad_token_id) if pad_token_id is not None else None
         self.orig_vocab_size = int(orig_vocab_size) if orig_vocab_size is not None else None
 
@@ -390,15 +399,16 @@ class CODI(nn.Module):
         t_ids, t_mask, t_pos, t_lbl, t_distill_idx = self._build_teacher_inputs(
             q_ids_list, steps_list, answers, device=device
         )
-        t_out = self.llm(
-            input_ids=t_ids,
-            attention_mask=t_mask,
-            position_ids=t_pos,
-            labels=t_lbl,
-            use_cache=False,
-            output_hidden_states=True,
-        )
-        teacher_loss = t_out.loss
+        teacher_inputs = dict(input_ids=t_ids, attention_mask=t_mask, position_ids=t_pos,
+                              use_cache=False, output_hidden_states=True)
+        if self.protocol == "v2" and self.recipe == "faithful":
+            # Upstream uses distinct dropout realizations for KD targets and teacher CE.
+            with torch.no_grad():
+                t_out = self.llm(**teacher_inputs)
+            teacher_loss = self.llm(**teacher_inputs, labels=t_lbl).loss
+        else:
+            t_out = self.llm(**teacher_inputs, labels=t_lbl)
+            teacher_loss = t_out.loss
         hs_start = 0 if self.include_embed_layer_kd else 1
         t_stack = torch.stack(t_out.hidden_states[hs_start:], dim=1)
         b_idx = torch.arange(B, device=device)
@@ -499,7 +509,9 @@ class CODI(nn.Module):
         - Legacy (`generate_from_eot=False`): [Q, <bot>] -> n_latents -> [<eot>, Answer:] -> greedy decode.
         """
         if max_new_tokens is None:
-            max_new_tokens = 32 if self.generate_from_eot else 24
+            max_new_tokens = self.decode_budget
+        if max_new_tokens < 1:
+            raise ValueError("max_new_tokens must be positive")
         B = len(questions)
         emb_layer = self.get_input_embeddings()
         device = emb_layer.weight.device
@@ -544,7 +556,7 @@ class CODI(nn.Module):
 
             eos_id = self._eos_id()
             pad_id = self._pad_id()
-            logit_limit = self.orig_vocab_size if (self.generate_from_eot and self.orig_vocab_size is not None) else None
+            logit_limit = self.decode_vocab_limit
 
             def _pick_next(step_logits: torch.Tensor) -> torch.Tensor:
                 sl = step_logits[:, :logit_limit] if logit_limit is not None else step_logits

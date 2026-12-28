@@ -27,7 +27,7 @@ import torch
 from dlm.data.gsm8k_aug import load_gsm8k_aug_splits
 from dlm.eval.eval_phase2_suite import benchmark_bs1_latency
 from dlm.eval.gsm8k_metrics import extract_steps, nums_equal, safe_eval_expr
-from dlm.train.train_codi import benchmark_codi_bs1_latency, build_codi_model, codi_build_kwargs_from_cfg
+from dlm.train.train_codi import benchmark_codi_bs1_latency, build_codi_model, faithful_codi_kwargs
 from dlm.train.train_phase2_colar import build_colar_model
 from dlm.train.train_phase2_token_mtp import build_token_mtp_model, compute_kv_cache_kb
 
@@ -38,7 +38,7 @@ MODEL_SPECS: Tuple[Tuple[str, str, str], ...] = (
     ("m3_cot_10ep", "baseline_cot", "outputs/m3_cot_10ep_s{}"),
     ("m3_nocot_10ep", "baseline_nocot", "outputs/m3_nocot_10ep_s{}"),
     ("m3_route_b_10ep", "codec_gen", "outputs/m3_route_b_10ep_s{}"),
-    ("m3_codi_k6_10ep", "codi", "outputs/m3_codi_k6_10ep_s{}"),
+    ("m3_gsm8k_codi_faithful_k6_10ep", "codi", "outputs/m3_gsm8k_codi_faithful_k6_10ep_s{}"),
     ("m3_mtp_c5_10ep", "mtp", "outputs/m3_mtp_c5_10ep_s{}"),
     ("m3_colar_ca_b12_4_10ep", "colar", "outputs/m3_colar_ca_b12_4_10ep_s{}"),
     ("m3_colar7_c4_10ep", "colar", "outputs/m3_colar7_c4_10ep_s{}"),
@@ -332,7 +332,7 @@ def _bench_codi_bs1(
         base_dtype=dtype,
         device=device,
         gradient_checkpointing=False,
-        **codi_build_kwargs_from_cfg(cfg),
+        **faithful_codi_kwargs(cfg),
     )
     model.load_state_dict(ck["state_dict"], strict=False)
     out = benchmark_codi_bs1_latency(model, examples)

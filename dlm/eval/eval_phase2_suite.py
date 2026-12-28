@@ -395,11 +395,11 @@ def evaluate_colar_probe_on_model(
                     f_txt = tok.decode(f_row, skip_special_tokens=True)
             else:
                 f_txt = ""
-            if has_trailing_junk(r_txt):
+            if has_trailing_junk(r_txt, ex.steps):
                 junk["recon"] += 1
-            if has_trailing_junk(t_txt):
+            if has_trailing_junk(t_txt, ex.steps):
                 junk["tf"] += 1
-            if has_trailing_junk(f_txt):
+            if has_trailing_junk(f_txt, ex.steps):
                 junk["fr"] += 1
             recon_res.append(score_prediction(r_txt, ex.steps, ex.answer))
             tf_res.append(score_prediction(t_txt, ex.steps, ex.answer))

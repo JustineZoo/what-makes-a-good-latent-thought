@@ -72,9 +72,9 @@ MODEL_REGISTRY: Dict[str, Dict[str, Any]] = {
     "gsm8k_codi": {
         "family": "codi",
         "dataset": "gsm8k",
-        "run_dir": "outputs/m3_codi_k6_10ep_s0",
+        "run_dir": "outputs/m3_gsm8k_codi_faithful_k6_10ep_s0",
         "ckpt_file": "codi_final.pt",
-        "expected_acc": 0.4184988627748294,
+        "expected_acc": None,
         "alt_expected_acc": None,
         "probe_ckpt": None,
         "max_new_tokens": 24,
@@ -116,9 +116,9 @@ MODEL_REGISTRY: Dict[str, Dict[str, Any]] = {
     "prosqa_codi": {
         "family": "codi",
         "dataset": "prosqa",
-        "run_dir": "outputs/m3_prosqa_codi_k6_15ep_s0",
+        "run_dir": "outputs/m3_prosqa_codi_faithful_k6_15ep_s0",
         "ckpt_file": "codi_final.pt",
-        "expected_acc": 0.964,
+        "expected_acc": None,
         "alt_expected_acc": None,
         "probe_ckpt": None,
         "max_new_tokens": 24,
@@ -1821,17 +1821,20 @@ class CODIAdapter(BaseCausalAdapter):
 
     def __init__(self, model_key: str, spec: Mapping[str, Any], model_name: str, device: torch.device, dtype: torch.dtype):
         super().__init__(model_key, spec, device, dtype)
-        from dlm.train.train_codi import build_codi_model, codi_build_kwargs_from_cfg
+        from dlm.train.train_codi import build_codi_model, faithful_codi_kwargs
 
         run_dir = Path(spec["run_dir"])
         ck = torch.load(run_dir / str(spec["ckpt_file"]), map_location="cpu", weights_only=False)
         self.cfg = dict(ck.get("cfg", {}))
+        self.spec = dict(spec)
+        metrics = run_dir / f"metrics_{spec['dataset']}.json"
+        self.spec["expected_acc"] = json.loads(metrics.read_text())["answer_accuracy"]
         self.model = build_codi_model(
             model_name=model_name,
             base_dtype=dtype,
             device=device,
             gradient_checkpointing=False,
-            **codi_build_kwargs_from_cfg(self.cfg),
+            **faithful_codi_kwargs(self.cfg),
         )
         self.model.load_state_dict(ck["state_dict"], strict=False)
         self.model.eval()
@@ -1841,11 +1844,8 @@ class CODIAdapter(BaseCausalAdapter):
         self.max_k_cap = self.n_latents
         self.pref_t = torch.tensor(self.model.prefix_ids, device=device, dtype=torch.long).unsqueeze(0)
         self.generate_from_eot = bool(getattr(self.model, "generate_from_eot", False))
-        self.logit_limit = (
-            getattr(self.model, "orig_vocab_size", None)
-            if self.generate_from_eot
-            else None
-        )
+        self.logit_limit = self.model.decode_vocab_limit
+        self.max_new_tokens = self.model.decode_budget
 
     def _prefix_embeds(self, question: str) -> torch.Tensor:
         if hasattr(self.model, "_encode_question"):
@@ -3122,10 +3122,11 @@ def run_semantic_mode(
             "n_unique_y_cf": n_unique_ycf,
         },
         "skip_counts": skip_counts,
+        "empty_reason": None if n_eligible else "no eligible examples after filtering",
         "pos_control_match_y_base": n_pos_ctrl_exact,
-        "pos_control_match_rate": (n_pos_ctrl_exact / n_eligible) if n_eligible > 0 else float("nan"),
+        "pos_control_match_rate": (n_pos_ctrl_exact / n_eligible) if n_eligible > 0 else None,
         "local_operand_uptake_all_eligible": {
-            arm: (sum(1 for r in rows if r[arm]["local_operand_uptake"]) / n_eligible) if n_eligible > 0 else float("nan")
+            arm: (sum(1 for r in rows if r[arm]["local_operand_uptake"]) / n_eligible) if n_eligible > 0 else None
             for arm in ("pos_control", "semantic_edit", "zero", "mean_step")
         },
         "unique_ycf_outcome_counts": {
@@ -3134,7 +3135,7 @@ def run_semantic_mode(
         },
         "wall_sec": time.perf_counter() - t0,
     }
-    atomic_write_text(out_dir / f"{adapter.model_key}_semantic_summary.json", json.dumps(summary, indent=2))
+    atomic_write_text(out_dir / f"{adapter.model_key}_semantic_summary.json", json.dumps(summary, indent=2, allow_nan=False))
     print(f"[semantic:{adapter.model_key}] eligible={n_eligible} unique_ycf={n_unique_ycf} pos_ctrl={n_pos_ctrl_exact}/{n_eligible} skips={skip_counts}", flush=True)
     return summary
 
@@ -3491,6 +3492,8 @@ def main() -> None:
     args = p.parse_args()
 
     out_dir = Path(args.out_dir)
+    if args.model.endswith("_codi"):
+        out_dir /= "faithful_codi"
     out_dir.mkdir(parents=True, exist_ok=True)
 
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")

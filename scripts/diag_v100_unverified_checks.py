@@ -42,7 +42,7 @@ from dlm.eval.gsm8k_metrics import score_prediction
 from dlm.models.phase2_colar import get_position_ids_from_attention_mask
 from dlm.train.train_codi import (
     build_codi_model,
-    codi_build_kwargs_from_cfg,
+    faithful_codi_kwargs,
     extract_codi_pred_answer,
 )
 from dlm.train.train_phase2_colar import build_colar_model
@@ -188,7 +188,7 @@ def run_pq2_teacher_check(
             base_dtype=dtype,
             device=device,
             gradient_checkpointing=False,
-            **codi_build_kwargs_from_cfg(cfg),
+            **faithful_codi_kwargs(cfg),
         )
         model.load_state_dict(ck["state_dict"], strict=False)
         model.eval()

@@ -34,13 +34,13 @@ from scripts.bench_m3_bs1_matched import (
 
 
 def _logic_model_specs(dataset: str, prefix: str | None = None) -> Tuple[Tuple[str, str, str], ...]:
-    pfx = prefix or f"m3_{dataset.lower()}"
+    pfx = prefix or ("m3_prontoqa_v2" if dataset.lower() == "prontoqa" else "m3_prosqa")
     return (
         (f"{pfx}_cot_15ep", "baseline_cot", f"outputs/{pfx}_cot_15ep_s{{}}"),
         (f"{pfx}_nocot_15ep", "baseline_nocot", f"outputs/{pfx}_nocot_15ep_s{{}}"),
         (f"{pfx}_rb_gen_15ep", "codec_gen", f"outputs/{pfx}_rb_gen_15ep_s{{}}"),
         (f"{pfx}_rap_gen_15ep", "codec_gen", f"outputs/{pfx}_rap_gen_15ep_s{{}}"),
-        (f"{pfx}_codi_k6_15ep", "codi", f"outputs/{pfx}_codi_k6_15ep_s{{}}"),
+        (f"m3_{dataset.lower()}_codi_faithful_k6_15ep", "codi", f"outputs/m3_{dataset.lower()}_codi_faithful_k6_15ep_s{{}}"),
         (f"{pfx}_mtp_c5_15ep", "mtp", f"outputs/{pfx}_mtp_c5_15ep_s{{}}"),
         (f"{pfx}_colar_ca_b12_4_15ep", "colar", f"outputs/{pfx}_colar_ca_b12_4_15ep_s{{}}"),
         (f"{pfx}_colar7_15ep", "colar", f"outputs/{pfx}_colar7_15ep_s{{}}"),
@@ -106,7 +106,7 @@ def main() -> None:
     import peft
     import transformers
 
-    pfx = args.prefix or f"m3_{args.dataset}"
+    pfx = args.prefix or ("m3_prontoqa_v2" if args.dataset == "prontoqa" else "m3_prosqa")
     out_json = Path(args.out_json or f"outputs/{pfx}_bs1_a100_matched.json")
     out_txt = Path(args.out_txt or f"outputs/{pfx}_bs1_a100_matched.txt")
     specs = _logic_model_specs(args.dataset, prefix=args.prefix)

@@ -158,6 +158,11 @@ def build_argparser():
     return p
 
 
+def format_arithmetic(metrics):
+    value = metrics["arithmetic_consistency"]
+    return "N/A" if value is None else f"{value * 100:.2f}%"
+
+
 def main(argv=None):
     args = build_argparser().parse_args(argv)
     random.seed(args.seed)
@@ -335,9 +340,9 @@ def main(argv=None):
         f"Updates: {update_step} | Batch Size: {args.batch_size} | Tokens Seen: {tokens_seen:,}\n"
         f"LoRA: r={args.lora_r}, alpha={args.lora_alpha} | LR: {args.lr}\n"
         f"Validation (n={val_metrics['n']}): Answer Acc = {val_metrics['answer_accuracy']*100:.2f}% | "
-        f"Step Exact = {val_metrics['step_exact_accuracy']*100:.2f}% | Arith Consist = {val_metrics['arithmetic_consistency']*100:.2f}%\n"
+        f"Step Exact = {val_metrics['step_exact_accuracy']*100:.2f}% | Arith Consist = {format_arithmetic(val_metrics)}\n"
         f"Official Test (n={test_metrics['n']}): Answer Acc = {test_metrics['answer_accuracy']*100:.2f}% | "
-        f"Step Exact = {test_metrics['step_exact_accuracy']*100:.2f}% | Arith Consist = {test_metrics['arithmetic_consistency']*100:.2f}%\n"
+        f"Step Exact = {test_metrics['step_exact_accuracy']*100:.2f}% | Arith Consist = {format_arithmetic(test_metrics)}\n"
         f"Mean First-Error Pos: {test_metrics['mean_first_error_pos']:.2f} | Errors: {test_metrics['error_type_counts']}\n"
         f"================================================================\n"
     )

@@ -31,7 +31,7 @@ MICRO_BS="${MICRO_BS:-8}"
 MAX_RUN_MIN="${MAX_RUN_MIN:-300}"
 CODI_LR="${CODI_LR:-8e-4}"
 NO_GRAD_CKPT="${NO_GRAD_CKPT:-1}"
-OUT_DIR="outputs/m2_codi_k6_${EPOCHS}ep_s${SEED}"
+OUT_DIR="outputs/m2_codi_faithful_k6_${EPOCHS}ep_s${SEED}"
 
 if [ -f "${OUT_DIR}/summary.txt" ]; then
   echo "[CODI 3ep] ${OUT_DIR}/summary.txt already exists; skipping slice cleanly."
@@ -49,12 +49,12 @@ echo " Node: $(hostname) | Out: ${OUT_DIR} | MicroBS=${MICRO_BS} | NoGradCkpt=${
 echo "================================================================="
 
 python -m dlm.train.train_codi \
-  --recipe legacy \
+  --recipe faithful \
   --model-name "$MODEL" \
   --n-latents 6 \
   --kd-weight 20.0 \
   --epochs "$EPOCHS" \
-  --batch-size 256 \
+  --batch-size 128 \
   --micro-batch-size "$MICRO_BS" \
   --eval-batch-size 32 \
   --lr "$CODI_LR" \

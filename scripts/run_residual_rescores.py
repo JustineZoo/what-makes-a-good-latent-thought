@@ -39,9 +39,9 @@ from dlm.data.gsm8k_aug import load_gsm8k_aug_splits
 from dlm.data.ood_math import load_ood_math_split
 from dlm.data.prontoqa_nl import load_prontoqa_nl_split
 from dlm.eval.gsm8k_metrics import (
-    _FINAL_HASH_RE,
+    parse_decimal as _parse_decimal,
     compute_step_decodability,
-    extract_final_answer,
+    extract_final_answer_text,
     score_prediction,
     summarize_decodability,
     summarize_results,
@@ -162,19 +162,6 @@ def _query_gpu_name() -> str:
         return "unknown"
 
 
-def _parse_decimal(text: object) -> Optional[Decimal]:
-    if text is None:
-        return None
-    s = str(text).strip().replace(",", "").replace("$", "")
-    if not s:
-        return None
-    try:
-        d = Decimal(s)
-        return d if d.is_finite() else None
-    except InvalidOperation:
-        return None
-
-
 def _exact_decimal_equal(pred_str: object, gold_str: object) -> Optional[bool]:
     dp = _parse_decimal(pred_str)
     dg = _parse_decimal(gold_str)
@@ -231,8 +218,7 @@ def _score_gsm_hard_rows(
             ext_for_dec: object = ext_str
         else:
             sc = score_prediction(p_str, ex.steps, ex.answer)
-            h_matches = _FINAL_HASH_RE.findall(p_str)
-            ext_for_dec = h_matches[-1] if h_matches else extract_final_answer(p_str)
+            ext_for_dec = extract_final_answer_text(p_str)
         dec_eq = _exact_decimal_equal(ext_for_dec, ex.answer)
         if dec_eq is not None:
             n_dec_parsed += 1

@@ -12,7 +12,7 @@ Follow [AGENTS.md](../../../AGENTS.md) as the authoritative policy. Use this con
 2. Confirm explicit `--recipe` propagation (never silent `"legacy"`), `payload.get("gate_passed") is not True` (`>= 0.95`), `assert_disjoint_splits()` + logic shortcut audit, measured token-length headroom (zero unintended truncation), and `LF` line endings on `.sh`/`.sbatch`.
 3. Tag non-plan explorations **`[POST-PLAN EXTENSION]`** (never sync to `/home/justin/good-latent-thought`).
 4. Run locally (and on `aida` after syncing + verifying `md5sum`):
-   - `python3 scripts/verify_results_log.py --pre-run`
+   - `python3 scripts/verify_results_log.py --source-only --pre-run` locally and `python3 scripts/verify_results_log.py --check-sacct --pre-run` on the artifact host
    - `pytest -q`
 5. Register planned runs in `results_log.md` as `[PENDING — job_id]` before launching. Check `sinfo`/`scontrol`/`squeue` and pin exact `--gres` (`gpu:a100:1`, `gpu:3g.40gb:1`, or `gpu:v100:1`) on `-p full --qos=normal -A allaccess`.
 
@@ -22,6 +22,6 @@ Follow [AGENTS.md](../../../AGENTS.md) as the authoritative policy. Use this con
 3. Archive superseded/invalidated rows verbatim in `results_log_archive.md`; quarantine non-faithful rows under `## Legacy <Method>`. Enforce `Evidence-or-UNVERIFIED`.
 4. Run verification gates:
    - On `aida`: `python3 scripts/verify_results_log.py --check-sacct`
-   - Locally: `python3 scripts/verify_results_log.py --check-public-repo /home/justin/good-latent-thought`
+   - On a source-only checkout (artifact checks still required on AIDA): `python3 scripts/verify_results_log.py --source-only --check-public-repo /home/justin/good-latent-thought`
    - Case-insensitive `grep -rniE` anonymization check (`AGENTS.md` §4.6) on any staged public diff before committing/pushing `good-latent-thought`.
 5. Mirror `results_log.md` (and `results_log_archive.md` / `AGENTS.md` when edited) and confirm exact WSL ↔ `aida` `md5sum` parity.

@@ -87,7 +87,7 @@ case "$TASK" in
   rap_s2)  _OUT_DIR="outputs/${OUT_PREFIX}_rap_gen_${EPOCHS}ep_s${SEED}" ;;
   colar7)  _OUT_DIR="outputs/${OUT_PREFIX}_colar7_${EPOCHS}ep_s${SEED}" ;;
   colar_ca) _OUT_DIR="outputs/${OUT_PREFIX}_colar_ca_b12_4_${EPOCHS}ep_s${SEED}" ;;
-  codi)    _OUT_DIR="outputs/${OUT_PREFIX}_codi_k6_${EPOCHS}ep_s${SEED}" ;;
+  codi) echo "Use run_m3_codi_faithful.sbatch" >&2; exit 2 ;;
   cot)     _OUT_DIR="outputs/${OUT_PREFIX}_cot_${EPOCHS}ep_s${SEED}" ;;
   nocot)   _OUT_DIR="outputs/${OUT_PREFIX}_nocot_${EPOCHS}ep_s${SEED}" ;;
   mtp)     _OUT_DIR="outputs/${OUT_PREFIX}_mtp_c5_${EPOCHS}ep_s${SEED}" ;;
@@ -155,16 +155,6 @@ case "$TASK" in
       --system colar_compute_aware --model-name "$MODEL" --c 5 --chunk-strategy compute_aware --c-expr 12 --c-res 4 --max-cot-len 160 \
       --epochs "$EPOCHS" --batch-size 256 --micro-batch-size 2 --eval-batch-size "$EVAL_BS" \
       --lr 1e-4 --seed "$SEED" --target-modules "$TARGET_MODS" \
-      --out-dir "$_OUT_DIR" \
-      "${RESUME_ARGS[@]}"
-    ;;
-  codi)
-    python -m dlm.train.train_codi \
-      --recipe legacy \
-      --dataset prontoqa \
-      --model-name "$MODEL" --n-latents 6 --kd-weight 20.0 \
-      --epochs "$EPOCHS" --batch-size 256 --micro-batch-size "${MICRO_BS:-2}" --eval-batch-size "$EVAL_BS" \
-      --lr 8e-4 --seed "$SEED" --target-modules "$TARGET_MODS" \
       --out-dir "$_OUT_DIR" \
       "${RESUME_ARGS[@]}"
     ;;

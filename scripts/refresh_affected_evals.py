@@ -16,7 +16,7 @@ from dlm.data.prontoqa_nl import load_prontoqa_nl_split
 from dlm.data.prosqa import load_prosqa_split
 from dlm.models.codec_colar_gen import CodecTargetCoLaR
 from dlm.models.llm_codec import LLMLatentGenerator
-from dlm.train.train_codi import build_codi_model, codi_build_kwargs_from_cfg, evaluate_codi
+from dlm.train.train_codi import build_codi_model, faithful_codi_kwargs, evaluate_codi
 from dlm.train.train_colar_codec_gen import evaluate_codec_colar_gen, load_frozen_codec
 from dlm.train.train_llm_codec import evaluate_chunk_local_ceiling
 from dlm.train.train_llm_generator import evaluate_generator
@@ -302,10 +302,10 @@ def refresh_colar(
 def refresh_codi(d: Path, device: torch.device, base_dtype, model_name: str = DEFAULT_MODEL) -> None:
     ckpt_p = d / "codi_final.pt"
     if not ckpt_p.exists():
-        print(f"[skip] missing {ckpt_p}")
-        return
+        raise FileNotFoundError(ckpt_p)
     ck = torch.load(ckpt_p, map_location="cpu", weights_only=False)
     cfg = ck["cfg"]
+    model_kwargs = faithful_codi_kwargs(cfg)
     ds_name = _detect_dataset(d.name, cfg)
     if ds_name not in ("prontoqa", "prosqa"):
         print(f"[skip] refresh_codi supports prontoqa/prosqa logic checkpoints (got {ds_name} for {d.name})")
@@ -317,7 +317,7 @@ def refresh_codi(d: Path, device: torch.device, base_dtype, model_name: str = DE
         device=device,
         base_dtype=base_dtype,
         gradient_checkpointing=False,
-        **codi_build_kwargs_from_cfg(cfg),
+        **model_kwargs,
     )
     model.load_state_dict(ck["state_dict"], strict=False)
     res = evaluate_codi(model, splits["test"], batch_size=int(cfg.get("eval_batch_size", 16)))
