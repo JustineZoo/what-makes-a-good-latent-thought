@@ -187,6 +187,10 @@ python -m reproduce.train --model s5_ar_r16_k4 --seed 1 \
 
 ## Historical measurements awaiting review
 
+The [recorded measurements](results_log.md#recorded-measurements) distinguish saved scores from [current replay reviews](results_log.md#claim-ledger). Check [replacement jobs by seed and measure](results_log.md#active-replacements) before reusing a result. The [outstanding work](results_log.md#outstanding-work-outside-active-comparisons) includes blocked and unscheduled comparisons.
+
+On the artifact host, `python3 scripts/verify_results_log.py --check-sacct` rebuilds the recorded tables from disk, checks file hashes, and compares the job register with Slurm. A pass confirms those checks. It cannot identify missing historical training revisions or approve unreviewed scores. On a source checkout, `--source-only` checks the reviewed table digest and document structure without reading cluster artifacts.
+
 > The tables below are retained for context only. Use [the active log](results_log.md) for citation eligibility and replacement JobIDs. See the [archived snapshot](results_log_archive.md#pre-certification-snapshot-1624a13) for the original claims, raw paths and caveats.
 
 Historical results predate stricter parsing and task-specific diagnostics. CODI v2 corrects partial accumulation windows and changes filtering and decoding. Keep v1 outcomes separate. All Track M results use **Llama-3.2-1B-Instruct** with `LoRA r=128, alpha=32` (`q,k,v,o,gate,up,down`), `batch_size=256`, `lr=1e-4` (`CODI`: `--recipe faithful`, `eff_bs=128`, `lr=8e-4`, `wd=0.1`, `warmup=0.03`, cosine, `max_grad_norm=2.0`, `LoRA dropout=0.1`, `kd_weight=20.0`, `n_latents=6`, `include_last_cot=False`, BOS-prepended, `"The answer is:"` (historical v1 included the answer prefix in length filtering), frozen resized `<bot>/<eot>`; no complete matched CODI comparison; `Route B` Stage-2: `--max-n-latent-forward 64`). Multi-seed Track M entries report `mean ± std` (`ddof=1`, sample std) across training seeds `s0..s2`; `Track A` multi-seed tables explicitly use `ddof=0` (population std). `bs=1 Lat` and `KV` are measured at `bs=1` (`n=200`).

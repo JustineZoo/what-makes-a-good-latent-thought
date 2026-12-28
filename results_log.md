@@ -2,13 +2,369 @@
 
 ## Claim Ledger
 
-**No numerical claim is cleared for citation in this snapshot.**
+**No numerical claim has completed the current three-seed replay review.**
 
-The tables below identify the jobs replacing earlier measurements. A completed allocation alone does not establish a result. Historical metrics, including the previous claim ledger, remain available in the [verbatim archive](results_log_archive.md#pre-certification-snapshot-1624a13).
+Start with the [recorded measurements](#recorded-measurements) for the original experiments. Use the [per-seed replacement register](#active-replacements) for the current implementation. Check the [queue](#current-queue-snapshot-2026-12-28) for dependencies.
+
+| Scope | Evidence and interpretation | Current status |
+| --- | --- | --- |
+| Tables 1–4 | Probe recovery, depth controls, data audit and C1 measurements | [PARTIAL] Original evaluator revisions unverified. No new synthetic work scheduled. |
+| Tables 5–6 | M1 recovery and generator accuracy measure different stages. M2 compares generators at similar latent counts. | [PARTIAL] Historical pilots. The recorded failed reconstruction gates remain blocked. |
+| Tables 7–8 | ProntoQA v2 and GSM8K frozen-weight answers and timing | [Replacement jobs by measure](#active-replacements). Historical probes remain separate. |
+| ProsQA | Prompt-only shortcuts exceeded the audit threshold | BLOCKED for reasoning claims. |
+| CODI | Protocol v2 changes filtering, teacher passes, accumulation and decoding | [GSM8K v2 jobs](#active-replacements). No pooled v1 or legacy comparison. |
+| Tables 8a–8f | Exploratory diagnostic subsets | [POST-PLAN EXTENSION] Other slices remain [archived](results_log_archive.md#pre-certification-snapshot-1624a13) and unverified. |
+
+## Recorded measurements
+
+**[ARTIFACT] means the recorded measurement was recovered from disk.** The artifact-host verifier rebuilds these tables from the [source manifest](configs/metric_sources.sha256). Historical training revisions and complete launch metadata remain UNVERIFIED unless separately reviewed. [PARTIAL] identifies incomplete evidence. A dash means unavailable or inapplicable.
+
+The [replacement register](#active-replacements) covers only the listed measures. A replay checks frozen weights. It cannot recover the historical training code. See the [archived tables and original notes](results_log_archive.md#pre-certification-snapshot-1624a13) for other slices, superseded numbers and prior interpretations. They remain outside current claims.
+
+**Reading Tables 4–8.** Run prefixes expand to seed directories under `outputs/` with suffixes `_s0`, `_s1`, `_s2` in that order. Single-seed rows use s0. Test answer is full-split accuracy. #L is mean latent forward steps. GSM8K-Aug n=1,319, SVAMP n=300, GSM-Hard n=1,319 and MultiArith n=180 including duplicates. GSM-Hard uses the summary assembled by 1156580 [ARTIFACT], A100 MIG BF16 batch 32, exact Decimal, `outputs/audit_rescores_20261225/gsm_hard_summary.json`. Parse failures stay in the denominator.
+
+TF and FR are step-exact scores. StepFull uses gold steps, ProbAll uses problems and Valid uses predicted steps. Gold and predicted counts are per seed. CoLaR ceilings are EOS probe estimates. Codec ceilings come from the corresponding saved test reconstruction. Per-run metrics, OOD and probe filenames are listed in the manifest. The [extraction code](scripts/result_evidence.py) maps each metric to its source. For M3 Route B on math the listed ceiling is the M2 12/4 codec reference by seed. Exact historical weight lineage remains unverified. Batch, parser or hardware parity across historical evaluations is unverified. Do not use historical math error categories to diagnose logic failures.
+
+### 1. Unified CoLaR probe
+
+**Measurement** · Job 1106523 [ARTIFACT] · V100 · one probe seed. The file `outputs/track_a_unified_probe/unified_probe_metrics.json` covers 1,301 nonempty traces out of 1,319. The execution dtype and batch remain unverified.
+
+**Limits** · Step exactness with gold, teacher-forced (TF) and free-running (FR) latents bounds what this decoder recovered. It cannot establish what the model used to answer.
+
+| Compression | Reconstruction | TF | FR | FR / reconstruction | Losses in pp, 1−recon / recon−FR |
+| --- | --- | --- | --- | --- | --- |
+| 1 [ARTIFACT] | 97.17% | 82.66% | 46.83% | 0.482 | 2.83 / 50.34 |
+| 2 [ARTIFACT] | 90.70% | 74.83% | 42.17% | 0.465 | 9.30 / 48.53 |
+| 3 [ARTIFACT] | 86.42% | 65.64% | 37.73% | 0.437 | 13.58 / 48.69 |
+| 5 [ARTIFACT] | 75.53% | 51.68% | 32.80% | 0.434 | 24.47 / 42.73 |
+
+### 2. BBH R32K8 mechanism controls
+
+**Measurement** · The saved text reports depth accuracy for 2,048 examples × three eval seeds. Values below use the displayed training-seed percentages (s0, s1, s2), population SD, ddof=0. Rounding can change the last digit. V100 control jobs 1087067 and 1081898 [ARTIFACT]. Original baseline allocation, precision and batch remain unverified.
+
+**Limits** · These synthetic controls test depth sensitivity. They cannot establish transfer to an LLM. The current plan pauses additional synthetic diagnostics.
+
+| System | Depth 1 | Depth 2 | Depth 4 | Depth 8 |
+| --- | --- | --- | --- | --- |
+| AR [ARTIFACT] | 100.00 ± 0.00% | 100.00 ± 0.00% | 99.79 ± 0.17% | 2.10 ± 0.55% (2.25, 1.37, 2.69) |
+| Larger head [ARTIFACT] | 99.82 ± 0.12% | 99.97 ± 0.01% | 78.78 ± 4.73% | 2.62 ± 0.41% (2.08, 2.73, 3.06) |
+| Two passes [ARTIFACT] | 100.00 ± 0.00% | 100.00 ± 0.00% | 99.71 ± 0.17% | 1.94 ± 0.24% (1.61, 2.18, 2.03) |
+| C3a T=1 [ARTIFACT] | — | — | 98.18 ± 2.56% (94.56, 99.97, 100.00) | 61.22 ± 12.24% (44.60, 65.32, 73.73) |
+| C3a T=4 [ARTIFACT] | — | — | 99.02 ± 1.34% (97.12, 99.97, 99.97) | 80.83 ± 11.14% (65.62, 84.90, 91.98) |
+| C3a T=16 [ARTIFACT] | — | — | 99.16 ± 1.15% (97.54, 99.97, 99.97) | 79.02 ± 10.67% (64.58, 82.44, 90.04) |
+
+### 3. Data and LoRA audit
+
+**Measurement** · CPU snapshot in `outputs/track_a_data_audit.json`. The original launch is unverified. Step totals here use the nonempty-step convention.
+
+**Limits** · The file describes counted steps and configured targets. Matching token counts cannot establish identical token sequences or runtime module selection.
+
+| Split | Examples | Steps | Steps per example |
+| --- | --- | --- | --- |
+| train_full [ARTIFACT] | 385,620 | 1,001,846 | 2.60 |
+| train_5000 [ARTIFACT] | 5,000 | 12,968 | 2.59 |
+| validation [ARTIFACT] | 500 | 1,573 | 3.15 |
+| test [ARTIFACT] | 1,319 | 4,282 | 3.25 |
+
+| Test chunking | CoLaR chunks | C1 chunks | Mean tokens, CoLaR / C1 | Exact token match |
+| --- | --- | --- | --- | --- |
+| c2_cp2 [ARTIFACT] | 12.69 | 13.97 | 24.93 / 24.93 | 6.29% |
+| c3_cp3 [ARTIFACT] | 8.63 | 9.97 | 24.93 / 24.93 | 6.29% |
+| c5_cp6 [ARTIFACT] | 5.39 | 6.47 | 24.93 / 24.93 | 6.29% |
+
+| Phase | Targets | Rank / alpha |
+| --- | --- | --- |
+| phase1a_cot_nocot [ARTIFACT] | q_proj, k_proj, v_proj, o_proj, gate_proj, up_proj, down_proj | 128 / 32 |
+| phase1b_codec_and_gen [ARTIFACT] | q_proj, k_proj, v_proj, o_proj, gate_proj, up_proj, down_proj | 128 / 32 |
+| phase2a_colar_and_variants [ARTIFACT] | q_proj, v_proj | 128 / 32 |
+| phase2c_token_mtp [ARTIFACT] | q_proj, v_proj | 128 / 32 |
+| m1_codec_colar_gen [ARTIFACT] | q_proj, k_proj, v_proj, o_proj, gate_proj, up_proj, down_proj | 128 / 32 |
+
+### 4. C1 identical-token control
+
+**Measurement** · Three training seeds, population SD (ddof=0). Job 1087305 [ARTIFACT] covers the identical-token sweep. Use the per-run GSM8K and OOD files plus the Decimal rescore. Original batch and precision parity remain unverified.
+
+**Limits** · Compare each identical-token baseline to its corresponding C1 run. The small differences do not establish an advantage across training seeds.
+
+| Run prefix | Test answer (seed order) | #L | SVAMP | GSM-Hard | Hard parsed | MultiArith |
+| --- | --- | --- | --- | --- | --- | --- |
+| `ta_idtok_colar_c2` [ARTIFACT] | 27.27 ± 0.66% (26.84, 28.20, 26.76) | 12.53 ± 0.67 | 44.78 ± 1.55% | 6.19 ± 0.35% | 1316/825/1264 | 91.11 ± 1.64% |
+| `full_p2a_colar_c1_c2_cp2` [ARTIFACT] | 28.61 ± 0.66% (29.49, 28.43, 27.90) | 13.23 ± 0.33 | 47.78 ± 0.63% | 6.95 ± 0.09% | 1205/1083/1155 | 92.96 ± 1.46% |
+| `ta_idtok_colar_c3` [ARTIFACT] | 19.23 ± 0.31% (19.48, 18.80, 19.41) | 9.26 ± 0.43 | 35.78 ± 0.42% | 4.55 ± 0.45% | 899/1103/1045 | 79.07 ± 1.39% |
+| `full_p2a_colar_c1_c3_cp3` [ARTIFACT] | 19.61 ± 1.02% (20.85, 19.64, 18.35) | 9.42 ± 0.33 | 35.89 ± 2.11% | 4.52 ± 0.18% | 1295/1305/1268 | 73.52 ± 1.14% |
+
+### 5. M1 and M2 codec gates
+
+**Measurement** · Each row uses `codec_metrics.json` under its output directory. Dev n=500, test n=1,319. Gate on dev step exactness ≥95%. The local R=1 log (1087062 [ARTIFACT], A100 BF16, training batch 256) agrees with the JSON. The optional causal_q codec ran under 1090178 [ARTIFACT].
+
+**Limits** · Answer recovery uses reconstructed gold traces. Separate step scores decide whether generator training is allowed. A failed gate blocks progression even when answer recovery is high. No PAD-sliced replacement is assumed.
+
+| Codec | Dev answer | Test answer | Dev step | Test step | Recorded gate |
+| --- | --- | --- | --- | --- | --- |
+| `local_codec_r1_s0` [ARTIFACT] | 85.00% | 84.15% | 99.85% | 99.95% | PASS |
+| `causal_q_codec_r1_s0` [ARTIFACT] | 100.00% | 100.00% | 100.00% | 99.97% | PASS |
+| `local_codec_r5_s0` [ARTIFACT] | 99.60% | 99.17% | 99.83% | 99.66% | PASS |
+| `m2_res_colar_r5_lam0.02_s0` [ARTIFACT] | 93.00% | 91.51% | 99.90% | 99.92% | PASS |
+| `m2_res_colar_r5_lam0.1_s0` [ARTIFACT] | 93.00% | 91.43% | 99.87% | 99.89% | PASS |
+| `m2_res_colar_r5_lam0.5_s0` [ARTIFACT] | 93.20% | 91.43% | 99.64% | 99.54% | PASS |
+| `m2_compute_aware_b12_4_s0` [ARTIFACT] | 93.20% | 91.43% | 100.00% | 99.87% | PASS |
+| `m2_compute_aware_b12_4_s1` [ARTIFACT] | 93.20% | 91.51% | 100.00% | 99.80% | PASS |
+| `m2_compute_aware_b12_4_s2` [ARTIFACT] | 93.20% | 91.51% | 100.00% | 99.88% | PASS |
+| `surprisal_step_aligned_codec_s0` [ARTIFACT] [POST-PLAN EXTENSION] | 93.20% | 91.51% | 100.00% | 99.85% | PASS |
+| `surprisal_unaligned_codec_s0` [ARTIFACT] [POST-PLAN EXTENSION] | 92.80% | 91.43% | 99.87% | 99.87% | PASS |
+| `surprisal_nl_step_aligned_codec_s0` [ARTIFACT] [POST-PLAN EXTENSION] | 97.00% | 96.66% | 89.31% | 89.70% | **FAIL · BLOCKED** |
+| `tail_surp_s1_aug_s0` [ARTIFACT] [POST-PLAN EXTENSION] | 93.20% | 91.51% | 99.83% | 99.71% | PASS |
+| `tail_surp_s1_nl_s0` [ARTIFACT] [POST-PLAN EXTENSION] | 97.00% | 96.66% | 77.18% | 76.62% | **FAIL · BLOCKED** |
+| `peak_dual_s1_aug_s0` [ARTIFACT] [POST-PLAN EXTENSION] | 93.00% | 91.51% | 99.76% | 99.85% | PASS |
+| `peak_dual_s1_nl_s0` [ARTIFACT] [POST-PLAN EXTENSION] | 97.20% | 96.89% | 53.39% | 54.48% | **FAIL · BLOCKED** |
+| `nl_clause_pd_s1_s0` [ARTIFACT] [POST-PLAN EXTENSION] | 96.80% | 95.68% | 54.72% | 52.19% | **FAIL · BLOCKED** |
+| `ca_codec_b8_8_s0` [ARTIFACT] [POST-PLAN EXTENSION] | 93.20% | 91.58% | 100.00% | 99.97% | PASS |
+| `ca_codec_b8_3_s0` [ARTIFACT] [POST-PLAN EXTENSION] | 93.20% | 91.58% | 100.00% | 99.97% | PASS |
+| `ca_codec_b16_5_s0` [ARTIFACT] [POST-PLAN EXTENSION] | 93.20% | 91.58% | 99.96% | 99.81% | PASS |
+
+**Flow pilots** · One seed. Phase 1b survives as `outputs/phase1b_gen_r1_s0.txt` only. The local pilot trained in 1087304 [ARTIFACT]. The displayed re-evaluation is from 1109114 [ARTIFACT]. Its 3x result differs from the training log.
+
+| Generator | Test answer | Test ceiling | TF | FR | Latent steps |
+| --- | --- | --- | --- | --- | --- |
+| Phase 1b [PARTIAL] | 4.70% | — | 58.35% | 14.66% | — |
+| Local Flow-AR 1x [ARTIFACT] | 2.58% | 99.95% | 36.01% | 8.04% | 52.84 |
+| Local Flow-AR 3x [ARTIFACT] | 8.87% | 99.95% | 64.05% | 22.04% | 52.84 |
+
+**M1 CoLaR generators** · One seed, final dev answers from the epoch-three logs 1087063 and 1090179 [ARTIFACT]. The causal_q comparison is optional in the plan. Test results use BF16 refresh 1109036 [ARTIFACT]. Historical question truncation limits the comparison.
+
+| Run prefix | Final dev | Test answer (seed order) | #L | SVAMP | GSM-Hard | Hard parsed | MultiArith |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| `local_colar_gen_r1` [ARTIFACT] | 53.60% | 47.16% | 25.07 | 61.33% | 10.84% | 1315 | 95.56% |
+| `causal_q_colar_gen_r1` [ARTIFACT] | 53.60% | 48.07% | 25.94 | 59.00% | 11.60% | 1318 | 96.11% |
+
+| Run prefix | Test ceiling | TF | FR | StepFull | ProbAll | Valid | Gold steps | Predicted steps |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `local_colar_gen_r1` [ARTIFACT] | 99.95% | 85.48% | 49.82% | 34.91% | 19.86% | 80.85% | 4282 | 4130 |
+| `causal_q_colar_gen_r1` [ARTIFACT] | 99.97% | 88.69% | 51.14% | 35.38% | 19.41% | 82.13% | 4282 | 4293 |
+
+### 6. M2 matched latent budget
+
+**Measurement** · Three training seeds with sample SD (ddof=1) for CoLaR and Compute-Aware Codec-Gen. The remaining rows are single-seed pilots. Generator jobs 1095065, 1099048, 1099050, 1099051, 1099049, 1104546, 1099377, 1095049, 1095876, 1095877, 1095013, 1095050, 1095040 and 1095048 [ARTIFACT]. EOS probe job 1160061 [ARTIFACT] used a V100 FP16 backbone with an FP32 probe. Timing uses 200 examples per available seed from efficiency_bs1, except c=5 from efficiency_gsm8k. Historical batch sizes and devices varied. Only recorded final validation results are shown.
+
+**Limits** · Compare three-epoch answer quality, latent count and step recovery. Similar latent counts do not establish matched wall time. [UNVERIFIED] Three-epoch faithful CODI has no scheduled replacement.
+
+| Run prefix | Final dev | Test answer (seed order) | #L | SVAMP | GSM-Hard | Hard parsed | MultiArith | ms/ex | KV KB |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `m2_colar_7mod_c5` [ARTIFACT] | 28.67 ± 0.58% | 25.57 ± 0.24% (25.40, 25.47, 25.85) | 5.80 ± 0.25 | 46.00 ± 0.88% | 5.53 ± 0.35% | 1274/1302/1263 | 83.15 ± 1.16% | 303.71 ± 1.20 | 2602.77 ± 6.18 |
+| `m2_colar_7mod_c4` [ARTIFACT] | 30.80 ± 1.31% | 27.65 ± 0.43% (27.29, 28.13, 27.52) | 7.16 ± 0.29 | 47.44 ± 2.78% | 6.22 ± 0.15% | 1185/1137/1238 | 90.93 ± 1.40% | 336.47 ± 6.92 | 2648.91 ± 9.36 |
+| `m2_colar_ca_b12_4` [ARTIFACT] | 39.07 ± 0.61% | 33.41 ± 1.31% (33.97, 31.92, 34.34) | 6.18 ± 0.07 | 53.78 ± 2.69% | 7.35 ± 0.47% | 1204/1232/1263 | 92.41 ± 1.16% | 307.93 ± 3.29 | 2615.41 ± 2.74 |
+| `m2_local_colar_gen_r5` [ARTIFACT] | 32.40% | 29.04% | 5.69 | 47.67% | 6.90% | 1285 | 87.22% | 308.52 | 2603.84 |
+| `m2_res_colar_gen_r5_lam0.02` [ARTIFACT] | 25.60% | 23.43% | 5.60 | 40.00% | 4.85% | 1274 | 80.56% | — | — |
+| `m2_res_colar_gen_r5_lam0.1` [ARTIFACT] | 24.20% | 24.41% | 5.66 | 40.00% | 5.31% | 1303 | 81.67% | 308.14 | 2602.24 |
+| `m2_res_colar_gen_r5_lam0.5` [ARTIFACT] | 25.40% | 23.05% | 5.63 | 41.00% | 4.85% | 1284 | 83.33% | — | — |
+| `m2_compute_aware_gen_b12_4` [ARTIFACT] | 42.27 ± 0.31% | 35.86 ± 0.46% (36.16, 35.33, 36.09) | 6.45 ± 0.10 | 53.89 ± 2.17% | 8.06 ± 0.12% | 1313/1307/1314 | 92.41 ± 0.32% | 314.25 ± 8.48 | 2624.59 ± 0.51 |
+
+| Run prefix | Test ceiling | TF | FR | StepFull | ProbAll | Valid | Gold steps | Predicted steps |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `m2_colar_7mod_c5` [ARTIFACT] | 87.21 ± 0.00% | 54.97 ± 0.98% | 33.39 ± 0.43% | 13.50 ± 0.38% | 3.31 ± 0.24% | 30.95 ± 0.17% | 4282/4282/4282 | 3739/3835/3881 |
+| `m2_colar_7mod_c4` [ARTIFACT] | 92.08 ± 0.00% | 65.50 ± 0.43% | 36.42 ± 0.45% | 13.90 ± 0.43% | 3.41 ± 0.33% | 28.93 ± 0.98% | 4282/4282/4282 | 4124/4269/4152 |
+| `m2_colar_ca_b12_4` [ARTIFACT] | 90.03 ± 0.00% | 79.12 ± 0.98% | 39.06 ± 0.45% | 14.57 ± 0.22% | 1.90 ± 0.15% | 32.64 ± 0.59% | 4282/4282/4282 | 4245/4285/4335 |
+| `m2_local_colar_gen_r5` [ARTIFACT] | 99.66% | 58.34% | 35.49% | 20.83% | 7.13% | 45.53% | 4282 | 3679 |
+| `m2_res_colar_gen_r5_lam0.02` [ARTIFACT] | 99.92% | 57.06% | 33.68% | 12.31% | 3.79% | 26.05% | 4282 | 3981 |
+| `m2_res_colar_gen_r5_lam0.1` [ARTIFACT] | 99.89% | 56.85% | 32.25% | 12.63% | 3.79% | 27.06% | 4282 | 4002 |
+| `m2_res_colar_gen_r5_lam0.5` [ARTIFACT] | 99.54% | 53.05% | 29.98% | 9.39% | 2.35% | 22.89% | 4282 | 3989 |
+| `m2_compute_aware_gen_b12_4` [ARTIFACT] | 99.85 ± 0.04% | 88.00 ± 0.98% | 43.79 ± 0.53% | 27.95 ± 0.65% | 13.62 ± 0.52% | 58.51 ± 1.14% | 4282/4282/4282 | 4181/4114/4190 |
+
+**[POST-PLAN EXTENSION]** · Single-seed chunking and budget pilots. Jobs 1121101, 1122503, 1120747, 1120748, 1122500, 1122643 and 1122843 [ARTIFACT]. Earlier non-EOS probes are excluded.
+
+| Run prefix | Final dev | Test answer (seed order) | #L | SVAMP | GSM-Hard | Hard parsed | MultiArith | ms/ex | KV KB |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `colar_surp_aug_step` [ARTIFACT] | 28.20% | 26.61% | 6.24 | 38.33% | 6.14% | 1308 | 78.33% | 308.64 | 2619.68 |
+| `colar_tail_surp_aug` [ARTIFACT] | 37.20% | 32.83% | 5.96 | 52.67% | 7.35% | 1249 | 92.22% | 309.22 | 2609.76 |
+| `surprisal_step_aligned_gen` [ARTIFACT] | 36.80% | 31.39% | 6.38 | 46.00% | 7.81% | 1312 | 81.11% | 319.42 | 2626.88 |
+| `surprisal_unaligned_gen` [ARTIFACT] | 34.20% | 28.13% | 6.83 | 43.00% | 6.90% | 1105 | 84.44% | 332.63 | 2644.32 |
+| `tail_surp_s2_aug` [ARTIFACT] | 43.20% | 35.56% | 6.40 | 57.00% | 8.34% | 1308 | 92.22% | 347.16 | 2619.68 |
+| `peak_dual_s2_aug` [ARTIFACT] | 39.60% | 33.89% | 6.36 | 55.33% | 8.04% | 1311 | 93.89% | 420.76 | 2621.28 |
+| `ca_gen_b8_8` [ARTIFACT] | 41.40% | 34.50% | 6.60 | 54.67% | 8.19% | 1299 | 92.22% | 275.39 | 2629.12 |
+| `ca_gen_b8_3` [ARTIFACT] | 43.80% | 35.56% | 6.77 | 55.00% | 7.81% | 1312 | 91.11% | 275.91 | 2633.76 |
+| `ca_gen_b16_5` [ARTIFACT] | 40.00% | 34.65% | 6.45 | 55.00% | 8.11% | 1319 | 91.67% | 268.56 | 2621.28 |
+
+| Run prefix | Test ceiling | TF | FR | StepFull | ProbAll | Valid | Gold steps | Predicted steps |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `surprisal_step_aligned_gen` [ARTIFACT] | 99.85% | 57.36% | 38.76% | 24.03% | 10.39% | 54.68% | 4282 | 3822 |
+| `surprisal_unaligned_gen` [ARTIFACT] | 99.87% | 51.19% | 37.01% | 22.58% | 10.16% | 47.75% | 4282 | 3864 |
+| `tail_surp_s2_aug` [ARTIFACT] | 99.71% | 79.27% | 41.59% | 26.65% | 12.21% | 55.62% | 4282 | 4178 |
+| `peak_dual_s2_aug` [ARTIFACT] | 99.85% | 66.73% | 38.53% | 23.94% | 11.07% | 55.64% | 4282 | 3988 |
+| `ca_gen_b8_8` [ARTIFACT] | 99.97% | 87.57% | 42.89% | 27.25% | 13.65% | 55.80% | 4282 | 4269 |
+| `ca_gen_b8_3` [ARTIFACT] | 99.97% | 86.64% | 43.33% | 28.00% | 13.72% | 58.67% | 4282 | 4128 |
+| `ca_gen_b16_5` [ARTIFACT] | 99.81% | 86.22% | 42.50% | 27.14% | 13.65% | 56.92% | 4282 | 4148 |
+
+### 7. M3 logic
+
+**Measurement** · Three training seeds, sample SD (ddof=1). ProntoQA v2 uses 800 examples. ProsQA uses 500. V100 EOS probe jobs 1157557 and 1159954 [ARTIFACT] cover ProntoQA. ProsQA timing uses A100 BF16 bs=1, n=200, job 1139447 [ARTIFACT].
+
+**Limits** · The shortcut screen only covers tested heuristics. Hold ProsQA comparisons. ProntoQA answers and timing have replacements. Neither task has corrected CODI training queued.
+
+**prontoqa_v2** · Best prompt-only heuristic 52.38% on 800 test items. PASS.
+
+| Run prefix | Test answer (seed order) | #L | ms/ex | KV KB |
+| --- | --- | --- | --- | --- |
+| `m3_prontoqa_v2_cot_15ep` [ARTIFACT] · [replay](#active-replacements) | 99.79 ± 0.07% (99.75, 99.88, 99.75) | — | — | — |
+| `m3_prontoqa_v2_nocot_15ep` [ARTIFACT] · [replay](#active-replacements) | 95.96 ± 1.13% (95.12, 97.25, 95.50) | — | — | — |
+| `m3_prontoqa_v2_mtp_c5_15ep` [ARTIFACT] · [replay](#active-replacements) | 99.79 ± 0.07% (99.88, 99.75, 99.75) | 17.17 ± 0.01 | — | — |
+| `m3_prontoqa_v2_colar7_15ep` [ARTIFACT] · [replay](#active-replacements) | 99.58 ± 0.26% (99.38, 99.88, 99.50) | 17.03 ± 0.06 | — | — |
+| `m3_prontoqa_v2_colar_ca_b12_4_15ep` [ARTIFACT] · [replay](#active-replacements) | 99.08 ± 0.69% (99.12, 98.38, 99.75) | 14.51 ± 0.04 | — | — |
+| `m3_prontoqa_v2_rap_gen_15ep` [ARTIFACT] · [replay](#active-replacements) | 99.67 ± 0.19% (99.50, 99.88, 99.62) | 16.54 ± 0.01 | — | — |
+| `m3_prontoqa_v2_rb_gen_15ep` [ARTIFACT] · [replay](#active-replacements) | 99.88 ± 0.00% (99.88, 99.88, 99.88) | 14.54 ± 0.00 | — | — |
+
+| Run prefix | Test ceiling | TF | FR | StepFull | ProbAll | Valid | Gold steps | Predicted steps |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `m3_prontoqa_v2_colar7_15ep` [ARTIFACT] | 97.61 ± 0.00% | 96.21 ± 0.84% | 81.94 ± 4.44% | 81.94 ± 4.44% | 36.75 ± 5.29% | 97.26 ± 0.13% | 8800/8800/8800 | 8537/8659/8633 |
+| `m3_prontoqa_v2_colar_ca_b12_4_15ep` [ARTIFACT] | 94.94 ± 0.00% | 90.17 ± 3.37% | 84.91 ± 4.02% | 84.91 ± 4.02% | 41.04 ± 13.27% | 97.01 ± 1.23% | 8800/8800/8800 | 8714/8689/8638 |
+| `m3_prontoqa_v2_rap_gen_15ep` [ARTIFACT] | 100.00 ± 0.00% | 99.72 ± 0.06% | 98.89 ± 0.27% | 98.89 ± 0.27% | 92.83 ± 0.64% | 99.89 ± 0.05% | 8800/8800/8800 | 8796/8797/8793 |
+| `m3_prontoqa_v2_rb_gen_15ep` [ARTIFACT] | 100.00 ± 0.00% | 99.78 ± 0.14% | 99.55 ± 0.16% | 99.55 ± 0.16% | 97.75 ± 0.98% | 99.99 ± 0.01% | 8800/8800/8800 | 8800/8801/8798 |
+
+**prosqa** · Best prompt-only heuristic 66.20% on 500 test items. **FAIL · diagnostic only**.
+
+| Run prefix | Test answer (seed order) | #L | ms/ex | KV KB |
+| --- | --- | --- | --- | --- |
+| `m3_prosqa_cot_15ep` [ARTIFACT] · HOLD | 96.53 ± 0.61% (97.20, 96.40, 96.00) | — | 1023.75 ± 31.76 | 11880.96 ± 37.00 |
+| `m3_prosqa_nocot_15ep` [ARTIFACT] · HOLD | 99.87 ± 0.12% (100.00, 99.80, 99.80) | — | 183.32 ± 0.42 | 10719.04 ± 0.00 |
+| `m3_prosqa_mtp_c5_15ep` [ARTIFACT] · HOLD | 96.27 ± 1.22% (95.20, 96.00, 97.60) | 8.33 ± 0.40 | 433.60 ± 2.76 | 12120.00 ± 17.08 |
+| `m3_prosqa_colar7_15ep` [ARTIFACT] · HOLD | 94.27 ± 1.29% (92.80, 94.80, 95.20) | 7.46 ± 0.18 | 390.28 ± 9.85 | 11104.80 ± 12.24 |
+| `m3_prosqa_colar_ca_b12_4_15ep` [ARTIFACT] · HOLD | 95.60 ± 1.06% (94.80, 96.80, 95.20) | 8.71 ± 0.25 | 446.57 ± 26.20 | 11162.40 ± 29.66 |
+| `m3_prosqa_rap_gen_15ep` [ARTIFACT] · HOLD | 97.00 ± 1.11% (95.80, 98.00, 97.20) | 7.35 ± 0.21 | 403.15 ± 9.35 | 11103.36 ± 10.43 |
+| `m3_prosqa_rb_gen_15ep` [ARTIFACT] · HOLD | 96.60 ± 1.06% (97.00, 95.40, 97.40) | 8.09 ± 0.35 | 414.22 ± 16.72 | 11119.95 ± 19.99 |
+
+| Run prefix | Test ceiling | TF | FR | StepFull | ProbAll | Valid | Gold steps | Predicted steps |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `m3_prosqa_colar7_15ep` [ARTIFACT] | 95.86 ± 0.00% | 87.13 ± 0.26% | 61.14 ± 1.55% | 60.00 ± 1.82% | 34.47 ± 1.21% | 91.40 ± 0.59% | 1891/1891/1891 | 2160/2173/2198 |
+| `m3_prosqa_colar_ca_b12_4_15ep` [ARTIFACT] | 98.18 ± 0.02% | 84.33 ± 0.34% | 67.69 ± 1.28% | 66.84 ± 1.18% | 28.00 ± 0.40% | 97.22 ± 0.15% | 1891/1891/1891 | 2179/2170/2173 |
+| `m3_prosqa_rap_gen_15ep` [ARTIFACT] | 100.00 ± 0.00% | 87.89 ± 0.36% | 70.51 ± 0.37% | 70.23 ± 0.42% | 58.87 ± 1.33% | 99.60 ± 0.19% | 1891/1891/1891 | 1971/2083/1987 |
+| `m3_prosqa_rb_gen_15ep` [ARTIFACT] | 100.00 ± 0.00% | 89.03 ± 0.85% | 72.85 ± 0.56% | 72.22 ± 0.34% | 63.07 ± 0.83% | 99.68 ± 0.21% | 1891/1891/1891 | 2079/1915/2069 |
+
+### 8. M3 GSM8K-Aug
+
+**Measurement** · Three training seeds, sample SD (ddof=1). Fixed-regex CoT from 1149504 [ARTIFACT], No-CoT SVAMP and MultiArith from 1160062 [ARTIFACT] on V100 FP16. A100 BF16 bs=1 timing uses 200 examples (1139440 [ARTIFACT]). EOS probes use 1157556, 1159955, 1159956 and 1159957 [ARTIFACT].
+
+**Limits** · CoT scored above Compute-Aware Codec-Gen on the saved test evaluations. Batch and grader differences limit close comparisons. Corrected CODI is [pending review](#active-replacements). No legacy CODI seed contributes to these means.
+
+**[PARTIAL] Reused files.** Job 1154743 failed during ProntoQA proof formatting after saving No-CoT ID and M3 GSM-Hard results. The successful follow-up reused them. The [replacement jobs](#active-replacements) cover these cells. Do not cite them as fresh runs.
+
+| Run prefix | Test answer (seed order) | #L | SVAMP | GSM-Hard | Hard parsed | MultiArith | GSM-Symbolic¹ | ms/ex | KV KB |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `m3_cot_10ep` [ARTIFACT] · [replay](#active-replacements) | 56.79 ± 0.95% (56.86, 55.80, 57.70) | — | 63.11 ± 2.17% | 14.35 ± 0.09% [PARTIAL] | 1319/1319/1319 | 98.15 ± 1.79% | 45.77 ± 2.33% | 695.77 ± 10.72 | 2987.52 ± 13.47 |
+| `m3_nocot_10ep` [PARTIAL] · [replay](#active-replacements) | 28.05 ± 0.27% (27.98, 27.82, 28.35) | — | 43.44 ± 1.35% | 6.37 ± 0.67% [PARTIAL] | 1318/1317/1319 | 57.59 ± 2.25% | 12.70 ± 0.46% | 102.80 ± 1.80 | 2176.21 ± 2.06 |
+| `m3_mtp_c5_10ep` [ARTIFACT] · [replay](#active-replacements) | 40.66 ± 0.80% (40.79, 39.80, 41.39) | 5.68 ± 0.06 | 56.56 ± 1.84% | 9.45 ± 0.56% [PARTIAL] | 1312/1317/1313 | 93.33 ± 2.55% | 27.56 ± 0.61% | 245.06 ± 3.56 | 3226.40 ± 9.31 |
+| `m3_colar7_10ep` [ARTIFACT] · [replay](#active-replacements) | 33.74 ± 0.50% (34.27, 33.66, 33.28) | 5.75 ± 0.23 | 51.44 ± 0.51% | 7.73 ± 0.27% [PARTIAL] | 1238/1284/1196 | 86.67 ± 3.09% | 17.27 ± 1.05% | 256.91 ± 4.15 | 2602.56 ± 4.56 |
+| `m3_colar_ca_b12_4_10ep` [ARTIFACT] · [replay](#active-replacements) | 39.93 ± 0.31% (40.26, 39.65, 39.88) | 6.32 ± 0.05 | 54.56 ± 1.64% | 8.90 ± 0.29% [PARTIAL] | 1200/1231/1184 | 94.26 ± 2.63% | 24.87 ± 0.76% | 256.67 ± 3.33 | 2621.12 ± 2.96 |
+| `m3_colar7_c4_10ep` [ARTIFACT] · [replay](#active-replacements) | 35.10 ± 0.72% (34.27, 35.56, 35.48) | 6.77 ± 0.06 | 53.00 ± 2.85% | 8.29 ± 0.23% [PARTIAL] | 1162/1150/1222 | 94.81 ± 1.79% | 21.63 ± 1.35% | 271.69 ± 6.02 | 2638.40 ± 4.90 |
+| `m3_route_b_10ep` [ARTIFACT] · [replay](#active-replacements) | 42.00 ± 0.77% (41.85, 41.32, 42.84) | 6.48 ± 0.03 | 55.89 ± 3.60% | 9.63 ± 0.39% [PARTIAL] | 1317/1304/1315 | 97.04 ± 0.85% | 27.65 ± 0.80% | 267.42 ± 1.82 | 2626.72 ± 2.26 |
+
+| Run prefix | Test ceiling | TF | FR | StepFull | ProbAll | Valid | Gold steps | Predicted steps |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `m3_colar7_10ep` [ARTIFACT] | 87.21 ± 0.00% | 60.16 ± 0.71% | 38.47 ± 0.52% | 17.69 ± 0.41% | 5.10 ± 0.74% | 37.79 ± 0.03% | 4282/4282/4282 | 3983/4014/3909 |
+| `m3_colar_ca_b12_4_10ep` [ARTIFACT] | 90.03 ± 0.00% | 80.68 ± 0.98% | 43.76 ± 0.24% | 17.72 ± 0.88% | 2.40 ± 0.34% | 39.01 ± 1.01% | 4282/4282/4282 | 4243/4322/4314 |
+| `m3_colar7_c4_10ep` [ARTIFACT] | 92.08 ± 0.00% | 69.27 ± 0.34% | 40.98 ± 0.84% | 18.00 ± 0.68% | 5.26 ± 0.32% | 38.83 ± 0.33% | 4282/4282/4282 | 4198/4161/4161 |
+| `m3_route_b_10ep` [ARTIFACT] | 99.85 ± 0.04% | 89.53 ± 0.36% | 46.05 ± 0.32% | 31.25 ± 0.37% | 17.16 ± 0.57% | 69.96 ± 0.38% | 4282/4282/4282 | 4212/4191/4189 |
+
+¹ [POST-PLAN EXTENSION] GSM-Symbolic accuracy over 5,000 items per seed from `outputs/gsm_symbolic_eval/gsm_symbolic_merged_m3_sched.json`. Jobs 1160257, 1160258, 1160259 and 1160260 [ARTIFACT]. Excluded from replacement coverage.
+
+### 8a. Gatekeeper [POST-PLAN EXTENSION]
+
+**Measurement** · Route B s0, GSM8K, V100 FP16. Source `outputs/m3_route_b_10ep_s0_gatekeeper_diag.json`. Batch and launch ID unverified.
+
+**Limits** · Token-exact chunk recovery conditions on availability or a clean prefix. The conditional rates cannot be read as full-trace accuracy.
+
+| Chunk | Gold | Ceiling | TF | FR present (n) | FR clean prefix (n) |
+| --- | --- | --- | --- | --- | --- |
+| expr [ARTIFACT] | 4291 | 99.39% | 47.45% | 35.77% (3908) | 52.24% (2121) |
+| res [ARTIFACT] | 4285 | 99.98% | 93.68% | 46.62% (3891) | 95.85% (1109) |
+
+### 8b. Error overlap [POST-PLAN EXTENSION]
+
+**Measurement** · Job 1115846 [ARTIFACT], BF16, `outputs/pre_arch_diagnostics.json`, three Route B seeds over the same 1,319 problems.
+
+**Limits** · Each example contributes once to a seed pair. Pair agreement cannot establish independence.
+
+| Pair A/B | Both correct | Only A wrong | Only B wrong | Both wrong |
+| --- | --- | --- | --- | --- |
+| s0_vs_s1 [ARTIFACT] | 441 | 105 | 110 | 663 |
+| s0_vs_s2 [ARTIFACT] | 437 | 126 | 114 | 642 |
+| s1_vs_s2 [ARTIFACT] | 435 | 128 | 111 | 645 |
+
+### 8c. Paired fallback [POST-PLAN EXTENSION]
+
+**Measurement** · Job 1149504 [ARTIFACT], A100 BF16. Use `outputs/cot_verified_flagged_split_fixed_regex.json` and the all-valid threshold.
+
+**Limits** · This pairs Route B and CoT by training seed. Coverage alone cannot predict the accuracy or latency of switching to CoT for flagged answers.
+
+| Seed | Accepted | Flagged | Empirical cascade | CoT |
+| --- | --- | --- | --- | --- |
+| s0 [ARTIFACT] | 621 | 698 | 54.13% | 56.86% |
+| s1 [ARTIFACT] | 589 | 730 | 55.57% | 55.80% |
+| s2 [ARTIFACT] | 634 | 685 | 55.04% | 57.70% |
+
+### 8d. Single-slot causal interventions [POST-PLAN EXTENSION]
+
+**Measurement** · A100 BF16 s0. GSM8K jobs 1151223, 1144342, 1145123 and 1145124 [ARTIFACT]. Source `outputs/causal_audit/summary.json`. CODI omitted.
+
+**Limits** · Flip rates count interventions, including repeat interventions on one problem. A changed answer alone cannot show faithful reasoning.
+
+| Model | Intervention | n | Flip | Right to wrong | Wrong to right |
+| --- | --- | --- | --- | --- | --- |
+| gsm8k_cot [ARTIFACT] | mean_step | 4324 | 36.26% | 33.44% | 2.82% |
+| gsm8k_cot [ARTIFACT] | zero | 4324 | 22.11% | 18.55% | 3.56% |
+| gsm8k_route_b [ARTIFACT] | mean_step | 8532 | 36.17% | 34.92% | 1.25% |
+| gsm8k_route_b [ARTIFACT] | zero | 8532 | 33.73% | 32.28% | 1.45% |
+| gsm8k_colar_ca [ARTIFACT] | mean_step | 8300 | 34.83% | 33.60% | 1.23% |
+| gsm8k_colar_ca [ARTIFACT] | zero | 8300 | 25.58% | 23.52% | 2.06% |
+| gsm8k_colar_c5 [ARTIFACT] | mean_step | 7585 | 27.01% | 26.12% | 0.90% |
+| gsm8k_colar_c5 [ARTIFACT] | zero | 7585 | 21.69% | 19.35% | 2.33% |
+
+### 8e. Multi-slot redundancy [POST-PLAN EXTENSION]
+
+**Measurement** · A100 BF16 bs=1. Jobs 1145187, 1148980 and 1150940 [ARTIFACT]. Three training seeds, sample SD (ddof=1). Inputs under `outputs/causal_audit/redundancy_step2/` use var_decomp and all_slot.
+
+**Limits** · Variance shares use the balanced six-slot subset. Interventions use the full split (GSM8K 1,319 or ProsQA 500). The ProsQA shortcut caveat applies throughout.
+
+| Model | n by seed | Time | Instance | Residual |
+| --- | --- | --- | --- | --- |
+| gsm8k_route_b [ARTIFACT] | 419/420/382 | 16.87 ± 2.84% | 25.01 ± 0.66% | 58.11 ± 2.22% |
+| gsm8k_colar_ca [ARTIFACT] | 415/420/419 | 40.48 ± 1.13% | 21.94 ± 0.32% | 37.59 ± 0.81% |
+| gsm8k_colar_c5 [ARTIFACT] | 207/218/198 | 20.83 ± 0.63% | 24.88 ± 0.83% | 54.29 ± 0.20% |
+| prosqa_route_b [ARTIFACT] | 182/190/191 | 19.42 ± 1.81% | 16.16 ± 0.42% | 64.42 ± 1.41% |
+| prosqa_colar_ca [ARTIFACT] | 193/176/182 | 37.43 ± 0.64% | 14.41 ± 0.25% | 48.16 ± 0.53% |
+
+| Model | Base | Strip | Val | Val matched | Train | Train matched | Zero | Zero matched |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| gsm8k_route_b [ARTIFACT] | 41.82 ± 0.62% | 5.66 ± 0.12% | 1.69 ± 0.57% | 1.77 ± 0.52% | 1.52 ± 0.55% | 1.62 ± 0.23% | 2.02 ± 0.42% | 2.22 ± 0.19% |
+| gsm8k_colar_ca [ARTIFACT] | 40.01 ± 0.12% | 5.31 ± 0.45% | 2.12 ± 0.53% | 2.00 ± 0.73% | 1.92 ± 0.73% | 1.52 ± 0.38% | 2.43 ± 0.15% | 2.50 ± 0.59% |
+| gsm8k_colar_c5 [ARTIFACT] | 33.79 ± 0.82% | 5.26 ± 0.64% | 1.67 ± 0.50% | 1.87 ± 0.27% | 1.31 ± 0.09% | 1.09 ± 0.29% | 2.60 ± 0.22% | 3.26 ± 0.46% |
+| prosqa_route_b [ARTIFACT] | 96.53 ± 1.36% | 40.40 ± 15.95% | 43.93 ± 4.00% | 36.93 ± 4.73% | 39.20 ± 5.25% | 37.00 ± 6.61% | 30.73 ± 30.60% | 55.67 ± 21.77% |
+| prosqa_colar_ca [ARTIFACT] | 96.00 ± 0.72% | 2.07 ± 1.62% | 25.13 ± 16.15% | 26.20 ± 13.71% | 28.40 ± 9.31% | 25.27 ± 13.49% | 1.00 ± 1.73% | 0.20 ± 0.20% |
+
+### 8f. Semantic edits and gradient diagnostics [POST-PLAN EXTENSION]
+
+**Measurement** · V100 FP16. Semantic edits use 1156342, 1160525 and 1160526 [ARTIFACT] from `outputs/rank3_semantic_edit_fp16_20261227/summary_3seed_semantic_edit.json`.
+
+**Limits** · Uptake uses eligible edits. Counterfactual outcomes use unique target cases. Gradient dimensions describe the cached trajectory only. Other diagnostic slices remain unverified.
+
+| Seed | Eligible | Unique target | Local uptake | Faithful answer | Copied operand error |
+| --- | --- | --- | --- | --- | --- |
+| s0 [ARTIFACT] | 419 | 398 | 98.09% | 74.12% | 24.62% |
+| s1 [ARTIFACT] | 411 | 392 | 97.08% | 74.74% | 23.47% |
+| s2 [ARTIFACT] | 428 | 407 | 97.43% | 73.22% | 24.57% |
+
+| Model | Job | Space | n at L=6 | Width | Mean dimensions at 95% gold gradient energy |
+| --- | --- | --- | --- | --- | --- |
+| gsm8k_route_b [ARTIFACT] | 1160926 | pre_proj | 412 | 256 | 49.17 |
+| gsm8k_route_b [ARTIFACT] | 1160926 | post_proj | 412 | 2048 | 129.83 |
+| gsm8k_colar_ca [ARTIFACT] | 1160927 | post_proj | 423 | 2048 | 75.33 |
+| gsm8k_colar_c5 [ARTIFACT] | 1160927 | post_proj | 203 | 2048 | 69.50 |
+| prosqa_route_b [ARTIFACT] | 1160546 | pre_proj | 182 | 256 | 2.67 |
+| prosqa_route_b [ARTIFACT] | 1160546 | post_proj | 182 | 2048 | 2.67 |
+| prosqa_colar_ca [ARTIFACT] | 1160546 | post_proj | 187 | 2048 | 1.83 |
+| prosqa_colar_c5 [ARTIFACT] | 1160546 | post_proj | 94 | 2048 | 2.00 |
 
 ## Active replacements
 
-Each cell names the job producing that measurement. Check the [queue](#current-queue-snapshot-2026-12-28) for prerequisites. Hold three-seed comparisons until all inputs pass the evidence review. The answer replay evaluates frozen weights and cannot establish which training code created them.
+Each cell names its producing job. COMPLETED alone means review is still required. Check the [queue](#current-queue-snapshot-2026-12-28) for prerequisites. Hold three-seed comparisons until all inputs pass the evidence review. The answer replay evaluates frozen weights and cannot establish which training code created them.
 
 | Dataset and measure | Method | Seed 0 | Seed 1 | Seed 2 |
 | --- | --- | --- | --- | --- |
@@ -63,7 +419,7 @@ Implementation SHA-256 `0e3d8856385a52c06c18a62cdae24925ffe3f744c3464d53eead6a2d
 
 Panel SHA-256 `9182f0426b87bd98b9a1b3db27de025c5b35a42945d9b4cce8824c4296b5b3e4`
 
-Metric sources SHA-256 `057bcf8196820ea8b163e3b8409fa5048767512951e508c3b54807036cf3ef0c`
+Metric sources SHA-256 `23208a55e39e9b511311ad47cfe8c1dd489b2dca50a07e74d458cf5ba01a9ffa`
 
 The ten epoch allocations for each seed form a single training run. Each subsequent epoch and probe requires the prior job to finish successfully. The [protocol](docs/codi_protocol.md) lists output paths, gates and review steps.
 
@@ -122,11 +478,12 @@ The ten epoch allocations for each seed form a single training run. Each subsequ
 - Tables 1–4. Unified probes, synthetic controls (2,048 examples), data audits and C1 checks remain historical. Reconcile splits, training seeds, evaluator source and original launch evidence before reuse. Additional synthetic experiments are paused.
 - Tables 5–6. M1 and M2 gate history, the optional causal variant and pilot comparisons lack current execution receipts. Preserve failed gates and single-seed caveats. No generator follows a failed reconstruction gate. No three-epoch CODI replacement is scheduled.
 - Tables 7–8. ProntoQA CODI stays outside the summary pending collapse diagnosis. ProsQA (500) failed its shortcut audit. Neither has corrected CODI training queued. Historical probe, timing, error and efficiency cells outside the scopes listed above still need independent evidence.
-- Tables 8a–8f and legacy CODI. Exploratory diagnostics and superseded recipes remain archived. Missing historical log pairs cannot establish execution provenance. Do not merge v1 and v2 seeds.
+- Tables 8a–8f and legacy CODI. The complete exploratory studies and superseded recipes remain archived. Missing historical log pairs cannot establish execution provenance. Do not merge v1 and v2 seeds.
 - Treat figures, previously distributed reports, drafts and public summaries as historical until regenerated from approved cells. External checkpoints and anonymous packaging await release review.
 
 ## Recent Changelog
 
+- 2026-12-28. Restored disk-derived Tables 1–8 and selected 8a–8f diagnostics. Separated artifact checks, current replay reviews and unscheduled gaps. Preserved the complete earlier log and its original claim ledger in the archive.
 - 2026-12-28. Archived the previous log verbatim at revision `1624a13`. ProsQA v1 job 1153446 COMPLETED with exit 0:0 at the epoch budget boundary. Its continuations remain cancelled. The allocation did not produce a fixed-final result. See `logs/psq_codif_s0a_1153446.out`.
 - The unstarted timing job 1163022 was cancelled. The replacement timing panels use the trainer’s explicit fallback for a null CoLaR generation limit. See the protocol for the original failure.
 

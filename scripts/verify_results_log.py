@@ -289,9 +289,9 @@ def check_pm_and_hw_metadata(active_text: str) -> List[str]:
             )
             if not has_ctx:
                 errs.append(f"[hw-dtype] Table section {header!r} lacks GPU/dtype/batch context")
-            if "Measures:" not in sec:
+            if "Measures:" not in sec and "**Measurement** · " not in sec:
                 errs.append(f"[measures] Table section {header!r} missing 'Measures:' scope note")
-            if "Does NOT prove:" not in sec:
+            if "Does NOT prove:" not in sec and "**Limits** · " not in sec:
                 errs.append(f"[limits] Table section {header!r} missing 'Does NOT prove:' caveat")
             for ln, r in _iter_table_data_rows(sec):
                 if not ROW_STATUS_TAG_RE.search(r):
@@ -423,14 +423,15 @@ def check_local_slurm_logs(active_text: str, repo_root: Path) -> Tuple[List[str]
             missing += 1
             continue
         checked += 1
-        out_txt = outs[0].read_text(encoding="utf-8", errors="replace")
-        if not out_txt.strip():
-            errs.append(f"[slurm-out] {outs[0].name} is empty")
-        err_p = outs[0].with_suffix(".err")
-        if err_p.exists():
-            err_txt = err_p.read_text(encoding="utf-8", errors="replace")
-            if "Traceback (most recent call last):" in err_txt and jid not in KNOWN_TRACEBACK_JOBS:
-                errs.append(f"[slurm-err] {err_p.name} contains uncaught Traceback")
+        for out in outs:
+            out_txt = out.read_text(encoding="utf-8", errors="replace")
+            if not out_txt.strip():
+                errs.append(f"[slurm-out] {out.name} is empty")
+            err_p = out.with_suffix(".err")
+            if err_p.exists():
+                err_txt = err_p.read_text(encoding="utf-8", errors="replace")
+                if "Traceback (most recent call last):" in err_txt and jid not in KNOWN_TRACEBACK_JOBS:
+                    errs.append(f"[slurm-err] {err_p.name} contains uncaught Traceback")
     _ = jids  # expanded range list used by sacct caller
     return errs, checked, missing
 
@@ -805,6 +806,7 @@ def main(argv: List[str] | None = None) -> int:
             import verify_current
         try:
             errors.extend(verify_current.check(text, states, args.source_only, args.staged, args.prepare_panel))
+            print("[scope] Recorded tables are historical. PASS does not certify their training revisions.")
             print("[implementation] production sources and cohort checked" +
                   (" (source only, execution unverified)" if states is None else " against Slurm"))
         except Exception as exc:

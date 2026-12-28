@@ -7,9 +7,9 @@ from pathlib import Path
 import re
 
 if __package__:
-    from . import current_runs as run, replay_panel as panel
+    from . import current_runs as run, replay_panel as panel, result_evidence as evidence
 else:
-    import current_runs as run, replay_panel as panel
+    import current_runs as run, replay_panel as panel, result_evidence as evidence
 
 CURRENT = tuple(t for t in run.TASKS if t != "timing")
 HISTORY = "72a2f496e4f1ec5d0106628ed700ca3172ef3f83218fc03afa45647a6f81593d"
@@ -105,7 +105,7 @@ def rescore(path, split, n):
     return total, parsed
 
 
-def render(jobs, diagnostics):
+def render(jobs, diagnostics, *, document=None):
     """Only validated/live work appears in the replacement table. Finished inputs stay in the register."""
     def tag(task):
         status, job = jobs[task]
@@ -121,16 +121,31 @@ def render(jobs, diagnostics):
                "These checks do not certify training provenance or comparative efficiency.", "",
                "| Split | Model | Mean ± training-seed SD | Correct | Parsed | Jobs and raw predictions |",
                "| --- | --- | --- | --- | --- | --- |", *approved, ""] if approved else
-              ["**No numerical claim is cleared for citation in this snapshot.**", ""])
+              ["**No numerical claim has completed the current three-seed replay review.**", ""])
     lines = [
         "# Results Log", "",
         "## Claim Ledger", "",
-        *claims, "The tables below identify the "
-        "jobs replacing earlier measurements. A completed allocation alone does not establish a result. "
-        "Historical metrics, including the previous claim ledger, remain available in the "
-        "[verbatim archive](results_log_archive.md#pre-certification-snapshot-1624a13).", "",
+        *claims,
+        "Start with the [recorded measurements](#recorded-measurements) for the original experiments. "
+        "Use the [per-seed replacement register](#active-replacements) for the current implementation. "
+        "Check the [queue](#current-queue-snapshot-2026-12-28) for dependencies.", "",
+        "| Scope | Evidence and interpretation | Current status |",
+        "| --- | --- | --- |",
+        "| Tables 1–4 | Probe recovery, depth controls, data audit and C1 measurements | "
+        "[PARTIAL] Original evaluator revisions unverified. No new synthetic work scheduled. |",
+        "| Tables 5–6 | M1 recovery and generator accuracy measure different stages. "
+        "M2 compares generators at similar latent counts. | [PARTIAL] Historical pilots. "
+        "The recorded failed reconstruction gates remain blocked. |",
+        "| Tables 7–8 | ProntoQA v2 and GSM8K frozen-weight answers and timing | "
+        "[Replacement jobs by measure](#active-replacements). Historical probes remain separate. |",
+        "| ProsQA | Prompt-only shortcuts exceeded the audit threshold | BLOCKED for reasoning claims. |",
+        "| CODI | Protocol v2 changes filtering, teacher passes, accumulation and decoding | "
+        "[GSM8K v2 jobs](#active-replacements). No pooled v1 or legacy comparison. |",
+        "| Tables 8a–8f | Exploratory diagnostic subsets | [POST-PLAN EXTENSION] "
+        "Other slices remain [archived](results_log_archive.md#pre-certification-snapshot-1624a13) and unverified. |", "",
+        evidence.snapshot(document).rstrip(), "",
         "## Active replacements", "",
-        "Each cell names the job producing that measurement. Check the [queue](#current-queue-snapshot-2026-12-28) "
+        "Each cell names its producing job. COMPLETED alone means review is still required. Check the [queue](#current-queue-snapshot-2026-12-28) "
         "for prerequisites. Hold three-seed comparisons until all inputs pass the evidence review. "
         "The answer replay evaluates frozen weights and cannot establish which training code created them.", "",
         "| Dataset and measure | Method | Seed 0 | Seed 1 | Seed 2 |",
@@ -139,12 +154,8 @@ def render(jobs, diagnostics):
 
     def cell(scope, label, tasks):
         # A finished component is provenance, never a surrogate for an approved numeric cell.
-        if any(t not in jobs or jobs[t][0] == "COMPLETED" for t in tasks):
-            for seed, t in enumerate(tasks):
-                if t in jobs and jobs[t][0] != "COMPLETED":
-                    lines.append(f"| {scope} | {label} | " + " | ".join(
-                        tag(t) if i == seed else "—" for i in range(3)) + " |")
-            return
+        if any(t not in jobs for t in tasks):
+            return  # Partial registration is permitted only during preflight.
         lines.append(f"| {scope} | {label} | {columns(tasks)} |")
 
     for ds, scope in (("gsm8k", "GSM8K-Aug test"), ("prontoqa", "ProntoQA v2 test")):
@@ -205,11 +216,14 @@ def render(jobs, diagnostics):
         "- Tables 7–8. ProntoQA CODI stays outside the summary pending collapse diagnosis. ProsQA (500) "
         "failed its shortcut audit. Neither has corrected CODI training queued. Historical probe, "
         "timing, error and efficiency cells outside the scopes listed above still need independent evidence.",
-        "- Tables 8a–8f and legacy CODI. Exploratory diagnostics and superseded recipes remain archived. "
+        "- Tables 8a–8f and legacy CODI. The complete exploratory studies and superseded recipes remain archived. "
         "Missing historical log pairs cannot establish execution provenance. Do not merge v1 and v2 seeds.",
         "- Treat figures, previously distributed reports, drafts and public summaries as historical until "
         "regenerated from approved cells. External checkpoints and anonymous packaging await release review.",
         "", "## Recent Changelog", "",
+        "- 2026-12-28. Restored disk-derived Tables 1–8 and selected 8a–8f diagnostics. "
+        "Separated artifact checks, current replay reviews and unscheduled gaps. "
+        "Preserved the complete earlier log and its original claim ledger in the archive.",
         "- 2026-12-28. Archived the previous log verbatim at revision `1624a13`. ProsQA v1 job "
         "1153446 COMPLETED with exit 0:0 at the epoch budget boundary. Its continuations remain cancelled. "
         "The allocation did not produce a fixed-final result. See `logs/psq_codif_s0a_1153446.out`.",
@@ -227,7 +241,7 @@ def render(jobs, diagnostics):
 def check_document(text, preparing=False):
     jobs = read_register(text, preparing)
     statuses = {j: s for j, s in re.findall(r"\[HISTORICAL — (\d+)\] \[([A-Z_]+) — \1\]", text)}
-    expected = render(jobs, statuses)
+    expected = render(jobs, statuses, document=text)
     if text != expected:
         import itertools
         i = next((i for i, (x, y) in enumerate(itertools.zip_longest(
@@ -239,7 +253,7 @@ def check_document(text, preparing=False):
 if __name__ == "__main__":
     # Print a candidate only. Do not mutate the log, git or Slurm.
     from scripts.verify_results_log import query_sacct_states
-    jobs, _ = check_document(Path("results_log.md").read_text())
+    jobs = read_register(Path("results_log.md").read_text())
     states = query_sacct_states([j for _, j in jobs.values()] + list(DIAGNOSTICS))
     refreshed = {task: (states[j], j) for task, (_, j) in jobs.items()}
     run.require(all(s in {"COMPLETED", "PENDING", "RUNNING"} for s, _ in refreshed.values()),

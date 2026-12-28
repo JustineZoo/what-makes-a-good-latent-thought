@@ -139,6 +139,7 @@ def check(text, states=None, source_only=False, staged=False, preparing=False):
             errors.append(f"[panel] invalid digest {path}")
     if source_only:
         return errors
+    book.evidence.check_disk(text)
     errors.extend(check_headlines(history))
     book.reviewed_answers(register, run.read(Path("configs/reviewed_answers.json")), disk=True)
     if states is None:
@@ -146,6 +147,8 @@ def check(text, states=None, source_only=False, staged=False, preparing=False):
     for jid, status in diagnostics.items():
         if states.get(jid) != status:
             errors.append(f"[diagnostic] {jid} is {states.get(jid)}")
+    if states.get("1154743") != "FAILED":
+        errors.append("[historical] partial M3 rescore job 1154743 has unexpected state")
     if states.get("1163022") != "CANCELLED":
         errors.append("[historical] obsolete timing job not cancelled")
     if states.get("1153446") != "COMPLETED":

@@ -42,7 +42,9 @@ def test_no_automatic_promotion():
     text = document(jobs)
     assert "VERIFIED — CURRENT" not in text
     assert "No numerical claim" in text
-    assert not any(row.startswith("| GSM") for row in text.splitlines())
+    assert "[COMPLETED — 1300000]" in text
+    assert "COMPLETED alone" in text
+    assert book.evidence.snapshot() in text
 
 
 def test_cap_and_input_coverage():
