@@ -39,7 +39,7 @@ STALE_QUALIFIER_RE = re.compile(
 )
 
 INVALID_PATH_RE = re.compile(r"outputs/[A-Za-z0-9_./{}-]*_INVALID_[A-Za-z0-9_./{}-]*")
-OUTPUT_PATH_RE = re.compile(r"outputs/[A-Za-z0-9_./-]+\.(?:json|txt|pt|jsonl|ckpt)")
+OUTPUT_PATH_RE = re.compile(r"outputs/[A-Za-z0-9_./-]+\.(?:jsonl?|txt|pt|ckpt)\b")
 JOBID_RE = re.compile(r"\b(1\d{6})\b")
 JOBID_RANGE_RE = re.compile(r"\b(1\d{6})\s*[–—-]\s*(1\d{6}|\d{2,6})\b")
 CANONICAL_SPLITS: Tuple[Tuple[str, Tuple[str, ...]], ...] = (

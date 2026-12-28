@@ -77,3 +77,15 @@ def test_running_registration_and_nonzero_completion(monkeypatch):
     assert verifier.check_sacct_states("[RUNNING — 1200001]", states)
     assert verifier.check_sacct_states("[CERTIFIED] 1200001", states)
     assert not verifier.check_sacct_states("[RUNNING — 1200001]", {"1200001": "RUNNING"})
+
+
+def test_jsonl_and_json_are_distinct_evidence(tmp_path):
+    directory = tmp_path / "outputs"
+    directory.mkdir()
+    lines = directory / "preds.jsonl"
+    lines.write_text("{}\n")
+    ref = "Predictions in `outputs/preds.jsonl`."
+    assert verifier.check_output_paths(ref, tmp_path, require_local=True) == ([], [])
+    lines.rename(directory / "preds.json")
+    errors, _ = verifier.check_output_paths(ref, tmp_path, require_local=True)
+    assert len(errors) == 1 and "preds.jsonl" in errors[0]
