@@ -714,3 +714,398 @@ From `118031f`. `1160909` and `1160910` timed out (batch `0:15`, `04:00:20` allo
 - **M3 Non-Math Verification (`ProsQA n=500` disjoint, shortcut-audit `FAIL` [`66.20%`]; `ProntoQA-NL v2 n=800` clean, 7/8 systems complete — `CODI k=6` & A100 `bs=1` pending):** On **ProsQA** (`17,886/300/500`, official Coconut data, `0` cross-split overlaps, `100.00%` unique train, **shortcut audit `FAIL`**: `min_freq_acc=66.20%` test / `66.67%` valid / `67.82%` train, `+16.20 pp` test gap; `diff_as_obj=66.20%`, `diff_out_minus_in=66.20%`, `diff_first=59.00%` whole-word — retracts prior `"shortcut-free"` claim without by itself explaining `No-CoT SFT = 99.87%`), `No-CoT SFT` (`99.87 ± 0.12%`, zero reasoning trace), mean-pooling `CoLaR + CA` (`95.60 ± 1.06%`), `CoLaR c=5` (`94.27 ± 1.29%`), and `Token-MTP c=5` (`96.27 ± 1.22%`, zero step decodability and highest KV `12120.0 KB`) all reach high in-distribution accuracy (`ProsQA CODI k=6`: [PENDING — faithful ProsQA 1153446–1153451; legacy quarantined below]), while **`Route B` (`96.60 ± 1.06%`) leads on whole-trace decodability (`63.07 ± 0.83%`, `4k` EOS-probe `1156756`: **`1.83×`** vs `CoLaR c=5` `34.47 ± 1.21%` [pre-EOS `1.93%` was `32.7×`], **`2.25×`** vs `CoLaR+CA` `28.00 ± 0.40%` [pre-EOS `2.73%` was `23.1×`])**, matching 3-seed uniform chunk-local **`Route A′`** on E2E (`96.60` vs `97.00 ± 1.11%`), full-A100 BF16 speed (`414.2` vs `403.2 ms`), and KV (`11119.9` vs `11103.4 KB`) while leading on whole-proof decodability (`63.07 ± 0.83%` vs `58.87 ± 1.33%`, `+4.20 pp`). On clean disjoint **ProntoQA-NL v2** (`9,000/200/800`, `0` overlaps, `100.00%` unique train, shortcut audit `PASS`, `gap=+2.38 pp`, `1149532–1149566`), **`No-CoT SFT` drops from `100.00%` (old tiled) to `95.96 ± 1.13%`**, while **`Route B` (`99.88 ± 0.00%`, `#L=14.54`, `KV=7344.7 KB` batch)** delivers **`97.75 ± 0.98%` whole-trace decodability (`ProbAllSteps`)** — **`+4.92 pp` ahead of `Route A′`** (`99.67 ± 0.19%`, `ProbAllSteps=92.83 ± 0.64%`, widened from `+1.25 pp` on the old tiled split), **`2.38×` ahead of `CoLaR + CA 12/4`** (`99.08 ± 0.69%`, `8k` EOS `1157557/1159954`: `ProbAllSteps=41.04 ± 13.27%`, `Probe Ceil 94.94%`, `loss→0.0034`; `4k` was `21.46%` / `4.56×`, pre-EOS `21.96%`), and **`2.66×` ahead of `CoLaR c=5`** (`99.58 ± 0.26%`, `8k` EOS `1157557/1159954`: `ProbAllSteps=36.75 ± 5.29%`, `Probe Ceil 97.61%`, `loss→0.0042`; `4k` was `19.38%` / `5.04×`, pre-EOS `8.54%` / `11.4×`; math-marker `junk=0/0` only, not logic-prose repetition), while matching `CoT SFT` (`99.79 ± 0.07%`, Step `99.47%`) and `Token-MTP c=5` (`99.79 ± 0.07%`, `KV=9534.7 KB` batch, zero step decodability). *(`ProntoQA v2 CODI k=6`: `s0: 50.75%` [`406/800`, `1153424`, constant `"True"`]; `s1/s2`: `[PENDING — 1153444/1153445; legacy quarantined below]`; matched full-A100 BF16 `bs=1` timing `[PENDING]`.)*
 ## External Recipe & Split Disclosures
 - **CODI (`recipe="faithful"` vs. paper/official repo):** Matches `zhenyi4/codi` (`2c23146`) on `Eff=128`, `lr=8e-4`, `wd=0.1`, `warmup=0.03`, `cosine`, `max_grad_norm=2.0`, `LoRA r=128/α=32`, `β=20` (`distill_loss_factor=20`), `prj_dim=2048`, 17/17 layer KD (incl. layer 0), and `max_token_num=200` (minor delta: our `train_codi.py:203,205` includes `"The answer is: "` [+4 tok], keeping `383,809` vs. official `383,820` rows [`-11` rows]). Resized `<bot>`/`<eot>` embedding rows are **frozen** (`requires_grad=False`, `max_abs_diff=2.9989e-06`, `cos=1.0`, matching `zhenyi4/codi` under LoRA despite paper §3.3 wording *"learnable `<bot>`... `<eot>`"*). CODI paper (`2502.21074v3.pdf`) App. A writes *"set `γ` to 20"* as a typo; Eq. 1 / Table A4 / official shell use **`β=20`**. Our `codi_generate` slices logits to `:orig_vocab_size` (`128256`), cleaner than official `test.py:257`'s `:vocab_size-1` (which retains `PAD`/`<bot>`), and honors full `attention_mask` (vs. `fix_attn_mask=False`). Dilgren et al. (`2604.04902v2.pdf`) **Table 5** trains Llama-3.2-1B-Instruct **CODI** for **`10` epochs** on GSM8K-Aug, ProsQA, and PrOntoQA (`Table 6` uses **`20` epochs** for PrOntoQA **CoT**, not CODI); **epoch delta:** our `pq2_codif_s0` (`1153424`) ran **`15 ep`** vs. Dilgren Table 5's `10 ep` (matching `lr=8e-4, bs=128, wd=0.1, prj_dim=2048`). Historical legacy `m3_codi` / `pq2_codi` (`1152923/25/27`) used `Eff=256`, `include_last_cot=True`, no BOS, `Answer:`, and mixed/V100 precision; faithful CODI jobs: ProntoQA v2 `s0` `1153424` completed (`50.75%`, constant `"True"`); `s1/s2` `1153444–1153445`, ProsQA `1153446–1153451`, and GSM8K-Aug `1153425/1153452/1153453/1160041–1160055` (+ resume slices `1154545–1154546, 1160029–1160031, 1160041–1160055`; `1153424` `s0` completed `50.75%`, `1153426, 1154544, 1154547–1154552, 1160032–1160036` cancelled) are pending.
+
+
+## 2026-12-28 · Superseded queue, provenance, pilot, batch and rounding statements
+
+From `417b9e07`. Replaced after checkpoint preservation, cancellation of two collapsed ProsQA chains, raw artifact reconciliation and separation of historical and corrected CODI protocols. Original JobIDs are retained verbatim below.
+
+Original line 11
+
+~~~~text
+- **[POST-PLAN EXTENSION] ProntoQA Step 2d.** `1160909` and `1160910` timed out at four hours. Fresh V100 FP16 runs (both RUNNING at 13:33 EST, final results pending) `[PENDING — 1162832]` (KD off) and `[PENDING — 1162833]` (lower LR) have separate outputs and epoch resume enabled. See §8f.
+~~~~
+
+Original line 13
+
+~~~~text
+- **`1160435`** (`colar_parity2`, `c0014`, `Tesla V100-PCIE-16GB`, `QOS=normal`, **`COMPLETED 0:0`**, `00:04:48`, clean 8-line `.err` [only normal HF load/deprecation notices, zero tracebacks], `outputs/v100_audit_20261226/colar_parity_fp16/colar_parity_{report.txt,summary.json}`, `preds_*.jsonl`; prior `FAILED 1:0` attempt archived in [results_log_archive.md](results_log_archive.md) §14): unmodified upstream `xiaomi-research/colar` (`4d8aced1b0e17db0c52ea14dacf4f77c0543fdc4`) per-example eval parity audit on `colar_best.ckpt` (`GSM8K-Aug` test `n=1,319`, `c=5`, `bs=32`, `seed=0`, `16-mixed` override vs. `hparams` `bf16-mixed`; `bf16-mixed` 1-batch probe `ran_1batch`, `n=32`, `6/32=18.75%`, `6.3s`; `batch_encode_plus_shimmed=True` subprocess-only shim for `transformers 5.24.0`; `missing_nonbase_keys=[]`, `unexpected_keys=[]` on all 5 arms; independently recomputed from `preds_*.jsonl`): **`official_default_sampled_16` `338/1,319 = 25.63%`** (`#L=5.59`, `45.6s`), **`official_matched_greedy_16` `340/1,319 = 25.78%`** (`#L=5.57`, `44.3s`), **`official_matched_greedy_24` `340/1,319 = 25.78%`** (`#L=5.57`, `46.3s`), **`our_harness_phase2_colar_24` (`torch.float16`) `341/1,319 = 25.85%`** (`#L=5.59`, `45.5s`, `official_grader=25.85%`, **`grader_diff_count=0`**). Pairwise (`exact two-sided McNemar`): `matched_greedy_24 vs our_harness_24` **`1,314/1,319 = 99.62%`** binary agreement (`Δ=-0.08 pp`, `b=2, c=3`, **`p=1.0`**; `raw_eq=ext_eq=1,208/1,319 = 91.58%`; `106/111` raw diffs non-flipping, `28/1,319` `#L` diffs consistent with `16-mixed` vs. pure `fp16` rounding drift); `matched_greedy_16 vs our_harness_24` `99.62%` (`b=2, c=3`, `p=1.0`; `raw_eq=91.28%`, `ext_eq=91.58%`); `matched_greedy_16 vs matched_greedy_24` `100.00%` (`b=0, c=0`, `p=1.0`, `raw_eq=99.62%`); `default_sampled_16 vs matched_greedy_16` `1,297/1,319 = 98.33%` (`Δ=-0.15 pp`, `b=10, c=12`, `p=0.8318`, `raw_eq=75.74%`). **Measures:** eval/grader parity of `Phase2CoLaR` vs. upstream `LitCoLaR` on `colar_best.ckpt` (`c=5`, `V100 FP16`/`16-mixed`). **Does NOT prove:** `A100 BF16` bitwise identity, training-loop parity (`50 ep` vs. `10 ep`), or exact match on paper Table 1 `26.8%` (std `0.17%`, paper `ddof` unspecified; single released checkpoint `25.63%` sampled vs. multi-seed mean).
+~~~~
+
+Original line 15
+
+~~~~text
+- **`1153424`** (`pq2_codif_s0`, faithful `CODI k=6`, `c0020`, `A100 BF16` [printed banner — `train_codi.py` does **not** emit `Namespace(...)` or GPU name: `M3 CODI (faithful): k=6 kd=20.0 incl_last_cot=False bos=True per_layer_std=True (seed=0)` | `Updates=1065 | Micro=8 | Eff=128 | LR=0.0008 | WD=0.1 | Clip=2.0 | LoRADrop=0.1 | GradCkpt=False | dtype=torch.bfloat16`], **`COMPLETED 0:0`**, `03:37:43` of `04:00:00`, ended `2026-12-26T05:31:59`, `1,065/1,065` upd at **`~12.2 s/update`**; `codi-filter` kept `9,000/9,000`; `summary.txt` complete): teacher CE loss fell `0.6947 → 0.0115` pre-spike (**read-only teacher eval `1160064`, `c0014` `V100 FP16`, `COMPLETED 0:0`, `outputs/v100_diag_verify_20261227/pq2_codif_s0_teacher_eval.json` [reproducing `1157543`]:** `ckpt_step_355.pt` pre-spike ep 5 gave Gold-CoT Teacher `394/800 = 49.25%` [`800/800 False`], FR Teacher `n=200: 104/200 = 52.00%` [`200/200 False`; unverified `1157543` had `103/200, 199 False, 1 other`], Student `n=200: 104/200 = 52.00%` [`200/200 False`]; `codi_final.pt` post-spike ep 15 gave Gold-CoT Teacher `406/800 = 50.75%` [`800/800 True`], FR Teacher `n=200: 96/200 = 48.00%` [`200/200 True`, repetitive/degraded proofs], Student `n=200: 96/200 = 48.00%` [`200/200 True`]. Archived ep-5 FR-teacher sample proof check **`1157554`** [`c0012`, `COMPLETED 0:0`, `00:24`, archived log `logs/pq2_codif_s0_ep5_teacher_1157554.out`]: Ex 1/2 gold `True` vs FR-teacher contradictory proof ending `"The answer is: False"`. Exact CE dilution signature: `ln(2)/6 ≈ 0.1155` matches `stu ≈ 0.118–0.126`, `ln(2)/89.6 ≈ 0.00774` [mean `89.6` tok on `n=50` PQ2 train, `min=81, max=96`; leaving `~0.0038` residual CE vs. upd 500 `tea = 0.0115`] — even the teacher never cracked the 1-token boolean `" True"/" False"`!), while `stu` plateaued near `0.12`. Full val curve (`n=200`, valid prior `52.50%`): **ep 1–9 (pre-spike) = `52.50, 47.50, 52.50, 47.50, 49.00, 47.50, 52.50, 52.50, 52.50%`** (never beat `52.50%` valid prior); spike at upd `700–750` (`loss=6.7351 → 8.6736, tea=5.3385`) drove **ep 10–11 `0.00%` dip**; **ep 12–15 = `43.50, 52.50, 55.50, 52.50%`** (ep 14 `55.50%` was the sole epoch > `52.50%`; **no separate `best.pt` saved** — pre-`eac3690` `train_codi.py` saved only final-epoch `codi_final.pt`, `ckpt_step_{355,710}.pt`, and `resume_latest.pt`; post-`eac3690` `train_codi.py:679-691,738` now saves diagnostic `best_val.pt` for subsequent runs), finishing **`Test Ans Acc = 50.75%`** (`406/800`, `wrong_answer=394`, constant `"The answer is: True"` in `5` saved `sample_predictions` [not `800`], `#L=6.00`, `KV=6623.6 KB` [`207.0 tok`], `outputs/m3_prontoqa_codi_faithful_k6_15ep_s0/metrics_prontoqa.json`; see next entry for s1/s2).
+~~~~
+
+Original line 16
+
+~~~~text
+- **Faithful CODI k=6, A100 BF16, Eff=128.** At 13:24 EST, 4 running and 23 pending, including 20 waiting on `afterok`. No changes to these chains.
+~~~~
+
+Original line 17
+
+~~~~text
+  - **ProntoQA v2.** `1153444/1153445` stopped at epoch boundaries with `COMPLETED 0:0`. Seed 1 finished in `1154545` (`COMPLETED 0:0`, `outputs/m3_prontoqa_codi_faithful_k6_15ep_s1/metrics_prontoqa.json`, results awaiting review). Seed 2 tail `[PENDING — 1154546]`.
+~~~~
+
+Original line 18
+
+~~~~text
+  - **ProsQA (`14h + 4h + 10h`, all `MICRO_BS=4,EVAL_BS=16`):** `s0` `1153446 → 1153447 → 1160029`, `s1` `1153448 → 1153449 → 1160030`, `s2` `1153450 → 1153451 → 1160031`. First slice running for each seed.
+~~~~
+
+Original line 19
+
+~~~~text
+  - **GSM8K-Aug.** Seed 0 `1153425` completed epoch 1 (`0:0`, `outputs/m3_gsm8k_codi_faithful_k6_10ep_s0/resume_latest.pt`), awaiting `1160041–1160045`. Seed 1 `1153452` running before `1160046–1160050`. Seed 2 `1153453` pending before `1160051–1160055`.
+~~~~
+
+Original line 20
+
+~~~~text
+  - *`afterok` & projected-next-epoch guard (`5359194`):* 20 outstanding dependencies use `afterok` per `squeue`. `dlm/train/train_codi.py` adds `should_stop_for_time_budget()` (exits `0` cleanly after `save_epoch_resume(...)` if `time_budget_exceeded(...)` OR `remaining_sec < 1.15 * max_epoch_sec`, never skipping final epoch); verified on AIDA V100 (`1160025` `c0013` `0:0` `4 passed` for `eac3690`; `1160026` `c0011` `0:0` **`5 passed in 3.56s`**, clean `.err`, for `5359194`).
+~~~~
+
+Original line 55
+
+~~~~text
+- **`1160257–1160260`, `1160274`** (`[POST-PLAN EXTENSION]`, `gsym_01_m3_cot`–`gsym_05_sched`, `-p full --qos=normal -A allaccess`, **`Tesla V100-PCIE-16GB`, `FP16`, `2cpu/18G`, `bs=32`**, **ALL `5/5` `COMPLETED 0:0`**, `12–18m` each on `c0012`/`c0013`/`c0015`, ended `2026-12-27T16:04–16:12 EST`, clean `.err`; `1160261–1160268` `CANCELLED 0:0` to skip 3-ep/non-log runs): merged **`24/24`** non-3-ep, non-CODI GSM8K-Aug checkpoints in `results_log.md` on full `apple/GSM-Symbolic` (`config="main"`, `split="test"`, `n=5,000`, `100` templates × `50` instances, SHA-256 `945055837b232bd9b56827b1e3a5aa019075f29e8ba4669d9a9df8b4439a291f`; `outputs/gsm_symbolic_eval/gsm_symbolic_merged_m3_sched.json`; row-by-row independent recompute over `120,000` predictions: `0` mismatches, `tol_vs_strict_diff=0`, `0` prompts > `max_q_len`). Table 8 3-seed means (`ddof=1`; merged into Table 8): `CoT SFT` **`45.77 ± 2.33%`** (`Δ=-11.01 pp` vs canonical `1149504` ID), **`Route B` `27.65 ± 0.80%`** (`Δ=-14.35 pp`, `Valid=55.72%`, **`+10.38 pp` vs `CoLaR c=5`**), `Token-MTP c=5` `27.56 ± 0.61%` (`Δ=-13.10 pp`), `CoLaR+CA` `24.87 ± 0.76%` (`Δ=-15.06 pp`), `CoLaR c=4` `21.63 ± 1.35%` (`Δ=-13.47 pp`), `CoLaR c=5` `17.27 ± 1.05%` (`Δ=-16.47 pp`), `No-CoT SFT` `12.70 ± 0.46%` (`Δ=-15.35 pp` vs canonical `1156580` ID); `sched_*` (`10+1` ep `s0`): `25.80 / 26.46 / 27.08%`. *(CODI pending `1153452/1153453/1160041–1160055`.)*
+~~~~
+
+Original line 64
+
+~~~~text
+  - **`636a618`:** Implemented faithful CODI recipe matching paper v3 (`2502.21074v3.pdf`) and `zhenyi4/codi` (`2c23146`) in `dlm/models/codi.py`, `dlm/train/train_codi.py`, `run_m3_codi_faithful.sbatch`, eval/audit callers, and `tests/test_codi.py` (`1153424` completed `50.75%`, constant `"True"`; see current queue for remaining chains; legacy CODI quarantined below).
+~~~~
+
+Original line 65
+
+~~~~text
+  - **`859e164`:** Fixed faithful-CODI callers (`causal_latent_eval.py`, `codi_redundancy_audit.py`, `eval_gsm8k_rq3_3seed.py`, `eval_verifier_risk_coverage.py`, `refresh_affected_evals.py`, `.sbatch`), tightened gate checks (`serial_compute.py`, `entropy_hybrid.py`, `train_llm_generator.py`), added tests (`test_codi_redundancy_audit.py`, `test_llm_phase1b.py`), and reconciled logs/disclosures.
+~~~~
+
+Original line 82
+
+~~~~text
+  - **`1150941` (`red_mt_pc`, `prosqa:codi` `m_of_t`, `COMPLETED 0:0`, `c0017`):** Legacy CODI — [PENDING — faithful ProsQA 1153446–1153451; legacy quarantined below].
+~~~~
+
+Original line 138
+
+~~~~text
+| Stage / System | GSM8K Val E2E | GSM8K Test E2E | Recon Ceiling | TF Step | FR Step | `#L` | KV Cache | Lat (ms/ex) | SVAMP | GSM-Hard (`1156580`, `Dec%`) | MultiArith |
+~~~~
+
+Original line 141
+
+~~~~text
+| M1 Stage 1 (`local_codec_r1_s0`, chunk-local) `[CERTIFIED]` | 100.00% (clean) | 100.00% (clean) | 99.85% dev / 99.95% test | — | — | — | — | — | — | — | — |
+~~~~
+
+Original line 152
+
+~~~~text
+| M2 Compute-Aware Codec-Gen (`route_b`) Stage 1 (`m2_compute_aware_b12_4_s2`, `12/4`, `1095875 c0013 V100`) `[CERTIFIED]` | 93.20%$^\dagger$ | 91.51%$^\dagger$ | **100.00% dev / 99.88% test** | — | — | 6.50 (gold) | — | — | — | — | — |
+~~~~
+
+Original line 165
+
+~~~~text
+*(Table 5 metadata: Stage-1/2 `s0` runs trained at `3 ep` [`V100 FP16` / `A100 BF16` mixed across pilots]; raw artifacts `outputs/phase1b_gen_r1_s0.txt`, `outputs/local_flow_gen_r1_s0/{summary.txt,metrics_3x.json}`, `outputs/*/codec_metrics.json`, `outputs/*/metrics_gsm8k.json` [historical `phase1b_flow_gen_s0` `metrics.json` path is absent — see [results_log_archive.md](results_log_archive.md) §8]. **`[POST-PLAN EXTENSION]`** rows: `causal_q`, Surprisal, Tail-Surprisal, PeakDual, `nl_clause_pd`, and Rank-4 Pareto codecs. GSM8K error counts in Table 6 footnote use `n=1,319`. `tail_surp_s1` thresholds: `tau_tail=0.005`, `tau_setup=37.158203125`. Route A Stage-1 `res_ratio` differs by `λ`: `lam=0.02: 0.1859`, `lam=0.10: 0.1766` [`≈0.177`], `lam=0.50: 0.0828`. `nl_clause_pd_s1_s0` uses `clause_delimited=True`, an explicit `'='` equation-delimiter heuristic rather than template-free splitting. **Measures:** Stage-1 chunk-local reconstruction ceiling & `M1 R=1` pipeline viability (`s0`). **Does NOT prove:** 3-seed statistical significance or untemplated NL codec viability [all 4 NL Stage-1 codecs fail `>=95%` gate].)*
+~~~~
+
+Original line 191
+
+~~~~text
+*(FR errors on GSM8K Test: `local_colar_gen_r1_s0`: `{'none': 473, 'arithmetic_error': 293, 'wrong_operand': 521, 'malformed_step': 32}` [`StepFullDecod=34.91%`, `ProbAllSteps=19.86%`, `ValidStep=80.85%`]; `causal_q_colar_gen_r1_s0`: `{'none': 484, 'arithmetic_error': 262, 'wrong_operand': 551, 'malformed_step': 22}` [`StepFullDecod=35.38%`, `ProbAllSteps=19.41%`, `ValidStep=82.13%`]; `local_flow_gen_r1_s0`: `{'none': 99, 'arithmetic_error': 827, 'wrong_operand': 285, 'malformed_step': 108}`, `First-Err=0.41`, `z_0=99.92%`. $^*$Flow-AR rolls out fixed batch-padded `#L=52.84` without dynamic `###` stopping (`evaluate_generator` now slices decoded tokens to `[:valid_len]`). $^\dagger$Stage-1 chunk-local codecs reconstruct `ex.steps` only without `#### ans`, so `Answer Acc` uses last-step fallback while `Step Exact` measures exact trace reconstruction; per-`λ` Route A `res_ratio` = `0.1859` (`λ=0.02`), `0.1766` (`λ=0.10`), `0.0828` (`λ=0.50`). $^\ddagger$Exploratory `causal_q` checkpoint was trained & evaluated under legacy `:128` question truncation (`3/500` val and `15/1,319` test GSM8K prompts > 128 tok); code default `max_q_len` is now `512` and `causal_q` is left un-retrained per strict `chunk_local` focus. $^\S$Rank-4 `CA 8/8, 8/3, 16/5` `bs=1` latencies were timed on `c0020` `A100-2g.20gb BF16` and are not directly device-matched to prior `314.3 / 324.0 ms/ex` `Route B 12/4` timings. **Provenance & raw dirs:** `outputs/m2_{colar_7mod_c5,colar_7mod_c4,colar_ca_b12_4,compute_aware_gen_b12_4}_s{0..2}/`, `outputs/{m2_local_colar_gen_r5,m2_res_colar_gen_r5_lam*,ca_gen_b*,tail_surp_s2_aug,peak_dual_s2_aug,surprisal_*_gen}_s0/`. **`[POST-PLAN EXTENSION]`** rows: Surprisal, Tail-Surprisal, PeakDual, and Rank-4 `CA 8/8, 8/3, 16/5`. Per-seed wide OOD arrays: `CoLaR c=4 SVAMP=[48.33, 44.33, 49.67]`, `CoLaR+CA SVAMP=[55.33, 50.67, 55.33]`, `Route B SVAMP=[56.00, 51.67, 54.00]`; `Route B` `StepFullDecod` raw `sd1=0.6451%` (`[27.88, 27.35, 28.63]`, corrected from rounded `0.64%`; see [results_log_archive.md](results_log_archive.md) §7). Other Table 6 `bs=1` timings are mixed-device (`V100 FP16` / `A100 BF16`) across runs. `20k` EOS probe JSONs (`1160061`, `c0013`, `V100 FP16/FP32`, `CacheReuse`, `probe_decomposition_eos_s20000.json`; pre-EOS archived verbatim in §13): `m2_c5`: `R_ProbAll=27.07%, R_Val=69.58%, ProbAll=[3.03, 3.49, 3.41]%` (`ddof=0: 0.20%`, `40, 46, 45/1,319`), `ProbVal=13.67±0.48%`, `ratio(R/FR)=0.969/{0.873,0.896,0.906}×`, `hit_eos=1319/{1319,1319,1317}`, `junk=1/{13,12,15}`; `m2_c4`: `R_ProbAll=27.90%, R_Val=71.88%, ProbAll=[3.03, 3.64, 3.56]%` (`ddof=0: 0.27%`, `40, 48, 47/1,319`), `ProbVal=15.72±0.42%`, `ratio(R/FR)=0.989/{0.963,0.997,0.970}×`, `hit_eos=1318/{1318,1318,1317}`, `junk=5/{39,32,35}`; `m2_ca`: `R_ProbAll=19.03%, R_Val=59.65%, ProbAll=[1.74, 2.05, 1.90]%` (`ddof=0: 0.12%`, `23, 27, 25/1,319`), `ProbVal=13.24±0.64%`, `ratio(R/FR)=0.929/{0.991,1.001,1.012}×`, `hit_eos=1310/{1315,1312,1312}`, `junk=96/{161,184,185}`. **Measures:** 3-ep matched-latent `c≈5` accuracy & step decodability (`GSM-Hard` from `1156580`, `c0020`, Slurm `3g.40gb` MIG `BF16`, `F!=D=0` so `New% == Dec%`; `outputs/audit_rescores_20261225/gsm_hard_summary.json`). **Does NOT prove:** `s0` pilots meet the 3-seed citation bar or device-matched latency for Rank-4 variants.)*
+~~~~
+
+Original line 206
+
+~~~~text
+| ProntoQA v2 (`n=800`, clean) | `CODI` (`k=6`, 3 seeds `s0..s2`) | `s0: 50.75%` (406/800, constant `"True"`, `1153424`, `A100 BF16`, `Eff=128`); `s1` completed (results UNVERIFIED), `s2` `[PENDING — 1154546]` | — | — | `s0: 0.00%` (`1160063`, `wrong_opnd=800`) | `s0: 0.00% / 0.00% / 53.15%` (`1160063`, `4k` EOS-fixed, `V100 FP16/FP32`, `ratio=1.087×`, `hit_eos=800/800`, `junk=0`) | 6.00 (`s0`) | 6623.6 KB (`s0`, batch) | `[PENDING: A100 BF16 bs=1]` |
+~~~~
+
+Original line 214
+
+~~~~text
+| ProsQA (`n=500`) | `CODI` (`k=6`, 3 seeds `s0..s2`) | [PENDING — faithful ProsQA 1153446–1153451 (+ resume 1160029–1160031); legacy quarantined below] | — | — | — | — | — | — | — |
+~~~~
+
+Original line 224
+
+~~~~text
+| `CODI` (`k=6`) | [PENDING — faithful GSM8K 1153452/1153453/1160041–1160055 (+ resume 1160041–1160055); legacy quarantined below] | — | — | — | — | — | — | — | — | — |
+~~~~
+
+Original line 297
+
+~~~~text
+| `gsm8k_codi` | [PENDING — faithful GSM8K 1153452/1153453/1160041–1160055; legacy quarantined below] | — | — | — | — | — | — | — | — |
+~~~~
+
+Original line 301
+
+~~~~text
+| `prosqa_codi` | [PENDING — faithful ProsQA 1153446–1153451; legacy quarantined below] | — | — | — | — | — | — | — | — |
+~~~~
+
+Original line 304
+
+~~~~text
+**GSM8K-Aug 4 Non-CODI Model RQ1 / RQ2 Comparison (`1144342` `Route B`, `1151223` `CoT-SFT`, `1145123` `CoLaR+CA`, `1145124` `CoLaR c=5`; `fb=0` on all 4; `gsm8k_codi` `[PENDING — faithful GSM8K 1153452/1153453/1160041–1160055 (+ resume 1160041–1160055); legacy 1144344 quarantined below]`):**
+~~~~
+
+Original line 316
+
+~~~~text
+| `gsm8k_codi` `mean_step` | [PENDING — faithful GSM8K 1153452/1153453/1160041–1160055; legacy quarantined below] | — | — | — | — | — |
+~~~~
+
+Original line 317
+
+~~~~text
+| `gsm8k_codi` `zero` | [PENDING — faithful GSM8K 1153452/1153453/1160041–1160055; legacy quarantined below] | — | — | — | — | — |
+~~~~
+
+Original line 325
+
+~~~~text
+| `gsm8k_codi` Early-Stop (`1145125`) | [PENDING — faithful GSM8K 1153452/1153453/1160041–1160055; legacy quarantined below] | — |
+~~~~
+
+Original line 332
+
+~~~~text
+| `gsm8k_codi` `RQ3` 3-Seed Disagr. (`1145126`) | [PENDING — faithful GSM8K 1153452/1153453/1160041–1160055; legacy quarantined below] | — |
+~~~~
+
+Original line 348
+
+~~~~text
+| `prosqa_codi` `t=1..6` | [PENDING — faithful ProsQA 1153446–1153451; legacy quarantined below] | — | — | — | — | — | — | — | — | — |
+~~~~
+
+Original line 358
+
+~~~~text
+| `prosqa_colar_ca` `t=10` (`n=112`) `[CERTIFIED]` | 92.4% | 97.0% | 8/500 | 0.030 | 0.100 | 0.696 | 0.797 | 0.900 | 0.234 | +0.204 |
+~~~~
+
+Original line 384
+
+~~~~text
+| `gsm8k:codi` (`k=6`) | [PENDING — faithful GSM8K 1153452/1153453/1160041–1160055; legacy quarantined below] | — | — | — | — | — |
+~~~~
+
+Original line 388
+
+~~~~text
+| `prosqa:codi` (`k=6`) | [PENDING — faithful ProsQA 1153446–1153451; legacy quarantined below] | — | — | — | — | — |
+~~~~
+
+Original line 391
+
+~~~~text
+*(All 7/7: `anti_leakage` `tv=0, tt=0`, `max_logit_diff_noop=0.00e+00`, `noop=m0_cl=m0_co=mT_cl_vs_co=iso=0`. Checkpoints: `m3_route_b_10ep_s0/colar_codec_gen_final.pt` + `m2_compute_aware_b12_4_s0/codec_final.pt`; `m3_colar_ca_b12_4_10ep_s0/colar_final.pt`; `m3_colar7_10ep_s0/colar_final.pt`; `m3_prosqa_rb_gen_15ep_s0/colar_codec_gen_final.pt` + `m3_prosqa_rb_codec_15ep_s0/codec_final.pt`; `m3_prosqa_colar_ca_b12_4_15ep_s0/colar_final.pt`. `gsm8k:route_b`: `valid_step_micro=70.90%` [`2,989/4,216`], `valid_frac_macro=72.00%`, `eq100=48.45%` [`0/1,319` trace diffs vs `1144310`]. `natural_stop` raw logged `fb=68588`/`71226`/`26000`/`27000` reflect pre-populating `rmap` for unused high `t<=64`; effective fallbacks at `t<=max_L_cf` are `gsm8k:route_b` `val=7,073` [`max_L=63`] / `tr1k=4,813` [`64`], `gsm8k:colar_ca` `335` [`16`] / `275` [`15`], `gsm8k:colar_c5` `tr1k=0` [`5`], `prosqa:route_b` `22,140` [`64`] / `22,308` [`64`]. `gsm8k:colar_c5` `fb=242` (`all_mean_lat_val_matched`) spans `ts=[12..64]` (`t=11` `ref_count=20`, no fallback), whereas `all_mean_lat_train1k_matched` (`fb=300`) and `all_mean_lat_train1k_natural` (`fb=71,226`) span `ts=[11..64]` (`t=11` `ref_count=16 < 20`). `smoke` `rq1_crosscheck` (`n=100`, answer-str flip): `gsm8k:route_b` `95.87%` [`604/630`].)*
+~~~~
+
+Original line 399
+
+~~~~text
+| `gsm8k:codi` (`hook`) | [PENDING — faithful GSM8K 1153452/1153453/1160041–1160055; legacy quarantined below] | — | — | — | — | — | — |
+~~~~
+
+Original line 404
+
+~~~~text
+| `prosqa:codi` (`hook`) | [PENDING — faithful ProsQA 1153446–1153451; legacy quarantined below] | — | — | — | — | — | — |
+~~~~
+
+Original line 415
+
+~~~~text
+| `k0_strip` (`Acc_{K=0}`) | 5.69% (`-35.86`, `q=5.8e-111`) | [PENDING — faithful GSM8K 1153452/1153453/1160041–1160055; legacy quarantined below] | 5.31% (`-34.72`, `q=6.4e-105`) | 5.99% (`-28.73`, `q=4.6e-79`) | 22.40% (`mal=69.4%`) | [PENDING — faithful ProsQA 1153446–1153451; legacy quarantined below] | 0.60% (`mal=99.2%`) |
+~~~~
+
+Original line 435
+
+~~~~text
+| `gsm8k:codi` (`1319,1319,1319`) | [PENDING — faithful GSM8K 1153452/1153453/1160041–1160055; legacy quarantined below] | — | — | — | — | — | — |
+~~~~
+
+Original line 439
+
+~~~~text
+| `prosqa:codi` (`500,500,500`) | [PENDING — faithful ProsQA 1153446–1153451; legacy quarantined below] | — | — | — | — | — | — |
+~~~~
+
+Original line 450
+
+~~~~text
+| `gsm8k:codi` (`cached_override`) | [PENDING — faithful GSM8K 1153452/1153453/1160041–1160055; legacy quarantined below] | — | — | — | — | — | — | — | — |
+~~~~
+
+Original line 451
+
+~~~~text
+| `gsm8k:codi` (`closed_loop`) | [PENDING — faithful GSM8K 1153452/1153453/1160041–1160055; legacy quarantined below] | — | — | — | — | — | — | — | — |
+~~~~
+
+Original line 453
+
+~~~~text
+| `gsm8k:route_b` (`44.87%`, `n=419×3`) `[CERTIFIED]` | `closed_loop` | **4.77%** (`94.4/43.3`) | 2.07% (`98.1/45.0`) | 1.67% (`98.4/44.6`) | 1.99% (`98.0/45.0`) | 2.63% (`98.3/46.2`) | 1.95% (`98.5/45.7`) | 1.91% / 1.36% | 1.37% (`98.9/41.7`) / 2.05% (`97.5/41.8`) |
+~~~~
+
+Original line 454
+
+~~~~text
+| `gsm8k:colar_ca` (`44.58%`, `n=415×3`) `[CERTIFIED]` | `cached_override` | 37.35% (`21.9/8.4`) | 29.80% (`39.6/16.6`) | 24.10% (`53.8/22.3`) | 16.31% (`68.1/29.7`) | 8.92% (`83.4/37.6`) | 9.20% (`83.1/36.9`) | 1.69% / 1.21% | **39.73%** (`18.6/1.7`) / **4.93%** (`94.2/37.8`) |
+~~~~
+
+Original line 457
+
+~~~~text
+| `gsm8k:colar_c5` (`26.57%`, `n=207×3`) `[CERTIFIED]` | `closed_loop` | **2.25%** (`96.8/26.3`) | 0.64% (`99.5/26.6`) | 0.32% (`98.9/26.6`) | 0.16% (`99.7/26.4`) | 0.00% (`99.7/26.6`) | 0.40% (`99.6/27.0`) | 0.48% / 2.12% | — |
+~~~~
+
+Original line 459
+
+~~~~text
+*(ProsQA `m_of_t` (`s0`, `ref_stats=val`): `prosqa:route_b` (`1150942`, `COMPLETED 0:0`, `c0019`): `n_rows=34,334, m0=0/0, m1_cl_aflip=18.40%, m1_co_aflip=2.93%, m1_cl_cflip=17.60%, m1_co_cflip=2.73%, fb=306`; `prosqa:colar_ca` (`1150943`, `COMPLETED 0:0`, `c0018`): `n_rows=34,386, m0=0/0, m1_cl_aflip=35.40%, m1_co_aflip=9.33%, m1_cl_cflip=33.00%, m1_co_cflip=8.67%, fb=493`; `prosqa:codi` (`1150941`): [PENDING — faithful 1153446–1153451; legacy quarantined below].)*
+~~~~
+
+Original line 486
+
+~~~~text
+  - `[PENDING — 1162832]` `kd=0, lr=8e-4`, eval `bs=16`, `outputs/rank2_prontoqa_codi_diag_20261227/step2d_kd0_5ep_lr8e4_s0_retry1/`. Original `1160909` TIMEOUT, no final metrics.
+~~~~
+
+Original line 487
+
+~~~~text
+  - `[PENDING — 1162833]` `kd=20, lr=1e-4`, eval `bs=16`, `outputs/rank2_prontoqa_codi_diag_20261227/step2d_lr1e4_5ep_kd20_s0_retry1/`. Original `1160910` TIMEOUT, no final metrics.
+~~~~
+
+Original line 533
+
+~~~~text
+- **Step 2 Multi-Slot Redundancy & Static-Bias Audit (`15/15` non-CODI [`+6` legacy] `var_decomp`/`all_slot` + `3/3` non-CODI [`+1` legacy] GSM8K `m_of_t` + `2/2` non-CODI [`+1` legacy] `prosqa` `m_of_t` Complete — exploratory; `vc_*` arms are `s0` only**, `2026-12-22 / 2026-12-26`, `1145143/1145144/1145187/1145559/1145560/1145626–1145629/1148980/1150940/1150942/1150943`):** All `21/21` (`15` non-CODI + `6` legacy CODI) runs passed anti-leakage, `smoke` (`pass=True`), `max_logit_diff_noop=0.00e+00`, and `<= 0.45 pp` baseline reconciliation on full `A100 80GB PCIe BF16` (`batch_verify_all` `1145560` failed `strict_1e3_pass` on 7/7 `s0` models, so `m_of_t` runs strict `bs=1`). **3-seed confirmation (`s0..s2`, `ddof=1`) sharply separates all three regimes:** **(a) GSM8K-Aug `CODI k=6` & (b) ProsQA `CODI k=6`:** [PENDING — faithful GSM8K 1153452/1153453/1160041–1160055 & ProsQA 1153446–1153451; legacy quarantined below]. **(c) Dynamic models (`Route B`, `CoLaR+CA`, `CoLaR c=5`) → sequential residual computation:** on GSM8K-Aug (`s0..s2`), `k0_strip` (`5.26–5.66%`) and `all_mean_tr1k` matched (`1.09–1.62%`) collapse completely, `s0` `vc_ablate_resid` drops to `8.34–11.98%` vs `vc_isolate_resid` `28.96–37.30%`, and `m_of_t` `closed_loop` amplifies single-slot replacement (`m=1`) from `18.9–28.7%` (`cached_override`) to **`94.0–96.8%` answer flip** (`acc=2.25–4.77%`), with `cached_override` role ablations exposing sharp **`R4` vs `R12` asymmetry** (`Route B`: `38.85%` vs `6.30%`; `CoLaR+CA`: `39.73%` vs `4.93%`). Separating alternating step roles eliminates artificial `Var_time` across all 3 seeds (`R4_res_bal_first3 VarT=0.18–0.30%`, `even_commit_bal_first3 VarT=0.13–0.15%`). *(Note: `prosqa:route_b` shows wide seed variance on `k0_strip` [`40.40±15.95%`: `22.4, 52.8, 46.0%`] and `all_zero` [`mat 55.67±21.77%`]. Completed `prosqa` `m_of_t` (`s0`, `ref_stats=val`): `1150941` `prosqa:codi` [legacy quarantined below], `1150942` `prosqa:route_b` `18.40%` `closed_loop` / `2.93%` `cached_override` (`m0=0/0, fb=306`), `1150943` `prosqa:colar_ca` `35.40%` `closed_loop` / `9.33%` `cached_override` (`m0=0/0, fb=493`). Pending: `analyze_codi_redundancy.py` final verdict/figures & faithful CODI runs.)*
+~~~~
+
+Original line 534
+
+~~~~text
+- **Causal Structure & Counterfactual Audit (`1-seed s0, exploratory — NON-CODI COMPLETE; FAITHFUL CODI PENDING`**, `2026-12-21/22`, `1144310/1144311/1144325/1144341/1144342/1151223/1144496/1144499/1144511/1144589/1145123–1145126` [legacy `1144344` quarantined below]):** All 6 non-CODI `s0` checkpoints passed A100 BF16 reconciliation (`<= 0.45 pp`, `max_logit_diff = 0.00e+00`, `noop_mismatches = 0`), with `gsm8k_route_b` decoded-role vs. parity agreement at **`99.66%`** (`8,534/8,563`) and `gsm8k_cot` layer-0 span hook producing `10.7%` (`6/56`) zero-ablation flips. Across the **4 non-CODI GSM8K-Aug models (`fb=0`)** (`gsm8k_codi` [PENDING — faithful GSM8K 1153452/1153453/1160041–1160055; legacy quarantined below]): (1) **All three dynamic latent models (`Route B`, `CoLaR+CA`, `CoLaR c=5`)** share the same high-KL, distributed profile at `#L=6` (`Loc=0.247–0.283, Span=2.527–2.600, EO=0.538–0.603, LI=0.679–0.701, sumW=50.457–80.335`; `mean_step` `flip=27.01–36.17%`, **`flip|correct=92.57–93.22%`**; `zero` `flip=21.69–33.73%`, `flip|correct=64.79–85.87%`); (2) **`gsm8k_cot` (`56.68%` on `n=1,318`; `56.71%` full `n=1,319`, post-fix `1151223`)** chains steps more locally at moderate KL (`Loc=0.543/0.549, Span=1.701/1.682, sumW=8.764/8.414`, `flip|correct=63.59%/35.27%`; unconditional `mean_step` `Flip=36.26%` matches dynamic models solely from higher baseline accuracy, whereas `flip|correct` stays ~29–30 pp lower). On **GSM8K-Aug early-stop, 5-way stop-step stability, & 3-seed disagreement `RQ3` (`1145125/1145126`)**, `CoLaR+CA` and `Route B` build steadily across steps (`Acc(k=1..12)=3.9→40.0% / 41.5%`; `fixed_L6` jumps at `k=4, 6`: `24.6→44.6% / 23.4→44.9%`). **Corrected 5-way stop-step control on `gsm8k_route_b`** removes the prior `is_final_step` / parity confound: *every* `###` stop step exhibits sharp, low-entropy jumps relative to continuing `R4_res` (`cont_even`: `KL=3.720±3.404, Ent=1.235±1.025`), and relative to `exact_final` (`n=725, KL=4.661, Ent=0.174`), both `prem_final` (`n=298, KL=5.002, Ent=0.270`; MWU `KL p=1.36e-2, Ent p=3.67e-12`) and `late_final` (`n=275, KL=5.589, Ent=0.296`; `KL p=4.87e-4, Ent p=1.03e-7`) are slightly *higher* entropy/KL (with `prem_final_correct n=33: 4.028/0.123` vs `prem_final_wrong n=265: 5.124/0.289`). On `n=298` **Route-B-defined** 3-seed disagreement prompts (`178 gvw / 120 wvw`, TF-only), `Route B` commits cleanly to `s0` (`SS_sum 0.109→0.008`, `Mass(A+B) 0.107→0.875`, `P(s0)_s 0.553→0.951`) (`gsm8k_codi` `RQ3` axis [PENDING — faithful GSM8K 1153452/1153453/1160041–1160055; legacy quarantined below]). On **Idea-2 semantic `do`-edits** (`gsm8k_route_b`, `n=420` eligible / `400` unique `y_cf != y_base`, `0` round-trip failures), `Route B` propagates edited `R=4` numeric results faithfully to `y_cf` **`73.75%`** (`295/400`), copies the operand with an arithmetic/final error **`25.00%`** (`100/400`), shows **`0.00%` pure bypass without local uptake (`0/400`; `8/400 [2.00%]` inside `operand_copied_error` still emitted `y_base`)**, and collapses only **`0.75%`** (`3/400`), with **`98.10%`** local next-step operand uptake and **`99.05%`** positive-control preservation (vs. `50.25%`/`40.00%` collapse under off-manifold `zero`/`mean_step`), whereas `gsm8k_colar_ca` yields `0` eligible traces (`3/528` correct traces at `valid=1.00`, all probe-misaligned). On **ProsQA early-stop (`1144325`, 2/2 non-CODI complete, `n=500`)**, dynamic `CoLaR+CA 12/4` (`Acc(1..12)=3.0% → 94.2%`, `S(12)=97.4%`, `fixed_L6 n=193: 2.1% → 99.0%`, `two_mode=8/500`) and `Route B 12/4` (`Acc(1..12)=28.4% → 96.4%`, `S(12)=98.8%`, `fixed_L6 n=182: 35.7% → 98.4%`, `two_mode=4/500`) build reasoning across steps. Pairing the 38-class `d=2048` concept linear probe (`max_abs_pair_acc_diff=0.0` on all 3; `max_abs_ss_diff <= 3.11e-06`) with **AUROC and calibration** prevents misreading uncalibrated probe sharpness: `prosqa_codi` is [PENDING — faithful ProsQA 1153446–1153451; legacy quarantined below], while both `prosqa_colar_ca` (`t=1..2`: `SS=0.098/0.095`, `AUROC=0.499/0.509`, Gap `+0.398/+0.399`) and `prosqa_route_b` (`t=1..4`: `SS=0.091–0.103`, `AUROC=0.514–0.534`, Gap `+0.370..+0.397`) sit at pure chance early before sharp concept emergence at `t=5..8` (`colar_ca`: `AUROC=0.805 → 0.915/0.884`; `route_b`: `AUROC=0.783 → 0.938/0.927`). *(CPU `scripts/analyze_causal_audit.py` complete: `summary.{json,txt}` + 4 PDF/PNG figures.)*
+~~~~
+
+Original line 536
+
+~~~~text
+- **M3 GSM8K-Aug `10-epoch` 3-seed confirmation (`Route B s0..s2` vs baselines):** Over 3 training seeds, **`Route B` reaches `42.00 ± 0.77%`** (`#L=6.48`, `TF=89.53%`, `FR=46.05%`, `StepFullDecod=31.25 ± 0.37%`, `ProbAllSteps=17.16 ± 0.57%`, `ValidStep=69.96%`, `SVAMP=55.89 ± 3.60%`, `GSM-Hard=9.63 ± 0.39%` [`1156580`, `F!=D=0`], `MultiArith=97.04 ± 0.85%`, matched full-A100 BF16 `bs=1` `267.4 ± 1.8 ms/ex [292.1 ± 1.5 w/ verify] / 2626.7 ± 2.3 KB`), ahead of 3-seed `Token-MTP c=5` (`40.66 ± 0.80%`, `GSM-Hard=9.45 ± 0.56%`, within noise of `Route B`, `bs=1` `245.1 ± 3.6 ms/ex` with `+22.8%` larger KV `3226.4 KB` and zero step decodability), 3-seed `CoLaR+CA` (`39.93 ± 0.31%`, **`20k` EOS `1157556/1159955`: `Ceil=90.03%`, `ProbAllSteps=2.40 ± 0.34%` [`7.15×` below `Route B` `17.16%`, down from `113.2×` pre-EOS `0.15%`]**, `ValidStep=39.01 ± 1.01%`), 3-seed matched **`CoLaR c=5` (`33.74 ± 0.50%`, `20k` EOS `1159956`: `Ceil=87.21%`, `ProbAllSteps=5.10 ± 0.74%` [`3.36×` below `Route B`, down from `11.9×` pre-EOS `1.44%`], `ValidStep=37.79 ± 0.03%` — `+8.26` pts E2E)**, and 3-seed **`CoLaR c=4` (`35.10 ± 0.72%`, `20k` EOS `1159957`: `Ceil=92.08%`, `ProbAllSteps=5.26 ± 0.32%` [`3.26×` below `Route B`, down from `7.80×` pre-EOS `2.20%`], `ValidStep=38.83 ± 0.33%` — `+6.90` pts E2E)**, alongside 3-seed `CoT SFT` (`56.79 ± 0.95%` A100 BF16 fixed regex; `GSM-Hard New% 14.73% / Dec% 14.35%`) and `No-CoT SFT` (`28.05 ± 0.27%`, `1156580` fixed regex; `GSM-Hard New% 6.82% / Dec% 6.37%`; `SVAMP`/`MultiArith` fixed-regex `43.44 ± 1.35% / 57.59 ± 2.25%` [`1160062`, `V100 FP16`]; `CODI k=6` `[PENDING — faithful GSM8K 1153452/1153453/1160041–1160055 (+ resume 1160041–1160055); legacy quarantined below]`). Verifier-guided Best-of-N (`wave1_bon`, `m3_route_b_10ep_s0`, `temp=1.0`, greedy answer) gives zero E2E gain (`41.77%` at `N=1,4,8`, `Pass@8=41.85%` vs `41.70%` greedy) because `LatentPolicy` `std` collapses under `lat_mse` (`entropy_weight=-1e-6`), and even high-temperature BoN (`rb_risk_cov`, `T_lat=3..10, T_ans=0.7`) yields only `UniqAns@8=1.41–1.43`, `Pass@8=42.76–43.14%`, and `VerMaj@8=41.62–42.08%`. Instead, `Route B`'s decodable step verifier unlocks high-precision selective prediction and cascading (`cot_verified_flagged_split_fixed_regex`, `1149504`, 3 seeds): gating on `valid_frac == 1.00` (`46.60 ± 1.76%` coverage) lifts selective accuracy from `41.95%` to **`71.55 ± 0.98%`** (rejected accuracy `16.14 ± 0.22%`), while paired `CoT SFT` scores `75.49 ± 2.01%` accepted / `40.39 ± 1.28%` flagged, yielding **`54.92 ± 0.73%`** empirical cascade (`96.7%` of standalone `CoT SFT` `56.79 ± 0.95%`, `1.05×` w/ measured verify / `1.09×` no check). On `[POST-PLAN EXTENSION]` **`GSM-Symbolic`** (`apple/GSM-Symbolic` `main/test`, `n=5,000`, `1160257–1160260, 1160274`, `V100 FP16`, `ddof=1`), all models drop sharply (`CoT SFT 45.77 ± 2.33%` [`Δ=-11.01 pp`], `No-CoT SFT 12.70 ± 0.46%` [`Δ=-15.35 pp`], latent `-13.10` to `-16.47 pp`), while **`Route B` (`27.65 ± 0.80%`, `Valid=55.72%`)** widens its lead over `CoLaR c=5` (`17.27 ± 1.05%`) from `+8.26` to **`+10.38 pp`**, leads `CoLaR c=4` (`21.63 ± 1.35%`, `+6.01 pp`) and `CoLaR+CA` (`24.87 ± 0.76%`, `+2.78 pp`), and matches `Token-MTP c=5` (`27.56 ± 0.61%`, `+0.09 pp`, within noise); `sched_*` `10+1` ep `s0` pilots score `25.80 / 26.46 / 27.08%`.
+~~~~
+
+Original line 537
+
+~~~~text
+- **M3 Non-Math Verification (`ProsQA n=500` disjoint, shortcut-audit `FAIL` [`66.20%`]; `ProntoQA-NL v2 n=800` clean, 7/8 systems complete — `CODI k=6` & A100 `bs=1` pending):** On **ProsQA** (`17,886/300/500`, official Coconut data, `0` cross-split overlaps, `100.00%` unique train, **shortcut audit `FAIL`**: `min_freq_acc=66.20%` test / `66.67%` valid / `67.82%` train, `+16.20 pp` test gap; `diff_as_obj=66.20%`, `diff_out_minus_in=66.20%`, `diff_first=59.00%` whole-word — retracts prior `"shortcut-free"` claim without by itself explaining `No-CoT SFT = 99.87%`), `No-CoT SFT` (`99.87 ± 0.12%`, zero reasoning trace), mean-pooling `CoLaR + CA` (`95.60 ± 1.06%`), `CoLaR c=5` (`94.27 ± 1.29%`), and `Token-MTP c=5` (`96.27 ± 1.22%`, zero step decodability and highest KV `12120.0 KB`) all reach high in-distribution accuracy (`ProsQA CODI k=6`: [PENDING — faithful ProsQA 1153446–1153451; legacy quarantined below]), while **`Route B` (`96.60 ± 1.06%`) leads on whole-trace decodability (`63.07 ± 0.83%`, `4k` EOS-probe `1156756`: **`1.83×`** vs `CoLaR c=5` `34.47 ± 1.21%` [pre-EOS `1.93%` was `32.7×`], **`2.25×`** vs `CoLaR+CA` `28.00 ± 0.40%` [pre-EOS `2.73%` was `23.1×`])**, matching 3-seed uniform chunk-local **`Route A′`** on E2E (`96.60` vs `97.00 ± 1.11%`), full-A100 BF16 speed (`414.2` vs `403.2 ms`), and KV (`11119.9` vs `11103.4 KB`) while leading on whole-proof decodability (`63.07 ± 0.83%` vs `58.87 ± 1.33%`, `+4.20 pp`). On clean disjoint **ProntoQA-NL v2** (`9,000/200/800`, `0` overlaps, `100.00%` unique train, shortcut audit `PASS`, `gap=+2.38 pp`, `1149532–1149566`), **`No-CoT SFT` drops from `100.00%` (old tiled) to `95.96 ± 1.13%`**, while **`Route B` (`99.88 ± 0.00%`, `#L=14.54`, `KV=7344.7 KB` batch)** delivers **`97.75 ± 0.98%` whole-trace decodability (`ProbAllSteps`)** — **`+4.92 pp` ahead of `Route A′`** (`99.67 ± 0.19%`, `ProbAllSteps=92.83 ± 0.64%`, widened from `+1.25 pp` on the old tiled split), **`2.38×` ahead of `CoLaR + CA 12/4`** (`99.08 ± 0.69%`, `8k` EOS `1157557/1159954`: `ProbAllSteps=41.04 ± 13.27%`, `Probe Ceil 94.94%`, `loss→0.0034`; `4k` was `21.46%` / `4.56×`, pre-EOS `21.96%`), and **`2.66×` ahead of `CoLaR c=5`** (`99.58 ± 0.26%`, `8k` EOS `1157557/1159954`: `ProbAllSteps=36.75 ± 5.29%`, `Probe Ceil 97.61%`, `loss→0.0042`; `4k` was `19.38%` / `5.04×`, pre-EOS `8.54%` / `11.4×`; math-marker `junk=0/0` only, not logic-prose repetition), while matching `CoT SFT` (`99.79 ± 0.07%`, Step `99.47%`) and `Token-MTP c=5` (`99.79 ± 0.07%`, `KV=9534.7 KB` batch, zero step decodability). *(`ProntoQA v2 CODI k=6`: `s0: 50.75%` [`406/800`, `1153424`, constant `"True"`]; `s1` completed (results UNVERIFIED), `s2` `[PENDING — 1154546]`; matched full-A100 BF16 `bs=1` timing `[PENDING]`.)*
+~~~~
+
+Original line 540
+
+~~~~text
+- **C3a gain mechanism (synthetic BBH R32K8):** C3a's Depth-8 gain (`61.22%` at `T=1`) comes from its `x0`-denoising / DiT `adaLN` parameterization, not extra head capacity (`2.62%`) or a 2nd causal backbone pass (`1.94%`).
+~~~~
+
+Original line 560
+
+~~~~text
+| **CODI `--recipe faithful`** (`Table 7–8`, active queue; legacy quarantined below) | `CODI` (`dlm/models/codi.py:30,71-119,361-374,490-582`); `dlm/train/train_codi.py:36-47,48,121,320,370`; `run_m3_codi_faithful.sbatch` | `use_bos=True`; `"{q}"` (GSM8K) or `"{q}\n"` (logic); `answer_prefix="The answer is:"` + leading-space answer (`" 42" → [' ','42']`, `" True" → [' True']`); `include_last_cot=False`; `max_token_num=200` (GSM8K) / `1000` (logic) | Fixed `n_latents=6`; **frozen** resized `<bot>/<eot>` (`orig_vocab_size +1/+2`, `requires_grad=False`); 2-layer GELU + LN `prj` (`prj_dim=2048`) | `student_weight*L_stu + teacher_weight*L_tea + kd_weight*L_kd` (`kd_weight=20.0`), 17/17-layer per-layer teacher-std-normalized SmoothL1 KD (incl. layer 0, `codi.py:361-374`); exact pre-answer distill index | 7-mod LoRA `r=128, α=32, drop=0.1`; `AdamW lr=8e-4, wd=0.1`, `warmup=0.03`, cosine, clip `2.0`, `eff_bs=128`, `micro=8`; `codi_generate` starts at `[<eot>]`, slices logits `:orig_vocab_size` (`128256`), `max_new=32`; `extract_codi_pred_answer` splits `"The answer is:"` / `"Answer:"` / `"####"` (`train_codi.py:36-47`) |
+~~~~
+
+Original line 569
+
+~~~~text
+- **Causal & Redundancy audits (`§8d`, `§8e`, `[POST-PLAN EXTENSION]`):** `scripts/causal_latent_eval.py` (faithful CODI caller uses `codi_build_kwargs_from_cfg`, `generate_from_eot`, `logit_limit`, `_tf_tail_embeds`, `leading_space_answer`), `scripts/analyze_causal_audit.py` (5-way stop-step split, `ddof=1` per-example SD at `:383`, `"Pure Bypass (no uptake)"` legend at `:752`), `scripts/codi_redundancy_audit.py` (post-`prj` CODI / pre-`codec_in_proj` Route B hooks; `batch_verify` failed `strict_1e3_pass` on 7/7 `s0` models so `m_of_t` runs strict `bs=1`), `scripts/analyze_codi_redundancy.py` (`mu_t` pooled `geometry_by_step[1..6]` vs `mu_global`, `natural_stop` restricted to `t <= max_L_cf`), `scripts/eval_gsm8k_rq3_3seed.py:285-348` (`codi_tail_embeds_and_target_ids`).
+~~~~
+
+Original line 588
+
+~~~~text
+- **CODI (`recipe="faithful"` vs. paper/official repo):** Matches `zhenyi4/codi` (`2c23146`) on `Eff=128`, `lr=8e-4`, `wd=0.1`, `warmup=0.03`, `cosine`, `max_grad_norm=2.0`, `LoRA r=128/α=32`, `β=20` (`distill_loss_factor=20`), `prj_dim=2048`, 17/17 layer KD (incl. layer 0), and `max_token_num=200` (minor delta: our `train_codi.py:203,205` includes `"The answer is: "` [+4 tok], keeping `383,809` vs. official `383,820` rows [`-11` rows]). Resized `<bot>`/`<eot>` embedding rows are **frozen** (`requires_grad=False`, `max_abs_diff=2.9989e-06`, `cos=1.0`, matching `zhenyi4/codi` under LoRA despite paper §3.3 wording *"learnable `<bot>`... `<eot>`"*). CODI paper (`2502.21074v3.pdf`) App. A writes *"set `γ` to 20"* as a typo; Eq. 1 / Table A4 / official shell use **`β=20`**. Our `codi_generate` slices logits to `:orig_vocab_size` (`128256`), cleaner than official `test.py:257`'s `:vocab_size-1` (which retains `PAD`/`<bot>`), and honors full `attention_mask` (vs. `fix_attn_mask=False`). Dilgren et al. (`2604.04902v2.pdf`) **Table 5** trains Llama-3.2-1B-Instruct **CODI** for **`10` epochs** on GSM8K-Aug, ProsQA, and PrOntoQA (`Table 6` uses **`20` epochs** for PrOntoQA **CoT**, not CODI); **epoch delta:** our `pq2_codif_s0` (`1153424`) ran **`15 ep`** vs. Dilgren Table 5's `10 ep` (matching `lr=8e-4, bs=128, wd=0.1, prj_dim=2048`). Historical legacy `m3_codi` / `pq2_codi` (`1152923/25/27`) used `Eff=256`, `include_last_cot=True`, no BOS, `Answer:`, and mixed/V100 precision; faithful CODI jobs: ProntoQA v2 `s0` `1153424` completed (`50.75%`, constant `"True"`). See current queue for outstanding chains.
+~~~~
+
+Original line 602
+
+~~~~text
+> All entries below are from **non-faithful legacy CODI** (`Eff=256`, `include_last_cot=True`, no BOS, `Answer:`, mixed/V100 precision) and are retained verbatim solely for before-vs-after comparison until faithful `1153425, 1153444–1153453, 1154545–1154546, 1160029–1160031, 1160041–1160055` (`1153424` `s0` completed `50.75%`; `1153426, 1154544, 1154547–1154552, 1160032–1160036` cancelled; `recipe="faithful"`, `Eff=128`) complete. Do **not** cite these as faithful CODI results. All `d24e90a:L###` references below point to commit `d24e90a:results_log.md` (`663` lines).
+~~~~
+
+Original line 181
+
+~~~~text
+| `CODI` (`k=6`, `7-mod`, 3 seeds `s0..s2`) | [PENDING — M2 3-ep faithful CODI not yet queued; legacy quarantined below] | — | — | — | — | — | — | — | — | — | — | — |
+~~~~
+
+Original line 200
+
+~~~~text
+| ProntoQA v2 (`n=800`, clean) | `CoT SFT` (3 seeds `s0..s2`) `[PARTIAL]` | 99.79 ± 0.07% (99.75, 99.88, 99.75; Step 99.47%) | — | — | — | — / — / — | — | `[PENDING: A100 BF16 bs=1]` | `[PENDING: A100 BF16 bs=1]` |
+~~~~
+
+Original line 201
+
+~~~~text
+| ProntoQA v2 (`n=800`, clean) | `No-CoT SFT` (3 seeds `s0..s2`) `[PARTIAL]` | 95.96 ± 1.13% (95.12, 97.25, 95.50) | — | — | — | — / — / — | — | `[PENDING: A100 BF16 bs=1]` | `[PENDING: A100 BF16 bs=1]` |
+~~~~
+
+Original line 202
+
+~~~~text
+| ProntoQA v2 (`n=800`, clean) | `CoLaR c=5` (`7-mod`, 3 seeds `s0..s2`, `8k` EOS probe `1157557/1159954`) `[PARTIAL]` | 99.58 ± 0.26% (99.38, 99.88, 99.50) | 97.61% | 96.21 ± 0.84% | 81.94 ± 4.44% | 81.94% / **36.75 ± 5.29%** / 97.26% | 17.03 ± 0.06 | 7424.4 KB (batch) | 75.7 / `[PENDING: A100 BF16 bs=1]` |
+~~~~
+
+Original line 203
+
+~~~~text
+| ProntoQA v2 (`n=800`, clean) | `CoLaR + CA 12/4` (3 seeds `s0..s2`, `8k` EOS probe `1157557/1159954`) `[PARTIAL]` | 99.08 ± 0.69% (99.12, 98.38, 99.75) | 94.94% | 90.17 ± 3.37% | 84.91 ± 4.02% | 84.91% / **41.04 ± 13.27%** / 97.01% | 14.51 ± 0.04 | 7344.0 KB (batch) | 74.8 / `[PENDING: A100 BF16 bs=1]` |
+~~~~
+
+Original line 204
+
+~~~~text
+| ProntoQA v2 (`n=800`, clean) | `Token-MTP c=5` (3 seeds `s0..s2`) `[PARTIAL]` | 99.79 ± 0.07% (99.88, 99.75, 99.75) | — | — | — | — / — / — | 17.17 ± 0.01 | 9534.7 KB (batch) | 88.9 / `[PENDING: A100 BF16 bs=1]` |
+~~~~
+
+Original line 205
+
+~~~~text
+| ProntoQA v2 (`n=800`, clean) | `Route A′` (`chunk_local R=5`, 3 seeds `s0..s2`) `[PARTIAL]` | 99.67 ± 0.19% (99.50, 99.88, 99.62) | **100.00%** | 99.72 ± 0.06% | 98.89 ± 0.27% | 98.89% / 92.83 ± 0.64% / 99.89% | 16.54 ± 0.01 | 7408.8 KB (batch) | 162.1 / `[PENDING: A100 BF16 bs=1]` |
+~~~~
+
+Original line 207
+
+~~~~text
+| ProntoQA v2 (`n=800`, clean) | **Compute-Aware Codec-Gen (`route_b`, `CA 12/4`, 3 seeds `s0..s2`)** `[PARTIAL]` | **99.88 ± 0.00%** (99.88, 99.88, 99.88) | **100.00%** | **99.78 ± 0.14%** | **99.55 ± 0.16%** | **99.55% / 97.75 ± 0.98% / 99.99%** | 14.54 ± 0.00 | **7344.7 KB (batch)** | 157.3 / `[PENDING: A100 BF16 bs=1]` |
+~~~~
+
+Original line 377
+
+~~~~text
+*(Exploratory audit under `outputs/causal_audit/redundancy_step2/`; all runs on full `NVIDIA A100 80GB PCIe` in `torch.bfloat16`, `torch 2.14.1+cu126`, strict `bs=1` greedy. Jobs: `stats_cache`/`smoke` `1145143` [GSM8K `s0`] & `1145144` [ProsQA `s0`]; `var_decomp`/`rq1_crosscheck` `1145187`; `all_slot` `s0` `1145198`/`1145280` [`TIMEOUT`, partial checkpoints resumed cleanly] → `1145559` [`COMPLETED 0:0`]; `batch_verify_all` `1145560` [`c0019`]; `gsm8k` `m_of_t` `1145626–1145629` [`COMPLETED 0:0`]; `gsm8k` `s1/s2` `1148980` [superseded `1145621`]; `prosqa` `s1/s2` `1150940` [`COMPLETED 0:0`, `19:19 EST`, replacing `1145622`]; `prosqa` `m_of_t` `1150941` [`red_mt_pc`, `prosqa:codi`, legacy quarantined below], `1150942` [`red_mt_pr`, `c0019`, `COMPLETED 0:0`, `n_rows=34,334, m0=0/0, m1_cl_aflip=18.40%, m1_co_aflip=2.93%, m1_cl_cflip=17.60%, m1_co_cflip=2.73%, fb=306`], & `1150943` [`red_mt_pa`, `c0018`, `COMPLETED 0:0`, `n_rows=34,386, m0=0/0, m1_cl_aflip=35.40%, m1_co_aflip=9.33%, m1_cl_cflip=33.00%, m1_co_cflip=8.67%, fb=493`]. All `15/15` non-CODI (`+6` legacy CODI) `smoke` checks report `pass=True`. Remaining: `analyze_codi_redundancy.py` final verdict/figures & faithful CODI runs. **Measures:** multi-slot variance decomposition, simultaneous slot ablations, and `m_of_t` cumulative sensitivity. **Does NOT prove:** `vc_*` arms generalize beyond `s0`, or final verdict for faithful `CODI k=6` [pending].)*
+~~~~
+
+Original line 538
+
+~~~~text
+- **M2 matched-latent selection & Step 1 3-seed confirmation (`c ≈ 5`, 7-mod LoRA):** Matching M2's 7 LoRA targets raises 3-epoch `CoLaR c=5` to **`25.57 ± 0.24%`** (`#L=5.80`), and `CoLaR c=4` to **`27.65 ± 0.43%`** (`#L=7.16`). Against these 3-seed baselines, **Route B (`compute_aware 12/4`, 3 seeds) reaches `35.86 ± 0.46%` (`#L=6.45`, Val `42.27 ± 0.31%`, `TF=88.00%`, `FR=43.79%`, `StepFullDecod=27.95 ± 0.65%`, `ProbAllSteps=13.62 ± 0.52%`, `ValidStep=58.51 ± 1.14%`)** — beating **`CoLaR c=5` by `+10.29` pts**, **stricter `CoLaR c=4` by `+8.21` pts**, **`CoLaR + compute_aware` mean-pooling (`33.41 ± 1.31%`, `#L=6.18`, pre-EOS `ProbAllSteps=0.05 ± 0.04%`) by `+2.45` pts E2E (`20k` EOS `1160061`: `ProbAllSteps=1.90 ± 0.15%` [`7.19×` below `Route B` `13.62%`, down from `269.7×` pre-EOS `0.05%`]; `CoLaR c=5`: `3.31 ± 0.24%` [`4.11×`]; `CoLaR c=4`: `3.41 ± 0.33%` [`3.99×`])** (`M2 CODI k=6`: [PENDING — M2 3-ep faithful CODI not yet queued; legacy quarantined below]) (`SVAMP 53.89%`, `GSM-Hard 8.06 ± 0.12%` [`1156580`, `F!=D=0`], `MultiArith 92.41%`).
+~~~~
+
+Original line 539
+
+~~~~text
+- **M1 pipeline fix (`R=1`):** Over the same chunk-local codec (`99.95%` test step recon), Flow-AR improves only modestly over the causal codec (`4.70% -> 8.87%` Ans, `14.66% -> 22.04%` FR Step) despite `99.92%` `z_0` accuracy and `54.89%` TF Ans (`64.05%` TF Step), whereas switching to the CoLaR-recipe generator (`local_colar_gen_r1_s0`) reaches **`47.16%` Test E2E / `53.60%` Val E2E / `49.82%` FR Step** (`+42.5` pts over Phase 1b, matching/edging 50-epoch greedy `CoLaR c=1` `colar_best.ckpt` on full `n=1,319`: **`47.16%` vs `46.85%`, `+0.31 pp`, `s0`**; prior `45.12%` was an `n=82` slice). The optional `causal_with_question` codec (`causal_q_colar_gen_r1_s0`, exploratory `:128` question-truncation cap on `15/1,319` test prompts; code default raised to `512`) finishes close to strict `chunk_local` on E2E (**`48.07%` Test / `53.60%` Val**) with slightly higher TF/FR Step (`88.69% / 51.14%`). Thus both non-future-leaking latents and CoLaR's CE+stopping generator objective matter, with the generator recipe driving most of the Stage-2 rollout fix.
+~~~~
