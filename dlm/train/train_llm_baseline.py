@@ -25,7 +25,7 @@ from dlm.train.resume_utils import (
 
 
 class TokenizedGSM8KDataset(Dataset):
-    def __init__(self, examples: List[GSM8KExample], tokenizer, max_len: int = 256):
+    def __init__(self, examples: List[GSM8KExample], tokenizer, max_len: int = 768):
         self.items = []
         eos_id = tokenizer.eos_token_id
         for ex in examples:

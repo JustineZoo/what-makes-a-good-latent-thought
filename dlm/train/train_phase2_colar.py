@@ -316,7 +316,7 @@ def build_colar_model(
     base_llm.generation_config.pad_token_id = tokenizer.pad_token_id
     base_llm.generation_config.eos_token_id = tokenizer.eos_token_id
 
-    mods = target_modules or ["q_proj", "v_proj"]
+    mods = target_modules or ["q_proj", "k_proj", "v_proj", "o_proj", "gate_proj", "up_proj", "down_proj"]
     lora_cfg = LoraConfig(
         task_type=TaskType.CAUSAL_LM,
         r=lora_r,

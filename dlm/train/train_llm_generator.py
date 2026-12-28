@@ -68,7 +68,7 @@ def evaluate_generator(
     examples: List[GSM8KExample],
     device: torch.device,
     batch_size: int = 16,
-    max_q_len: int = 128,
+    max_q_len: int = 512,
     max_cot_len: int = 160,
     amp_dtype=torch.float16,
 ) -> Dict[str, object]:
