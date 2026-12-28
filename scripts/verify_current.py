@@ -1,26 +1,25 @@
 """Check source identity, Slurm submission, lineage and release eligibility separately."""
 import os
+import json
+import math
 from pathlib import Path
 import re
 import subprocess
 
 if __package__:
-    from . import current_runs as run
+    from . import current_runs as run, results_book as book, replay_panel as panel
 else:
-    import current_runs as run
-
-RECORD = re.compile(r"^- \[(PENDING|RUNNING|COMPLETED) — (1\d{6})] `current/([a-z0-9-]+)`$", re.M)
-PIN = re.compile(r"^Implementation SHA-256 `([0-9a-f]{64})`$", re.M)
-
+    import current_runs as run, results_book as book, replay_panel as panel
 
 def output(*cmd):
     return subprocess.check_output(cmd, text=True, timeout=45)
 
 
 def verify_submission(task, sha, line, body, parent):
-    if body.strip() != Path(run.WRAPPER).read_text().strip():
+    wrapper = panel.WRAPPER if task in panel.TASKS else run.WRAPPER
+    if body.strip() != Path(wrapper).read_text().strip():
         raise ValueError("Slurm script differs from reviewed wrapper")
-    if line.split()[-3:] != [run.WRAPPER, task, sha]:
+    if line.split()[-3:] != [wrapper, task, sha]:
         raise ValueError(f"wrong submitted implementation or task for {task}")
     deps = [arg for arg in line.split() if arg.startswith("--dependency")]
     if deps != ([f"--dependency=afterok:{parent}"] if parent else []):
@@ -44,41 +43,113 @@ def verify_files(d, task, job, sha, log):
             if not f.exists():
                 f = d / "resume_latest.pt"
         run.require(f.is_file() and f.stat().st_size > 0, f"missing {f}")
-        if task.startswith("epoch10-"):
-            run.require(run.sha_file(f) == receipt["checkpoint"], f"changed {f}")
+        run.require(run.sha_file(f) == receipt["checkpoint"], f"changed {f}")
+    expected = expected_artifacts(task)
+    run.require(expected <= receipt["artifacts"].keys(), f"missing outputs for {task}")
+    if task.startswith("epoch10-"):
+        data = run.read(d / "metrics_ood.json")
+        for name in ("svamp", "gsm_hard", "multiarith"):
+            validate_metric(data[name], name)
+        run.require(run.read(d / "efficiency_bs1.json")["n_samples"] == 200, "short timing")
+        verify_scores(d / "preds_test.jsonl", d / "metrics_gsm8k.json", "gsm8k")
+    elif task in panel.PANELS:
+        run.require(receipt["batch_size"] == 1 and "A100" in receipt["gpu"], "wrong panel device")
+        for fam in panel.families(task):
+            for ds in panel.splits(task, fam):
+                prefix = d / f"{fam}_{ds}"
+                verify_scores(prefix.with_suffix(".jsonl"), prefix.with_suffix(".json"), ds)
+    elif task.startswith("probe"):
+        metrics = run.read(d / "probe_decomposition_eos_fixed.json")
+        run.require(metrics["n_examples"] == 1319 and metrics["eos_stop"] is True, "short probe")
+    elif task in panel.TIMING:
+        data = run.read(d / "timing_panel.json")["per_seed"]
+        run.require(set(data) == set(panel.families(task.split("-")[1] + "-0"))
+                    and all(set(v) == {"s0","s1","s2"} and all(
+                        m["n_samples"] == 200 and 0 < m["ms_per_sample"] < math.inf
+                        and 0 < m["mean_kv_kb"] < math.inf for m in v.values()) for v in data.values()),
+                    "incomplete timing panel")
+    elif task == "replay":
+        for fam in panel.REPLAY:
+            pair = [verify_scores(d / f"{fam}_bs{b}.jsonl", d / f"{fam}_bs{b}.json", "gsm8k")
+                    for b in (1, 32)]
+            from types import SimpleNamespace
+            if __package__:
+                from .replay_matched import paired
+            else:
+                from scripts.replay_matched import paired
+            ex = [SimpleNamespace(question=r["question"], answer=r["gold"]) for r in pair[0]]
+            run.require(paired(ex, pair) == run.read(d / f"{fam}_paired.json"), "changed paired results")
     for name, expected in receipt["artifacts"].items():
+        run.require(Path(name).name == name, "unsafe receipt filename")
         run.require(run.sha_file(d / name) == expected, f"changed {name}")
 
 
-def check(text, states=None, source_only=False, staged=False):
+def expected_artifacts(task):
+    if task in panel.PANELS:
+        return {f"{f}_{ds}.{ext}" for f in panel.families(task)
+                for ds in panel.splits(task, f) for ext in ("json", "jsonl")}
+    if task == "replay":
+        return {f"{f}_bs{bs}.{ext}" for f in panel.REPLAY for bs in (1, 32)
+                for ext in ("json", "jsonl")} | {f"{f}_paired.json" for f in panel.REPLAY}
+    if task in panel.TIMING:
+        return {"timing_panel.json"}
+    if task.startswith("probe"):
+        return {"probe_decomposition_eos_fixed.json"}
+    if task.startswith("epoch10-"):
+        return {"metrics_gsm8k.json", "metrics_ood.json", "preds_test.jsonl", "efficiency_bs1.json", "summary.txt"}
+    return {"codi_protocol.txt"}
+
+
+def validate_metric(data, ds):
+    n = panel.SIZES[ds]
+    acc = data["answer_accuracy"]
+    run.require(data["n"] == data.get("n_evaluated", n) == n and type(acc) in (float, int)
+                and 0 <= acc <= 1 and abs(acc * n - round(acc * n)) < 1e-7, "invalid full-split accuracy")
+
+
+def verify_scores(raw, path, ds):
+    data = run.read(path)
+    validate_metric(data, ds)
+    rows = [json.loads(s) for s in raw.read_text().splitlines()]
+    run.require(len(rows) == data["n"] and all(
+        p["idx"] == i and p["question"] and p["gold"] and type(p["answer_correct"]) is bool
+        for i, p in enumerate(rows)), "incomplete predictions")
+    run.require(sum(p["answer_correct"] for p in rows) == round(data["answer_accuracy"] * data["n"]),
+                "prediction count mismatch")
+    return rows
+
+
+def check(text, states=None, source_only=False, staged=False, preparing=False):
     errors = []
-    for i, line in enumerate(text.splitlines(), 1):
-        for tag in re.findall(r"\[(?:PENDING|RUNNING)\b[^\]]*\]", line, re.I):
-            if not re.fullmatch(r"\[(?:PENDING|RUNNING) — 1\d{6}\]", tag):
-                errors.append(f"[registration] L{i} use an explicit job or BLOCKED / UNSCHEDULED")
-        if re.search(r"\[(?:CURRENT|CERTIFIED)\]", line, re.I):
-            errors.append(f"[implementation] L{i} unbound certification, require job-specific evidence")
-    pins = PIN.findall(text)
-    if pins != [run.fingerprint()]:
-        errors.append("[implementation] absent or stale source pin")
-        return errors
-    sha = pins[0]
-    if staged and output("git", "diff", "--name-only", "--", "dlm", "scripts", run.WRAPPER):
-        errors.append("[implementation] unstaged source differs from index")
-    if "## Current Queue Snapshot" in text:
-        manifest = Path("configs/metric_sources.sha256")
-        errors.extend(check_metric_sources(manifest, source_only))
-        if not source_only:
-            errors.extend(check_headlines(text))
-        pin = run.sha_file(manifest)
-        if f"Metric sources SHA-256 `{pin}`" not in text:
-            errors.append("[metric-evidence] missing or changed manifest pin")
-    rows = RECORD.findall(text)
-    jobs = {task: jid for _, jid, task in rows}
-    if set(jobs) != set(run.TASKS) or len(set(jobs.values())) != len(rows) or len(rows) != len(run.TASKS):
-        return errors + ["[implementation] incomplete cohort, duplicate or unknown task"]
+    try:
+        register, diagnostics = book.check_document(text, preparing)
+        history = book.history()
+    except (ValueError, IndexError, KeyError, OSError) as exc:
+        return [f"[implementation] {exc}"]
+    jobs = {t: pair[1] for t, pair in register.items()}
+    rows = [(s, j, t) for t, (s, j) in register.items()]
+    if staged and output("git", "diff", "--name-only", "--", "dlm", "scripts", "configs",
+                         "results_log_archive.md", run.WRAPPER, panel.WRAPPER):
+        errors.append("[implementation] unstaged source or evidence differs from index")
+    errors.extend(check_metric_sources(Path("configs/metric_sources.sha256"), source_only))
+    for path, expected in panel.input_hashes().items():
+        if not source_only and not Path(path).is_file():
+            errors.append(f"[panel] missing input {path}")
+        if not re.fullmatch("[0-9a-f]{64}", expected):
+            errors.append(f"[panel] invalid digest {path}")
     if source_only:
         return errors
+    errors.extend(check_headlines(history))
+    book.reviewed_answers(register, run.read(Path("configs/reviewed_answers.json")), disk=True)
+    if states is None:
+        return errors + ["[scheduler] use --check-sacct for a live check or --source-only for structural checks"]
+    for jid, status in diagnostics.items():
+        if states.get(jid) != status:
+            errors.append(f"[diagnostic] {jid} is {states.get(jid)}")
+    if states.get("1163022") != "CANCELLED":
+        errors.append("[historical] obsolete timing job not cancelled")
+    if states.get("1153446") != "COMPLETED":
+        errors.append("[historical] incorrect exit status for 1153446")
     if states is not None:
         live = {}
         for line in output("squeue", "-u", os.environ["USER"], "-h", "-o", "%i|%T|%l|%b|%P|%q|%a|%E|%R").splitlines():
@@ -86,6 +157,8 @@ def check(text, states=None, source_only=False, staged=False):
             if jid != os.environ.get("SLURM_JOB_ID"):
                 live[jid] = fields
         registered = set(re.findall(r"\[(?:PENDING|RUNNING) — (1\d{6})\]", text))
+        for jid in registered - set(live):
+            errors.append(f"[registration] {jid} absent from squeue")
         for jid in set(live) - registered:
             errors.append(f"[registration] live job {jid} missing")
         for jid in registered - set(jobs.values()):
@@ -93,27 +166,35 @@ def check(text, states=None, source_only=False, staged=False):
                 errors.append(f"[implementation] unpinned active job {jid}")
         submissions = dict(line.split("|", 1) for line in output(
             "sacct", "-X", "-j", ",".join(jobs.values()), "-nP", "-o", "JobID,SubmitLine%2000").splitlines() if "|" in line)
+    pins = {run: run.fingerprint(), panel: panel.fingerprint()}
     for status, jid, task in rows:
-        d = run.directory(task)
+        extra = task in panel.TASKS
+        module = panel if extra else run
+        sha = pins[module]
+        d = module.directory(task)
         try:
             run.check_dir(d, sha)
-            if states is None:
-                continue
             run.require(states.get(jid) == status, f"{jid} is {states.get(jid)}")
-            parent = jobs.get(run.predecessor(task))
+            parent = None if extra else jobs.get(run.predecessor(task))
             if status != "COMPLETED":
                 actual, limit, gres, part, qos, account, dep, reason = live[jid]
-                gpu, hours = run.resources(task)
+                gpu, hours = ("a100", panel.hours(task)) if extra else run.resources(task)
                 run.require((actual, limit.lstrip("0"), part, qos, account) == (status, f"{hours}:00:00", "full", "normal", "allaccess")
                             and f"gpu:{gpu}:1" in gres, f"wrong live settings {live[jid]}")
                 run.require("DependencyNeverSatisfied" not in reason and "afterany" not in dep, "invalid dependency")
                 if parent and states.get(parent) != "COMPLETED":
                     run.require(f"afterok:{parent}" in dep, "missing live parent")
+                if status == "PENDING" and not parent:
+                    run.require(not d.exists(), f"destination collision {d}")
+                run.require(submissions[jid].split()[-3:] == [module.WRAPPER, task, sha], "submission drift")
                 body = output("scontrol", "write", "batch_script", jid, "-")
                 verify_submission(task, sha, submissions[jid], body, parent)
+            elif submissions[jid].split()[-3:] != [module.WRAPPER, task, sha]:
+                errors.append(f"[implementation] {jid} stale completed submission")
             if status != "PENDING":
                 log = next(Path("logs").glob(f"*_{jid}.out")).read_text()
                 run.require(f"IMPLEMENTATION {task} {sha}" in log, f"missing start fingerprint for {jid}")
+                run.require("gpu=" in log and f"dtype=BF16 job={jid}" in log, "wrong device banner")
                 if status == "COMPLETED":
                     verify_files(d, task, jid, sha, log)
         except (ValueError, KeyError, OSError, StopIteration, subprocess.SubprocessError) as exc:

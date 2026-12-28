@@ -3,7 +3,7 @@ set -e
 
 STAGED=$(git diff --cached --name-only --diff-filter=ACMR)
 case "$STAGED" in
-  *results_log.md*)
+  *results_log*.md*|*dlm/*.py*|*scripts/*.py*|*configs/*.sha256*|*configs/reviewed_answers.json*|*run_current.sbatch*|*run_replay_panel.sbatch*)
     if [ -x ".venv/bin/python" ]; then
       PY=".venv/bin/python"
     else

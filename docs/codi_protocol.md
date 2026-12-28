@@ -25,4 +25,25 @@ The [queue register](../results_log.md#current-queue-snapshot-2026-12-28) identi
 
 The SHA-256 pin in the log covers the wrapper, all Python files under `dlm/` and the launch and evaluation modules listed in `scripts/current_runs.py`. It excludes installed packages, the driver, the base model mirror and earlier jobs already in memory. If tracked execution code changes, review the diff and its effect on all affected jobs before replacing the pin. A new hash cannot retroactively certify old weights.
 
-Run `python scripts/verify_results_log.py --check-sacct --require-local-outputs --pre-run --sbatch run_current.sbatch` on an allocated CPU with access to the artifacts. It checks the registered jobs against the scheduler, compares the submitted script and arguments, verifies reviewed input hashes, and recomputes non-CODI answer means and sample standard deviations in Tables 7 and 8. On a source-only checkout the verifier cannot certify scheduler or disk evidence. Historical measurements stay qualified even after the checks pass.
+## Review of saved weights
+
+The [active log](../results_log.md) maps a measurement and training seed to the allocation producing it. The old [tables and claim ledger](../results_log_archive.md#pre-certification-snapshot-1624a13) remain verbatim with their original JobIDs. Their historical qualification applies to every row, footnote and comparison, including the previous queue snapshot. The verifier hashes that snapshot and still checks the old metric manifest and recomputes the archived non-CODI answer summaries. This preserves the distinction between arithmetic agreement and current execution evidence.
+
+| Register entry | Output relative to `outputs/` | Scope |
+| --- | --- | --- |
+| `current/epochN-S` | `m3_gsm8k_codi_faithful_k6_10ep_v2_sS/` | Epoch receipts, retained boundaries, fixed final predictions and OOD evaluation |
+| `current/probe-S` | Same seed directory | EOS probe on the fixed final checkpoint |
+| `current/replay` | `review_v2_replay/` | Matched seed-zero math predictions at bs=1 and bs=32 |
+| `panel/DATASET-S` | `review_full_DATASET-S/` | Greedy bs=1 test answers on frozen weights. Math jobs include OOD and skip the three in-domain cells owned by the paired replay |
+| `panel/timing-DATASET` | `review_full_timing-DATASET/` | Synchronized timing and KV on one A100 per dataset, across the same seven non-CODI families and three seeds |
+
+Use `run_replay_panel.sbatch` for the new panels. It pins the existing model source tree, the new caller, the submitted wrapper and the input manifest. It refuses existing destinations. The old `run_current.sbatch timing` entry is retired. Its loader in `scripts/bench_m3_bs1_matched.py` converts an explicit null generation bound to an integer. The replacement uses the trainer's null handling in `dlm/train/train_phase2_colar.py`. Keep the old files unchanged while unrelated jobs are pinned to them.
+
+The earliest GSM8K Token-MTP checkpoint has no dataset key. The loader permits only the exact seed-zero digest recorded in both manifests. The training chain ends in `logs/m3_mtp_10ep_5_1104972.out`, which names the evaluation split and seed. This exception identifies the weights for replay. It cannot establish the original grader or import revision. Likewise, a successful answer replay gives no authority to re-use old latency, KV, reconstruction or probe measurements.
+
+## Refresh and evidence review
+
+1. On AIDA run `python -m scripts.results_book` to print a proposed refresh. Review scheduler transitions against `squeue`, `scontrol`, `sacct` and the output and error logs. The command never writes the log or changes the queue. Transfer the reviewed proposal for a local edit and mirror it back. A failed or cancelled required task needs triage and a new explicit registration.
+2. For a completed non-CODI answer cohort, compare all predictions with the ordered split, review the gates, version, grader, parse failures, device, recipe and logs, and confirm the three seed receipts. Record the reviewed entries in `configs/reviewed_answers.json` under `split/family` in seed order. Each entry requires `job` as a string, `implementation`, `receipt_sha256`, `correct` and `parsed`. Render with `scripts.results_book.render` after adding reviews. Only that reviewed metric may move to the current claim ledger. Other metrics require a dedicated evidence check before promotion.
+3. Run `python scripts/verify_results_log.py --check-sacct --require-local-logs --require-local-outputs --pre-run --sbatch run_current.sbatch run_replay_panel.sbatch` on an allocated CPU. The full check verifies input hashes, scheduler state, submitted code, receipts and counts. It independently grades reviewed raw answers. The source-only pre-commit check cannot certify execution. Never use the pre-submission preparation mode for a completed register.
+4. Keep three-seed accuracy summaries distinct from selection decisions. A passing register with pending jobs authorizes no publication of their outcomes. Regenerate figures and narrative only after the relevant reviews.

@@ -1,8 +1,7 @@
 #!/usr/bin/env python3
 """Read-only automated gate verifying results_log.md integrity before commit/reporting.
 
-Checks active content (everything above ``## Legacy CODI``) while leaving the quarantined
-legacy comparison section intact. Exits non-zero on any blocking violation.
+Checks the entire canonical register and active cells. Historical claims are isolated in the archive. Exits non-zero on any blocking violation.
 """
 from __future__ import annotations
 
@@ -620,36 +619,45 @@ def check_sacct_states(active_text: str, states: Dict[str, str]) -> List[str]:
 
 
 def check_checkpoint_sha256(repo_root: Path, *, source_only: bool = False) -> Tuple[List[str], str]:
-    manifest = repo_root / "configs" / "verified_checkpoints.sha256"
-    if not manifest.exists():
-        return [], "skipped (configs/verified_checkpoints.sha256 not present)"
-    errs: List[str] = []
-    verified = 0
-    missing = 0
-    for lineno, line in enumerate(manifest.read_text(encoding="utf-8").splitlines(), 1):
-        s = line.strip()
-        if not s or s.startswith("#"):
+    from concurrent.futures import ThreadPoolExecutor
+
+    errs = []
+    expected = {}
+    manifests = ("verified_checkpoints.sha256", "replay_inputs.sha256")
+    for name in manifests:
+        manifest = repo_root / "configs" / name
+        if not manifest.exists():
+            if (repo_root / "run_current.sbatch").exists():
+                errs.append(f"[sha256] missing manifest {name}")
             continue
-        parts = s.split(None, 1)
-        if len(parts) != 2:
-            errs.append(f"[sha256] manifest L{lineno} malformed: {s}")
-            continue
-        expected, rel = parts[0].lower(), parts[1].strip().lstrip("*")
-        fp = repo_root / rel
-        if not fp.is_file():
-            if not source_only:
-                errs.append(f"[sha256] missing {rel}")
-            missing += 1
-            continue
-        h = hashlib.sha256()
-        with fp.open("rb") as fh:
-            for chunk in iter(lambda: fh.read(1 << 20), b""):
-                h.update(chunk)
-        actual = h.hexdigest().lower()
-        if actual != expected:
-            errs.append(f"[sha256] mismatch on {rel}: expected {expected}, got {actual}")
-        else:
-            verified += 1
+        for lineno, line in enumerate(manifest.read_text().splitlines(), 1):
+            if not line.strip() or line.lstrip().startswith("#"):
+                continue
+            match = re.fullmatch(r"([0-9a-fA-F]{64})\s+\*?(.+)", line.strip())
+            if not match or Path(match[2]).is_absolute() or ".." in Path(match[2]).parts:
+                errs.append(f"[sha256] {name} L{lineno} malformed")
+                continue
+            if expected.setdefault(match[2], match[1].lower()) != match[1].lower():
+                errs.append(f"[sha256] conflicting hashes for {match[2]}")
+
+    def digest(rel):
+        path = repo_root / rel
+        if not path.is_file():
+            return None
+        with path.open("rb") as f:
+            return hashlib.file_digest(f, "sha256").hexdigest()
+
+    verified = missing = 0
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        for rel, actual in zip(expected, pool.map(digest, expected)):
+            if actual is None:
+                missing += 1
+                if not source_only:
+                    errs.append(f"[sha256] missing {rel}")
+            elif actual != expected[rel]:
+                errs.append(f"[sha256] mismatch on {rel}: expected {expected[rel]}, got {actual}")
+            else:
+                verified += 1
     return errs, f"verified={verified}, absent_locally={missing}"
 
 
@@ -700,6 +708,7 @@ def main(argv: List[str] | None = None) -> int:
     ap.add_argument("--staged", action="store_true", help="Read staged git index copy of --log")
     ap.add_argument("--require-local-outputs", action="store_true", help="Fail if any outputs/* file is absent locally")
     ap.add_argument("--require-local-logs", action="store_true", help="Fail if any referenced JobID lacks logs/*<jid>*.out")
+    ap.add_argument("--prepare-panel", action="store_true", help="Preflight before panel IDs exist, never for certification")
     ap.add_argument("--pre-run", action="store_true", help="Run pre-submission checks (recursive LF, sbatch safety)")
     ap.add_argument("--sbatch", nargs="*", default=None, help="Specific .sbatch file(s) to check strictly (implies --pre-run sbatch checks)")
     ap.add_argument("--check-sacct", action="store_true", help="Query sacct and fail if PENDING/CERTIFIED jobs disagree")
@@ -709,6 +718,8 @@ def main(argv: List[str] | None = None) -> int:
     ap.add_argument("--warn-only-anon", action="store_true", help="Downgrade anonymization hits to warnings")
     args = ap.parse_args(argv)
 
+    if args.prepare_panel and (not args.pre_run or args.staged):
+        ap.error("--prepare-panel requires --pre-run and is prohibited for a commit")
     if args.source_only and args.check_sacct:
         ap.error("scheduler certification requires artifacts")
     repo_root = Path.cwd()
@@ -732,7 +743,13 @@ def main(argv: List[str] | None = None) -> int:
     errors.extend(check_canonical_splits(active_text))
     errors.extend(check_namespace_consistency(active_text, repo_root))
 
-    slurm_errs, slurm_checked, slurm_missing = check_local_slurm_logs(active_text, repo_root)
+    production = (repo_root / "run_current.sbatch").exists() or "Implementation SHA-256" in active_text
+    log_text = active_text
+    if production and args.check_sacct:
+        # A pending allocation has no stdout yet. Verify its submitted script via Slurm.
+        log_text = re.sub(r"\[PENDING — 1\d{6}\]", "", active_text)
+        log_text = re.sub(r"\b1\d{6} was cancelled\b", "", log_text)
+    slurm_errs, slurm_checked, slurm_missing = check_local_slurm_logs(log_text, repo_root)
     errors.extend(slurm_errs)
     if slurm_missing > 0:
         msg = f"[slurm-absent] {slurm_missing}/{slurm_checked + slurm_missing} referenced JobIDs lack local logs/*<jid>*.out"
@@ -748,6 +765,9 @@ def main(argv: List[str] | None = None) -> int:
         errors.extend(sb_errs)
         warnings.extend(sb_warns)
 
+    # Sample the queue after potentially slow disk hashing.
+    sha_errs, sha_status = check_checkpoint_sha256(repo_root, source_only=args.source_only)
+    errors.extend(sha_errs)
     states = None
     sacct_status = "skipped"
     if args.check_sacct:
@@ -775,17 +795,16 @@ def main(argv: List[str] | None = None) -> int:
             errors.append(f"[sacct] failed to query sacct: {exc}")
             sacct_status = "error"
 
-    sha_errs, sha_status = check_checkpoint_sha256(repo_root, source_only=args.source_only)
-    errors.extend(sha_errs)
-
     anon_hits: List[str] = []
-    if (repo_root / "run_current.sbatch").exists() or "Implementation SHA-256" in active_text:
+    if production:
+        if not __package__:
+            sys.path.insert(0, str(repo_root))
         if __package__:
             from . import verify_current
         else:
             import verify_current
         try:
-            errors.extend(verify_current.check(_strip_html_comments(active_text), states, args.source_only, args.staged))
+            errors.extend(verify_current.check(text, states, args.source_only, args.staged, args.prepare_panel))
             print("[implementation] production sources and cohort checked" +
                   (" (source only, execution unverified)" if states is None else " against Slurm"))
         except Exception as exc:
@@ -816,7 +835,12 @@ def main(argv: List[str] | None = None) -> int:
         print(f"  ERROR: {e}", file=sys.stderr)
     if errors:
         return 1
-    print("[verify_results_log] PASS")
+    if args.prepare_panel:
+        print("[verify_results_log] PREFLIGHT ONLY — panel registration outstanding")
+    elif args.source_only:
+        print("[verify_results_log] SOURCE CHECK ONLY — no scheduler or disk certification")
+    else:
+        print("[verify_results_log] PASS")
     return 0
 
 

@@ -1,0 +1,247 @@
+"""Render active cells from the job register. No free-text result assertions."""
+from __future__ import annotations
+
+import hashlib
+import statistics
+from pathlib import Path
+import re
+
+if __package__:
+    from . import current_runs as run, replay_panel as panel
+else:
+    import current_runs as run, replay_panel as panel
+
+CURRENT = tuple(t for t in run.TASKS if t != "timing")
+HISTORY = "72a2f496e4f1ec5d0106628ed700ca3172ef3f83218fc03afa45647a6f81593d"
+MARK = "## Pre-certification snapshot 1624a13"
+DIAGNOSTICS = {"1162832": "KD off", "1162833": "lower learning rate"}
+ROW = re.compile(r"^- \[(PENDING|RUNNING|COMPLETED) — (1\d{6})\] `(current|panel)/([a-z0-9-]+)`$", re.M)
+METHODS = {"cot": "CoT SFT", "nocot": "No-CoT SFT", "mtp_c5": "Token-MTP c=5",
+           "colar_ca_b12_4": "CoLaR + CA 12/4", "colar7": "CoLaR c=5", "colar7_c4": "CoLaR c=4",
+           "route_b": "Compute-Aware Codec-Gen", "rb_gen": "Compute-Aware Codec-Gen",
+           "rap_gen": "Local codec R=5"}
+
+
+def history():
+    archive = Path("results_log_archive.md").read_text()
+    original = archive.split(MARK + "\n", 1)[1].split("\n# Results Log\n", 1)[1]
+    old = "# Results Log\n" + original.split("\n<!-- end snapshot 1624a13 -->", 1)[0]
+    run.require(hashlib.sha256(old.encode()).hexdigest() == HISTORY, "archived claims changed")
+    return old
+
+
+def read_register(text, preparing=False):
+    rows = ROW.findall(text)
+    mapping = {task: (status, jid) for status, jid, _, task in rows}
+    run.require(len(rows) == len(mapping) == len({r[1] for r in rows}), "duplicate task or job")
+    run.require(set(mapping) == set(CURRENT + panel.TASKS) or (preparing and set(mapping) == set(CURRENT)), "unregistered or missing work")
+    run.require(not set(DIAGNOSTICS).intersection(jid for _, jid in mapping.values()), "diagnostic substitution")
+    return mapping
+
+
+def reviewed_answers(jobs, reviews, *, disk):
+    """Require an explicit review bound to all three receipts, then recompute the answer cell."""
+    rows = []
+    for key, seeds in sorted(reviews.items()):
+        split, family = key.split("/")
+        run.require(split in panel.SIZES and len(seeds) == 3, "unknown split or missing seed")
+        base = "prontoqa" if split == "prontoqa" else "gsm8k"
+        n = panel.SIZES[split]
+        sources, values, parsed = [], [], []
+        for seed, review in enumerate(seeds):
+            task = f"{base}-{seed}"
+            run.require(family in panel.families(task), "wrong model or split")
+            name = f"{family}_{split}"
+            if split not in panel.splits(task, family):
+                task, name = "replay", f"{family}_bs1"
+            status, jid = jobs[task]
+            module = run if task == "replay" else panel
+            d = module.directory(task)
+            run.require(status == "COMPLETED" and jid == review["job"] and
+                        re.fullmatch("[0-9a-f]{64}", review["receipt_sha256"]) and
+                        review["implementation"] == module.fingerprint(), "unreviewed or stale launch")
+            total, count = review["correct"], review["parsed"]
+            run.require(type(total) is int and type(count) is int and 0 <= total <= count <= n,
+                        "invalid prediction counts")
+            if disk:
+                run.require(run.sha_file(d / f"{task}.json") == review["receipt_sha256"], "receipt changed")
+                run.require(run.read(d / (name + ".json"))["answer_accuracy"] == total / n,
+                            "review and raw counts disagree")
+                run.require(rescore(d / (name + ".jsonl"), split, n) == (total, count), "regrade mismatch")
+            values.append(total)
+            parsed.append(str(count))
+            sources.append(f"{jid} `{d}/{name}.jsonl`")
+        pct = [v * 100 / n for v in values]
+        rows.append(f"| [VERIFIED — CURRENT] {split} | {METHODS[family]} | "
+                    f"{statistics.mean(pct):.2f} ± {statistics.stdev(pct):.2f}% (ddof=1, training-seed SD) | "
+                    f"{', '.join(map(str, values))} / {n} | {', '.join(parsed)} / {n} | {', '.join(sources)} |")
+    return rows
+
+
+def rescore(path, split, n):
+    """Regrade raw strings, independent of saved correctness flags and summary numbers."""
+    import json
+    from dlm.eval.gsm8k_metrics import extract_final_answer_text, parse_decimal, score_prediction
+    rows = [json.loads(line) for line in path.read_text().splitlines()]
+    run.require(len(rows) == n, "wrong test denominator")
+    total = parsed = 0
+    for i, row in enumerate(rows):
+        if "pred_text" in row:
+            text = row["pred_text"]
+        else:
+            answer = row["raw_pred"].strip().strip("#").strip()
+            if "Answer:" in answer:
+                answer = answer.split("Answer:")[-1].strip()
+            elif "####" in answer:
+                answer = answer.split("####")[-1].strip()
+            text = f"#### {answer}"
+        correct = score_prediction(text, [], row["gold"], answer_only=True).answer_correct
+        run.require(row["idx"] == i and row["answer_correct"] is correct, "inconsistent prediction")
+        total += int(correct)
+        if split == "prontoqa":
+            parsed += int(bool(re.search(r"(?i)\b(?:true|false)\.?\s*$", text)))
+        else:
+            parsed += int(parse_decimal(extract_final_answer_text(text)) is not None)
+    return total, parsed
+
+
+def render(jobs, diagnostics):
+    """Only validated/live work appears in the replacement table. Finished inputs stay in the register."""
+    def tag(task):
+        status, job = jobs[task]
+        return f"[{status} — {job}]"
+
+    def columns(tasks):
+        return " | ".join(tag(t) for t in tasks)
+
+    approved = reviewed_answers(jobs, run.read(Path("configs/reviewed_answers.json")), disk=False)
+    claims = (["**Only these frozen-weight answer replays have been reviewed.** "
+               "Report accuracy on the full split (A100 BF16 bs=1). The seed order is 0, 1, 2. "
+               "Parsed counts use finite numeric extraction or a terminal Boolean for logic. "
+               "These checks do not certify training provenance or comparative efficiency.", "",
+               "| Split | Model | Mean ± training-seed SD | Correct | Parsed | Jobs and raw predictions |",
+               "| --- | --- | --- | --- | --- | --- |", *approved, ""] if approved else
+              ["**No numerical claim is cleared for citation in this snapshot.**", ""])
+    lines = [
+        "# Results Log", "",
+        "## Claim Ledger", "",
+        *claims, "The tables below identify the "
+        "jobs replacing earlier measurements. A completed allocation alone does not establish a result. "
+        "Historical metrics, including the previous claim ledger, remain available in the "
+        "[verbatim archive](results_log_archive.md#pre-certification-snapshot-1624a13).", "",
+        "## Active replacements", "",
+        "Each cell names the job producing that measurement. Check the [queue](#current-queue-snapshot-2026-12-28) "
+        "for prerequisites. Hold three-seed comparisons until all inputs pass the evidence review. "
+        "The answer replay evaluates frozen weights and cannot establish which training code created them.", "",
+        "| Dataset and measure | Method | Seed 0 | Seed 1 | Seed 2 |",
+        "| --- | --- | --- | --- | --- |",
+    ]
+
+    def cell(scope, label, tasks):
+        # A finished component is provenance, never a surrogate for an approved numeric cell.
+        if any(t not in jobs or jobs[t][0] == "COMPLETED" for t in tasks):
+            for seed, t in enumerate(tasks):
+                if t in jobs and jobs[t][0] != "COMPLETED":
+                    lines.append(f"| {scope} | {label} | " + " | ".join(
+                        tag(t) if i == seed else "—" for i in range(3)) + " |")
+            return
+        lines.append(f"| {scope} | {label} | {columns(tasks)} |")
+
+    for ds, scope in (("gsm8k", "GSM8K-Aug test"), ("prontoqa", "ProntoQA v2 test")):
+        for family in panel.families(ds + "-0"):
+            tasks = [f"{ds}-{seed}" for seed in range(3)]
+            id_tasks = tasks.copy()
+            if ds == "gsm8k" and family in panel.REPLAY:
+                id_tasks[0] = "replay"
+            cell(scope + " answer", METHODS[family], id_tasks)
+            if ds == "gsm8k":
+                cell("OOD math answer", METHODS[family], tasks)
+            cell(scope + " latency and KV", METHODS[family], [f"timing-{ds}"] * 3)
+    cell("GSM8K-Aug test, OOD math, latency and KV", "CODI v2", [f"epoch10-{i}" for i in range(3)])
+    cell("GSM8K-Aug EOS probe", "CODI v2", [f"probe-{i}" for i in range(3)])
+    lines += [
+        "", "### Measurement scope", "",
+        "- Full test answer accuracy counts correct answers over all examples, including parse failures. "
+        "GSM8K-Aug has 1,319 examples and ProntoQA v2 has 800. OOD math covers SVAMP (300), "
+        "GSM-Hard (1,319) and MultiArith (180, duplicates retained). Use the current numeric Decimal "
+        "grader and normalized text matching for logic. Preserve raw predictions and report parse counts.",
+        "- Frozen non-CODI models use greedy A100 BF16 bs=1. The paired replay also runs bs=32 on "
+        "the three seed-zero cells assigned to it. Each non-CODI timing job covers its listed methods "
+        "and seeds on one full A100 BF16 using the same 200-example prefix, synchronized bs=1.",
+        "- CODI uses fixed final weights after ten epochs, A100 BF16, microbatch 8, effective batch 128, "
+        "evaluation batch 32 and a separate bs=1 timing pass. The EOS probe uses a 40 GB A100 slice, "
+        "20,000 updates and batch 16. Review StepFull, ProbAll and Valid on the full test denominator.",
+        "- For every promoted mean report all three training seeds and sample SD (ddof=1). "
+        "Keep ceiling, TF, free-running, error types, latent count, KV and both timing modes with the "
+        "comparison. None can be inferred from answer accuracy.", "",
+        "## Current Queue Snapshot (2026-12-28)", "",
+        "Implementation SHA-256 `" + run.fingerprint() + "`",
+        "","Panel SHA-256 `" + panel.fingerprint() + "`",
+        "","Metric sources SHA-256 `" + run.sha_file(Path("configs/metric_sources.sha256")) + "`", "",
+        "The ten epoch allocations for each seed form a single training run. Each subsequent epoch "
+        "and probe requires the prior job to finish successfully. The [protocol](docs/codi_protocol.md) "
+        "lists output paths, gates and review steps.", "",
+    ]
+    for group, tasks in (("current", CURRENT), ("panel", panel.TASKS)):
+        for task in tasks:
+            if task in jobs:
+                lines.append(f"- {tag(task)} `{group}/{task}`")
+    lines += ["", "## Outstanding work outside active comparisons", "",
+              "### Diagnostics only", ""]
+    for jid, label in DIAGNOSTICS.items():
+        state = diagnostics[jid]
+        run.require(state in ("RUNNING", "COMPLETED", "CANCELLED", "FAILED", "TIMEOUT", "OUT_OF_MEMORY"),
+                    "unknown diagnostic state")
+        lines.append(f"- [HISTORICAL — {jid}] [{state} — {jid}] ProntoQA CODI {label} "
+                     "([POST-PLAN EXTENSION], unpinned launch).")
+    lines += [
+        "", "### Exclusions and prerequisites", "",
+        "- Tables 1–4. Unified probes, synthetic controls (2,048 examples), data audits and C1 checks "
+        "remain historical. Reconcile splits, training seeds, evaluator source and original launch evidence "
+        "before reuse. Additional synthetic experiments are paused.",
+        "- Tables 5–6. M1 and M2 gate history, the optional causal variant and pilot comparisons lack "
+        "current execution receipts. Preserve failed gates and single-seed caveats. No generator follows "
+        "a failed reconstruction gate. No three-epoch CODI replacement is scheduled.",
+        "- Tables 7–8. ProntoQA CODI stays outside the summary pending collapse diagnosis. ProsQA (500) "
+        "failed its shortcut audit. Neither has corrected CODI training queued. Historical probe, "
+        "timing, error and efficiency cells outside the scopes listed above still need independent evidence.",
+        "- Tables 8a–8f and legacy CODI. Exploratory diagnostics and superseded recipes remain archived. "
+        "Missing historical log pairs cannot establish execution provenance. Do not merge v1 and v2 seeds.",
+        "- Treat figures, previously distributed reports, drafts and public summaries as historical until "
+        "regenerated from approved cells. External checkpoints and anonymous packaging await release review.",
+        "", "## Recent Changelog", "",
+        "- 2026-12-28. Archived the previous log verbatim at revision `1624a13`. ProsQA v1 job "
+        "1153446 COMPLETED with exit 0:0 at the epoch budget boundary. Its continuations remain cancelled. "
+        "The allocation did not produce a fixed-final result. See `logs/psq_codif_s0a_1153446.out`.",
+        "- The unstarted timing job 1163022 was cancelled. The replacement timing panels use the "
+        "trainer’s explicit fallback for a null CoLaR generation limit. See the protocol for the original failure.",
+        "", "## External Recipe & Split Disclosures", "",
+        "See the [contract](docs/spec_contract.md) and [CODI comparison](docs/codi_protocol.md). "
+        "The controlled setup uses Llama-3.2-1B-Instruct with seven LoRA targets. CoLaR uses "
+        "fixed compression and greedy decoding. These runs do not establish numerical parity with "
+        "published tables. Full historical disclosures accompany the archived tables.", "",
+    ]
+    return "\n".join(lines)
+
+
+def check_document(text, preparing=False):
+    jobs = read_register(text, preparing)
+    statuses = {j: s for j, s in re.findall(r"\[HISTORICAL — (\d+)\] \[([A-Z_]+) — \1\]", text)}
+    expected = render(jobs, statuses)
+    if text != expected:
+        import itertools
+        i = next((i for i, (x, y) in enumerate(itertools.zip_longest(
+            text.splitlines(True), expected.splitlines(True)), 1) if x != y), 0)
+        raise ValueError(f"unbound claim, status or replacement mapping at L{i}")
+    return jobs, statuses
+
+
+if __name__ == "__main__":
+    # Print a candidate only. Do not mutate the log, git or Slurm.
+    from scripts.verify_results_log import query_sacct_states
+    jobs, _ = check_document(Path("results_log.md").read_text())
+    states = query_sacct_states([j for _, j in jobs.values()] + list(DIAGNOSTICS))
+    refreshed = {task: (states[j], j) for task, (_, j) in jobs.items()}
+    run.require(all(s in {"COMPLETED", "PENDING", "RUNNING"} for s, _ in refreshed.values()),
+                "failed or missing replacements need triage")
+    print(render(refreshed, states), end="")

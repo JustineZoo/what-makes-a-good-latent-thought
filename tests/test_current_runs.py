@@ -3,14 +3,14 @@ from pathlib import Path
 
 import pytest
 
-from scripts import current_runs as run, verify_current as check
+from scripts import current_runs as run, verify_current as check, replay_panel as panel, results_book as book
 from scripts.replay_matched import paired
 from dlm.train.train_codi import _resolve_train_defaults, build_argparser
 
 
 def plan():
-    return "Implementation SHA-256 `" + run.fingerprint() + "`\n" + "\n".join(
-        f"- [PENDING — {1200000 + i}] `current/{task}`" for i, task in enumerate(run.TASKS))
+    jobs = {t: ("PENDING", str(1200000+i)) for i,t in enumerate(book.CURRENT + panel.TASKS)}
+    return book.render(jobs, dict.fromkeys(book.DIAGNOSTICS, "RUNNING"))
 
 
 def test_queue_identity_and_complete_cohort():
@@ -94,7 +94,7 @@ def test_historical_headlines_recompute_means_spreads_and_denominators(monkeypat
         return {"test": data} if path.name == "metrics.json" else data
 
     monkeypatch.setattr(run, "read", metrics)
-    s = Path("results_log.md").read_text()
+    s = book.history()
     s = re.sub(r"\d+\.\d+ ± \d+\.\d+%", "50.00 ± 0.00%", s)
     assert not check.check_headlines(s)
     for bad in ["50.01 ± 0.00%", "50.00 ± 0.01%"]:
