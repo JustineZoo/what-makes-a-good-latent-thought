@@ -518,6 +518,7 @@ def build_argparser():
     p.add_argument("--protocol", choices=["v1", "v2"], help="Explicit historical replay or corrected training/decoding")
     p.add_argument("--resume", action="store_true")
     p.add_argument("--max-run-minutes", type=float, default=0.0)
+    p.add_argument("--one-epoch-slice", action="store_true", help="Stop after one complete epoch with restart state")
     p.add_argument("--n-eff-samples", type=int, default=200)
     p.add_argument("--out-dir", default=None)
     return p
@@ -569,6 +570,8 @@ def main(argv=None):
     args = build_argparser().parse_args(argv)
     resolved_cfg = _resolve_train_defaults(args)
     random.seed(args.seed)
+    if args.one_epoch_slice and not args.resume:
+        raise ValueError("--one-epoch-slice requires --resume")
     torch.manual_seed(args.seed)
     if torch.cuda.is_available():
         torch.cuda.manual_seed_all(args.seed)
@@ -635,6 +638,7 @@ def main(argv=None):
         assert_disjoint_splits(splits)
     else:
         splits = load_gsm8k_aug_splits(mode="cot", seed=args.seed)
+        assert_disjoint_splits(splits)
 
     train_examples = filter_codi_train_examples(
         splits["train"],
@@ -770,6 +774,9 @@ def main(argv=None):
                 },
             )
             max_epoch_sec = max(max_epoch_sec, time.monotonic() - epoch_t0)
+            if args.one_epoch_slice and epoch < args.epochs:
+                print(f"[resume] Saved epoch {epoch}, one-epoch slice complete.", flush=True)
+                return
             if epoch < args.epochs and args.max_run_minutes > 0:
                 stop_for_budget, stop_reason, remaining_sec = should_stop_for_time_budget(
                     time.monotonic() - wall_mono_t0,
@@ -805,7 +812,8 @@ def main(argv=None):
         (out_dir / "summary.txt").write_text(summary)
         return
 
-    gsm8k_res = evaluate_codi(model, splits["test"], batch_size=args.eval_batch_size)
+    gsm8k_res = evaluate_codi(model, splits["test"], batch_size=args.eval_batch_size,
+                             save_preds_path=str(out_dir / "preds_test.jsonl") if not historical else None)
     (out_dir / "metrics_gsm8k.json").write_text(json.dumps(gsm8k_res, indent=2))
 
     ood_res = {}

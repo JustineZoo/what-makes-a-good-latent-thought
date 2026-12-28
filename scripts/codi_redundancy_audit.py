@@ -75,7 +75,7 @@ MODEL_SPECS: Dict[Tuple[str, str], Dict[str, Any]] = {
     },
     ("gsm8k", "codi"): {
         "family": "codi",
-        "run_dir_tmpl": "outputs/m3_gsm8k_codi_faithful_k6_10ep_s{seed}",
+        "run_dir_tmpl": "outputs/m3_gsm8k_codi_faithful_k6_10ep_v2_s{seed}",
         "ckpt_file": "codi_final.pt",
         "max_new_tokens": 24,
         "expected_acc": None,

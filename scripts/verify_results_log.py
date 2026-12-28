@@ -78,7 +78,7 @@ TERMINAL_NON_PENDING_STATES = (
 )
 PENDING_BRACKET_RE = re.compile(r"\[PENDING[^\]]*\]", re.IGNORECASE)
 BULLET_JOB_RE = re.compile(r"^\s*-\s+(?:\*\*)?`(\d{7})`(?:\*\*|`)?", re.MULTILINE)
-ROW_STATUS_TAG_RE = re.compile(r"\[(?:CERTIFIED|PARTIAL|PENDING|UNVERIFIED|LEGACY)\b", re.IGNORECASE)
+ROW_STATUS_TAG_RE = re.compile(r"\[(?:CERTIFIED|ARTIFACT|PARTIAL|PENDING|UNVERIFIED|LEGACY)\b", re.IGNORECASE)
 SKIP_WALK_DIRS = frozenset({".git", ".venv", "__pycache__", ".pytest_cache", "node_modules"})
 NS_BLOCK_RE = re.compile(r"Namespace\(([^)]+)\)")
 CODI_BANNER_RE = re.compile(r"M3 CODI \((faithful|legacy)\):[^\n]*\(seed=(\d+)\)")
@@ -556,7 +556,7 @@ def _extract_certified_jids(active_text: str) -> List[Tuple[int, str]]:
     for lineno, line in enumerate(no_comments.splitlines(), 1):
         for claim in re.finditer(r"\b(1\d{6})\b[`* ,():-]*COMPLETED\b", line, re.I):
             found.append((lineno, claim[1]))
-        if "[CERTIFIED]" not in line:
+        if "[CERTIFIED]" not in line and "[ARTIFACT]" not in line:
             continue
         for clause in re.split(r"[;|]", line):
             cl = clause.lower()
@@ -748,6 +748,7 @@ def main(argv: List[str] | None = None) -> int:
         errors.extend(sb_errs)
         warnings.extend(sb_warns)
 
+    states = None
     sacct_status = "skipped"
     if args.check_sacct:
         pending_jids = {jid for _, jid in _extract_pending_jids(active_text)}
@@ -778,6 +779,18 @@ def main(argv: List[str] | None = None) -> int:
     errors.extend(sha_errs)
 
     anon_hits: List[str] = []
+    if (repo_root / "run_current.sbatch").exists() or "Implementation SHA-256" in active_text:
+        if __package__:
+            from . import verify_current
+        else:
+            import verify_current
+        try:
+            errors.extend(verify_current.check(_strip_html_comments(active_text), states, args.source_only, args.staged))
+            print("[implementation] production sources and cohort checked" +
+                  (" (source only, execution unverified)" if states is None else " against Slurm"))
+        except Exception as exc:
+            errors.append(f"[implementation] {exc!r}")
+
     if args.check_public_repo:
         anon_hits = scan_public_repo_anon(Path(args.check_public_repo), allow_deferred=args.allow_deferred_anon)
         if anon_hits:

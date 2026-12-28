@@ -101,7 +101,9 @@ def main() -> None:
     p.add_argument("--out-json", default=None)
     p.add_argument("--prefix", default=None, help="Run-dir/output prefix (default: m3_<dataset>)")
     p.add_argument("--out-txt", default=None)
+    p.add_argument("--exclude-codi", action="store_true", help="Time the complete non-CODI panel alone")
     args = p.parse_args()
+    print(args, flush=True)
 
     import peft
     import transformers
@@ -110,6 +112,11 @@ def main() -> None:
     out_json = Path(args.out_json or f"outputs/{pfx}_bs1_a100_matched.json")
     out_txt = Path(args.out_txt or f"outputs/{pfx}_bs1_a100_matched.txt")
     specs = _logic_model_specs(args.dataset, prefix=args.prefix)
+
+    if args.exclude_codi:
+        specs = tuple(row for row in specs if row[1] != "codi")
+        if not args.out_json or not args.out_txt:
+            raise ValueError("A restricted panel requires separate output files")
 
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     cap = torch.cuda.get_device_capability(device) if device.type == "cuda" else (0, 0)

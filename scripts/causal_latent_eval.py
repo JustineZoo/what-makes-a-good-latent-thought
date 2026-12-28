@@ -72,7 +72,7 @@ MODEL_REGISTRY: Dict[str, Dict[str, Any]] = {
     "gsm8k_codi": {
         "family": "codi",
         "dataset": "gsm8k",
-        "run_dir": "outputs/m3_gsm8k_codi_faithful_k6_10ep_s0",
+        "run_dir": "outputs/m3_gsm8k_codi_faithful_k6_10ep_v2_s0",
         "ckpt_file": "codi_final.pt",
         "expected_acc": None,
         "alt_expected_acc": None,

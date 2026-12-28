@@ -38,7 +38,7 @@ MODEL_SPECS: Tuple[Tuple[str, str, str], ...] = (
     ("m3_cot_10ep", "baseline_cot", "outputs/m3_cot_10ep_s{}"),
     ("m3_nocot_10ep", "baseline_nocot", "outputs/m3_nocot_10ep_s{}"),
     ("m3_route_b_10ep", "codec_gen", "outputs/m3_route_b_10ep_s{}"),
-    ("m3_gsm8k_codi_faithful_k6_10ep", "codi", "outputs/m3_gsm8k_codi_faithful_k6_10ep_s{}"),
+    ("m3_gsm8k_codi_faithful_k6_10ep", "codi", "outputs/m3_gsm8k_codi_faithful_k6_10ep_v2_s{}"),
     ("m3_mtp_c5_10ep", "mtp", "outputs/m3_mtp_c5_10ep_s{}"),
     ("m3_colar_ca_b12_4_10ep", "colar", "outputs/m3_colar_ca_b12_4_10ep_s{}"),
     ("m3_colar7_c4_10ep", "colar", "outputs/m3_colar7_c4_10ep_s{}"),
@@ -253,13 +253,7 @@ def _bench_codec_gen_bs1(
     return gen_only, with_verify
 
 
-def _bench_colar_bs1(
-    run_dir: Path,
-    examples: Sequence[object],
-    model_name: str,
-    device: torch.device,
-    dtype,
-) -> Dict[str, float]:
+def load_colar_for_review(run_dir: Path, model_name: str, device: torch.device, dtype):
     ck = torch.load(run_dir / "colar_final.pt", map_location="cpu", weights_only=False)
     cfg = ck["cfg"]
     mods = [m.strip() for m in str(cfg.get("target_modules", "q_proj,v_proj")).split(",") if m.strip()]
@@ -284,6 +278,11 @@ def _bench_colar_bs1(
     )
     model.load_state_dict(ck["state_dict"], strict=False)
     max_lat_fwd = int(cfg.get("max_n_latent_forward", 160 if int(cfg.get("c", 5)) == 1 else 64))
+    return model, max_lat_fwd
+
+
+def _bench_colar_bs1(run_dir, examples, model_name, device, dtype):
+    model, max_lat_fwd = load_colar_for_review(run_dir, model_name, device, dtype)
     out = benchmark_bs1_latency(model, examples, is_mtp=False, max_n_latent_forward=max_lat_fwd)
     del model
     _cleanup(device)

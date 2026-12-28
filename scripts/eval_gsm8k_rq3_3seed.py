@@ -4,7 +4,7 @@
 Loads the 298 exact 2-way (A, B) disagreement prompts from
 `outputs/cot_verified_flagged_split.json` (`per_example.route_b.{s0, s1, s2}`),
 and scores (A, B) via teacher-forced sequence log-probabilities across t = 0..#L
-on `m3_route_b_10ep_s0` and `m3_gsm8k_codi_faithful_k6_10ep_s0` (full A100 BF16, zero rollout
+on `m3_route_b_10ep_s0` and `m3_gsm8k_codi_faithful_k6_10ep_v2_s0` (full A100 BF16, zero rollout
 sampling, zero edits to dlm/, causal_latent_eval.py, or results_log.md).
 
 Writes exclusively to `outputs/causal_audit/gsm8k_rq3_3seed.{json,txt}`.
@@ -34,7 +34,7 @@ DEFAULT_SPLIT_JSON = "outputs/cot_verified_flagged_split.json"
 DEFAULT_OUT_JSON = "outputs/causal_audit/gsm8k_rq3_3seed.json"
 DEFAULT_OUT_TXT = "outputs/causal_audit/gsm8k_rq3_3seed.txt"
 ROUTE_B_DIR = "outputs/m3_route_b_10ep_s0"
-CODI_DIR = "outputs/m3_gsm8k_codi_faithful_k6_10ep_s0"
+CODI_DIR = "outputs/m3_gsm8k_codi_faithful_k6_10ep_v2_s0"
 
 
 def atomic_write_text(path: Path, text: str) -> None:
