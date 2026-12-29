@@ -19,9 +19,28 @@ Start with the [recorded measurements](#recorded-measurements) for the original 
 
 **[ARTIFACT] means the recorded measurement was recovered from disk.** The artifact-host verifier rebuilds these tables from the [source manifest](configs/metric_sources.sha256). Historical training revisions and complete launch metadata remain UNVERIFIED unless separately reviewed. [PARTIAL] identifies incomplete evidence. A dash means unavailable or inapplicable.
 
+### Saved prediction checks
+
+The [per-file record](configs/recorded_predictions.json) gives hashes, previous and current counts and zero-based changed indices. The disk check reruns [the grader](scripts/regrade_records.py) on the prediction strings. Counts include repeated questions across seeds and arms. These are CPU rescoring checks of historical generations, before any frozen-weight replay.
+
+| Split | Files | Records | Decisions changed | Files with changed parse counts | Net parsed change |
+| --- | --- | --- | --- | --- | --- |
+| gsm8k_intervention | 72 | 94,968 | 52 | — | — |
+| gsm_hard | 60 | 79,140 | 1 | 54 | -861 |
+| multiarith | 6 | 1,080 | 0 | — | — |
+| prosqa_intervention | 48 | 24,000 | 0 | — | — |
+| svamp | 6 | 1,800 | 0 | — | — |
+| symbolic | 21 | 105,000 | 0 | 18 | -327 |
+| test | 6 | 7,914 | 0 | — | — |
+| validation | 6 | 3,000 | 0 | — | — |
+
+GSM-Hard uses exact Decimal equality. The optional causal_q s0 prediction at index 461 contains malformed grouping. The current parser gives 152/1,319 correct and 1,242 parsed. The previous values are archived. Other answer panels use the task grader. Only CoT and No-CoT have full saved validation, test, SVAMP and MultiArith checks here.
+
+Offline question and gold order agree for those four splits and GSM-Hard. GSM-Symbolic has cross-file order checks only. The intervention files in Table 8e allow gold-order and baseline checks only. Their math parser uses the redundancy script’s numeric extraction and rounding convention, including rejection of malformed final markers. ProsQA uses normalized text matching. A dash indicates no parse-count comparison.
+
 The [replacement register](#active-replacements) covers only the listed measures. A replay checks frozen weights. It cannot recover the historical training code. See the [archived tables and original notes](results_log_archive.md#pre-certification-snapshot-1624a13) for other slices, superseded numbers and prior interpretations. They remain outside current claims.
 
-**Reading Tables 4–8.** Run prefixes expand to seed directories under `outputs/` with suffixes `_s0`, `_s1`, `_s2` in that order. Single-seed rows use s0. Test answer is full-split accuracy. #L is mean latent forward steps. GSM8K-Aug n=1,319, SVAMP n=300, GSM-Hard n=1,319 and MultiArith n=180 including duplicates. GSM-Hard uses the summary assembled by 1156580 [ARTIFACT], A100 MIG BF16 batch 32, exact Decimal, `outputs/audit_rescores_20261225/gsm_hard_summary.json`. Parse failures stay in the denominator.
+**Reading Tables 4–8.** Run prefixes expand to seed directories under `outputs/` with suffixes `_s0`, `_s1`, `_s2` in that order. Single-seed rows use s0. Test answer is full-split accuracy. #L is mean latent forward steps. GSM8K-Aug n=1,319, SVAMP n=300, GSM-Hard n=1,319 and MultiArith n=180 including duplicates. GSM-Hard regrades raw predictions behind the summary assembled by 1156580 [ARTIFACT], A100 MIG BF16 batch 32, exact Decimal, `outputs/audit_rescores_20261225/gsm_hard_summary.json`. Parse failures stay in the denominator. Hard parsed and accuracy use the current parser.
 
 TF and FR are step-exact scores. StepFull uses gold steps, ProbAll uses problems and Valid uses predicted steps. Gold and predicted counts are per seed. CoLaR ceilings are EOS probe estimates. Codec ceilings come from the corresponding saved test reconstruction. Per-run metrics, OOD and probe filenames are listed in the manifest. The [extraction code](scripts/result_evidence.py) maps each metric to its source. For M3 Route B on math the listed ceiling is the M2 12/4 codec reference by seed. Exact historical weight lineage remains unverified. Batch, parser or hardware parity across historical evaluations is unverified. Do not use historical math error categories to diagnose logic failures.
 
@@ -59,6 +78,8 @@ TF and FR are step-exact scores. StepFull uses gold steps, ProbAll uses problems
 
 **Limits** · The file describes counted steps and configured targets. Matching token counts cannot establish identical token sequences or runtime module selection.
 
+A fresh offline CPU recount matched the complete JSON in `outputs/verification_20261228_1919/track_a/outputs/track_a_data_audit.json`. Its LoRA section is a configuration list, independent of weight inspection.
+
 | Split | Examples | Steps | Steps per example |
 | --- | --- | --- | --- |
 | train_full [ARTIFACT] | 385,620 | 1,001,846 | 2.60 |
@@ -88,10 +109,10 @@ TF and FR are step-exact scores. StepFull uses gold steps, ProbAll uses problems
 
 | Run prefix | Test answer (seed order) | #L | SVAMP | GSM-Hard | Hard parsed | MultiArith |
 | --- | --- | --- | --- | --- | --- | --- |
-| `ta_idtok_colar_c2` [ARTIFACT] | 27.27 ± 0.66% (26.84, 28.20, 26.76) | 12.53 ± 0.67 | 44.78 ± 1.55% | 6.19 ± 0.35% | 1316/825/1264 | 91.11 ± 1.64% |
-| `full_p2a_colar_c1_c2_cp2` [ARTIFACT] | 28.61 ± 0.66% (29.49, 28.43, 27.90) | 13.23 ± 0.33 | 47.78 ± 0.63% | 6.95 ± 0.09% | 1205/1083/1155 | 92.96 ± 1.46% |
-| `ta_idtok_colar_c3` [ARTIFACT] | 19.23 ± 0.31% (19.48, 18.80, 19.41) | 9.26 ± 0.43 | 35.78 ± 0.42% | 4.55 ± 0.45% | 899/1103/1045 | 79.07 ± 1.39% |
-| `full_p2a_colar_c1_c3_cp3` [ARTIFACT] | 19.61 ± 1.02% (20.85, 19.64, 18.35) | 9.42 ± 0.33 | 35.89 ± 2.11% | 4.52 ± 0.18% | 1295/1305/1268 | 73.52 ± 1.14% |
+| `ta_idtok_colar_c2` [ARTIFACT] | 27.27 ± 0.66% (26.84, 28.20, 26.76) | 12.53 ± 0.67 | 44.78 ± 1.55% | 6.19 ± 0.35% | 1293/815/1255 | 91.11 ± 1.64% |
+| `full_p2a_colar_c1_c2_cp2` [ARTIFACT] | 28.61 ± 0.66% (29.49, 28.43, 27.90) | 13.23 ± 0.33 | 47.78 ± 0.63% | 6.95 ± 0.09% | 1177/1060/1125 | 92.96 ± 1.46% |
+| `ta_idtok_colar_c3` [ARTIFACT] | 19.23 ± 0.31% (19.48, 18.80, 19.41) | 9.26 ± 0.43 | 35.78 ± 0.42% | 4.55 ± 0.45% | 888/1091/1029 | 79.07 ± 1.39% |
+| `full_p2a_colar_c1_c3_cp3` [ARTIFACT] | 19.61 ± 1.02% (20.85, 19.64, 18.35) | 9.42 ± 0.33 | 35.89 ± 2.11% | 4.52 ± 0.18% | 1290/1304/1267 | 73.52 ± 1.14% |
 
 ### 5. M1 and M2 codec gates
 
@@ -134,8 +155,8 @@ TF and FR are step-exact scores. StepFull uses gold steps, ProbAll uses problems
 
 | Run prefix | Final dev | Test answer (seed order) | #L | SVAMP | GSM-Hard | Hard parsed | MultiArith |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| `local_colar_gen_r1` [ARTIFACT] | 53.60% | 47.16% | 25.07 | 61.33% | 10.84% | 1315 | 95.56% |
-| `causal_q_colar_gen_r1` [ARTIFACT] | 53.60% | 48.07% | 25.94 | 59.00% | 11.60% | 1318 | 96.11% |
+| `local_colar_gen_r1` [ARTIFACT] | 53.60% | 47.16% | 25.07 | 61.33% | 10.84% | 1193 | 95.56% |
+| `causal_q_colar_gen_r1` [ARTIFACT] | 53.60% | 48.07% | 25.94 | 59.00% | 11.52% | 1242 | 96.11% |
 
 | Run prefix | Test ceiling | TF | FR | StepFull | ProbAll | Valid | Gold steps | Predicted steps |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -150,14 +171,14 @@ TF and FR are step-exact scores. StepFull uses gold steps, ProbAll uses problems
 
 | Run prefix | Final dev | Test answer (seed order) | #L | SVAMP | GSM-Hard | Hard parsed | MultiArith | ms/ex | KV KB |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| `m2_colar_7mod_c5` [ARTIFACT] | 28.67 ± 0.58% | 25.57 ± 0.24% (25.40, 25.47, 25.85) | 5.80 ± 0.25 | 46.00 ± 0.88% | 5.53 ± 0.35% | 1274/1302/1263 | 83.15 ± 1.16% | 303.71 ± 1.20 | 2602.77 ± 6.18 |
-| `m2_colar_7mod_c4` [ARTIFACT] | 30.80 ± 1.31% | 27.65 ± 0.43% (27.29, 28.13, 27.52) | 7.16 ± 0.29 | 47.44 ± 2.78% | 6.22 ± 0.15% | 1185/1137/1238 | 90.93 ± 1.40% | 336.47 ± 6.92 | 2648.91 ± 9.36 |
-| `m2_colar_ca_b12_4` [ARTIFACT] | 39.07 ± 0.61% | 33.41 ± 1.31% (33.97, 31.92, 34.34) | 6.18 ± 0.07 | 53.78 ± 2.69% | 7.35 ± 0.47% | 1204/1232/1263 | 92.41 ± 1.16% | 307.93 ± 3.29 | 2615.41 ± 2.74 |
-| `m2_local_colar_gen_r5` [ARTIFACT] | 32.40% | 29.04% | 5.69 | 47.67% | 6.90% | 1285 | 87.22% | 308.52 | 2603.84 |
-| `m2_res_colar_gen_r5_lam0.02` [ARTIFACT] | 25.60% | 23.43% | 5.60 | 40.00% | 4.85% | 1274 | 80.56% | — | — |
-| `m2_res_colar_gen_r5_lam0.1` [ARTIFACT] | 24.20% | 24.41% | 5.66 | 40.00% | 5.31% | 1303 | 81.67% | 308.14 | 2602.24 |
-| `m2_res_colar_gen_r5_lam0.5` [ARTIFACT] | 25.40% | 23.05% | 5.63 | 41.00% | 4.85% | 1284 | 83.33% | — | — |
-| `m2_compute_aware_gen_b12_4` [ARTIFACT] | 42.27 ± 0.31% | 35.86 ± 0.46% (36.16, 35.33, 36.09) | 6.45 ± 0.10 | 53.89 ± 2.17% | 8.06 ± 0.12% | 1313/1307/1314 | 92.41 ± 0.32% | 314.25 ± 8.48 | 2624.59 ± 0.51 |
+| `m2_colar_7mod_c5` [ARTIFACT] | 28.67 ± 0.58% | 25.57 ± 0.24% (25.40, 25.47, 25.85) | 5.80 ± 0.25 | 46.00 ± 0.88% | 5.53 ± 0.35% | 1274/1301/1223 | 83.15 ± 1.16% | 303.71 ± 1.20 | 2602.77 ± 6.18 |
+| `m2_colar_7mod_c4` [ARTIFACT] | 30.80 ± 1.31% | 27.65 ± 0.43% (27.29, 28.13, 27.52) | 7.16 ± 0.29 | 47.44 ± 2.78% | 6.22 ± 0.15% | 1171/1111/1151 | 90.93 ± 1.40% | 336.47 ± 6.92 | 2648.91 ± 9.36 |
+| `m2_colar_ca_b12_4` [ARTIFACT] | 39.07 ± 0.61% | 33.41 ± 1.31% (33.97, 31.92, 34.34) | 6.18 ± 0.07 | 53.78 ± 2.69% | 7.35 ± 0.47% | 1201/1232/1257 | 92.41 ± 1.16% | 307.93 ± 3.29 | 2615.41 ± 2.74 |
+| `m2_local_colar_gen_r5` [ARTIFACT] | 32.40% | 29.04% | 5.69 | 47.67% | 6.90% | 1280 | 87.22% | 308.52 | 2603.84 |
+| `m2_res_colar_gen_r5_lam0.02` [ARTIFACT] | 25.60% | 23.43% | 5.60 | 40.00% | 4.85% | 1263 | 80.56% | — | — |
+| `m2_res_colar_gen_r5_lam0.1` [ARTIFACT] | 24.20% | 24.41% | 5.66 | 40.00% | 5.31% | 1299 | 81.67% | 308.14 | 2602.24 |
+| `m2_res_colar_gen_r5_lam0.5` [ARTIFACT] | 25.40% | 23.05% | 5.63 | 41.00% | 4.85% | 1276 | 83.33% | — | — |
+| `m2_compute_aware_gen_b12_4` [ARTIFACT] | 42.27 ± 0.31% | 35.86 ± 0.46% (36.16, 35.33, 36.09) | 6.45 ± 0.10 | 53.89 ± 2.17% | 8.06 ± 0.12% | 1313/1294/1303 | 92.41 ± 0.32% | 314.25 ± 8.48 | 2624.59 ± 0.51 |
 
 | Run prefix | Test ceiling | TF | FR | StepFull | ProbAll | Valid | Gold steps | Predicted steps |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -174,15 +195,15 @@ TF and FR are step-exact scores. StepFull uses gold steps, ProbAll uses problems
 
 | Run prefix | Final dev | Test answer (seed order) | #L | SVAMP | GSM-Hard | Hard parsed | MultiArith | ms/ex | KV KB |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| `colar_surp_aug_step` [ARTIFACT] | 28.20% | 26.61% | 6.24 | 38.33% | 6.14% | 1308 | 78.33% | 308.64 | 2619.68 |
+| `colar_surp_aug_step` [ARTIFACT] | 28.20% | 26.61% | 6.24 | 38.33% | 6.14% | 1304 | 78.33% | 308.64 | 2619.68 |
 | `colar_tail_surp_aug` [ARTIFACT] | 37.20% | 32.83% | 5.96 | 52.67% | 7.35% | 1249 | 92.22% | 309.22 | 2609.76 |
-| `surprisal_step_aligned_gen` [ARTIFACT] | 36.80% | 31.39% | 6.38 | 46.00% | 7.81% | 1312 | 81.11% | 319.42 | 2626.88 |
-| `surprisal_unaligned_gen` [ARTIFACT] | 34.20% | 28.13% | 6.83 | 43.00% | 6.90% | 1105 | 84.44% | 332.63 | 2644.32 |
-| `tail_surp_s2_aug` [ARTIFACT] | 43.20% | 35.56% | 6.40 | 57.00% | 8.34% | 1308 | 92.22% | 347.16 | 2619.68 |
-| `peak_dual_s2_aug` [ARTIFACT] | 39.60% | 33.89% | 6.36 | 55.33% | 8.04% | 1311 | 93.89% | 420.76 | 2621.28 |
-| `ca_gen_b8_8` [ARTIFACT] | 41.40% | 34.50% | 6.60 | 54.67% | 8.19% | 1299 | 92.22% | 275.39 | 2629.12 |
+| `surprisal_step_aligned_gen` [ARTIFACT] | 36.80% | 31.39% | 6.38 | 46.00% | 7.81% | 1310 | 81.11% | 319.42 | 2626.88 |
+| `surprisal_unaligned_gen` [ARTIFACT] | 34.20% | 28.13% | 6.83 | 43.00% | 6.90% | 1101 | 84.44% | 332.63 | 2644.32 |
+| `tail_surp_s2_aug` [ARTIFACT] | 43.20% | 35.56% | 6.40 | 57.00% | 8.34% | 1298 | 92.22% | 347.16 | 2619.68 |
+| `peak_dual_s2_aug` [ARTIFACT] | 39.60% | 33.89% | 6.36 | 55.33% | 8.04% | 1301 | 93.89% | 420.76 | 2621.28 |
+| `ca_gen_b8_8` [ARTIFACT] | 41.40% | 34.50% | 6.60 | 54.67% | 8.19% | 1291 | 92.22% | 275.39 | 2629.12 |
 | `ca_gen_b8_3` [ARTIFACT] | 43.80% | 35.56% | 6.77 | 55.00% | 7.81% | 1312 | 91.11% | 275.91 | 2633.76 |
-| `ca_gen_b16_5` [ARTIFACT] | 40.00% | 34.65% | 6.45 | 55.00% | 8.11% | 1319 | 91.67% | 268.56 | 2621.28 |
+| `ca_gen_b16_5` [ARTIFACT] | 40.00% | 34.65% | 6.45 | 55.00% | 8.11% | 1289 | 91.67% | 268.56 | 2621.28 |
 
 | Run prefix | Test ceiling | TF | FR | StepFull | ProbAll | Valid | Gold steps | Predicted steps |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -248,13 +269,13 @@ TF and FR are step-exact scores. StepFull uses gold steps, ProbAll uses problems
 
 | Run prefix | Test answer (seed order) | #L | SVAMP | GSM-Hard | Hard parsed | MultiArith | GSM-Symbolic¹ | ms/ex | KV KB |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| `m3_cot_10ep` [ARTIFACT] · [replay](#active-replacements) | 56.79 ± 0.95% (56.86, 55.80, 57.70) | — | 63.11 ± 2.17% | 14.35 ± 0.09% [PARTIAL] | 1319/1319/1319 | 98.15 ± 1.79% | 45.77 ± 2.33% | 695.77 ± 10.72 | 2987.52 ± 13.47 |
-| `m3_nocot_10ep` [PARTIAL] · [replay](#active-replacements) | 28.05 ± 0.27% (27.98, 27.82, 28.35) | — | 43.44 ± 1.35% | 6.37 ± 0.67% [PARTIAL] | 1318/1317/1319 | 57.59 ± 2.25% | 12.70 ± 0.46% | 102.80 ± 1.80 | 2176.21 ± 2.06 |
-| `m3_mtp_c5_10ep` [ARTIFACT] · [replay](#active-replacements) | 40.66 ± 0.80% (40.79, 39.80, 41.39) | 5.68 ± 0.06 | 56.56 ± 1.84% | 9.45 ± 0.56% [PARTIAL] | 1312/1317/1313 | 93.33 ± 2.55% | 27.56 ± 0.61% | 245.06 ± 3.56 | 3226.40 ± 9.31 |
-| `m3_colar7_10ep` [ARTIFACT] · [replay](#active-replacements) | 33.74 ± 0.50% (34.27, 33.66, 33.28) | 5.75 ± 0.23 | 51.44 ± 0.51% | 7.73 ± 0.27% [PARTIAL] | 1238/1284/1196 | 86.67 ± 3.09% | 17.27 ± 1.05% | 256.91 ± 4.15 | 2602.56 ± 4.56 |
-| `m3_colar_ca_b12_4_10ep` [ARTIFACT] · [replay](#active-replacements) | 39.93 ± 0.31% (40.26, 39.65, 39.88) | 6.32 ± 0.05 | 54.56 ± 1.64% | 8.90 ± 0.29% [PARTIAL] | 1200/1231/1184 | 94.26 ± 2.63% | 24.87 ± 0.76% | 256.67 ± 3.33 | 2621.12 ± 2.96 |
-| `m3_colar7_c4_10ep` [ARTIFACT] · [replay](#active-replacements) | 35.10 ± 0.72% (34.27, 35.56, 35.48) | 6.77 ± 0.06 | 53.00 ± 2.85% | 8.29 ± 0.23% [PARTIAL] | 1162/1150/1222 | 94.81 ± 1.79% | 21.63 ± 1.35% | 271.69 ± 6.02 | 2638.40 ± 4.90 |
-| `m3_route_b_10ep` [ARTIFACT] · [replay](#active-replacements) | 42.00 ± 0.77% (41.85, 41.32, 42.84) | 6.48 ± 0.03 | 55.89 ± 3.60% | 9.63 ± 0.39% [PARTIAL] | 1317/1304/1315 | 97.04 ± 0.85% | 27.65 ± 0.80% | 267.42 ± 1.82 | 2626.72 ± 2.26 |
+| `m3_cot_10ep` [ARTIFACT] · [replay](#active-replacements) | 56.79 ± 0.95% (56.86, 55.80, 57.70) | — | 63.11 ± 2.17% | 14.35 ± 0.09% [PARTIAL] | 1318/1316/1316 | 98.15 ± 1.79% | 45.77 ± 2.33% | 695.77 ± 10.72 | 2987.52 ± 13.47 |
+| `m3_nocot_10ep` [PARTIAL] · [replay](#active-replacements) | 28.05 ± 0.27% (27.98, 27.82, 28.35) | — | 43.44 ± 1.35% | 6.37 ± 0.67% [PARTIAL] | 1310/1310/1314 | 57.59 ± 2.25% | 12.70 ± 0.46% | 102.80 ± 1.80 | 2176.21 ± 2.06 |
+| `m3_mtp_c5_10ep` [ARTIFACT] · [replay](#active-replacements) | 40.66 ± 0.80% (40.79, 39.80, 41.39) | 5.68 ± 0.06 | 56.56 ± 1.84% | 9.45 ± 0.56% [PARTIAL] | 1304/1298/1306 | 93.33 ± 2.55% | 27.56 ± 0.61% | 245.06 ± 3.56 | 3226.40 ± 9.31 |
+| `m3_colar7_10ep` [ARTIFACT] · [replay](#active-replacements) | 33.74 ± 0.50% (34.27, 33.66, 33.28) | 5.75 ± 0.23 | 51.44 ± 0.51% | 7.73 ± 0.27% [PARTIAL] | 1214/1282/1195 | 86.67 ± 3.09% | 17.27 ± 1.05% | 256.91 ± 4.15 | 2602.56 ± 4.56 |
+| `m3_colar_ca_b12_4_10ep` [ARTIFACT] · [replay](#active-replacements) | 39.93 ± 0.31% (40.26, 39.65, 39.88) | 6.32 ± 0.05 | 54.56 ± 1.64% | 8.90 ± 0.29% [PARTIAL] | 1193/1224/1180 | 94.26 ± 2.63% | 24.87 ± 0.76% | 256.67 ± 3.33 | 2621.12 ± 2.96 |
+| `m3_colar7_c4_10ep` [ARTIFACT] · [replay](#active-replacements) | 35.10 ± 0.72% (34.27, 35.56, 35.48) | 6.77 ± 0.06 | 53.00 ± 2.85% | 8.29 ± 0.23% [PARTIAL] | 1125/1132/1196 | 94.81 ± 1.79% | 21.63 ± 1.35% | 271.69 ± 6.02 | 2638.40 ± 4.90 |
+| `m3_route_b_10ep` [ARTIFACT] · [replay](#active-replacements) | 42.00 ± 0.77% (41.85, 41.32, 42.84) | 6.48 ± 0.03 | 55.89 ± 3.60% | 9.63 ± 0.39% [PARTIAL] | 1315/1304/1307 | 97.04 ± 0.85% | 27.65 ± 0.80% | 267.42 ± 1.82 | 2626.72 ± 2.26 |
 
 | Run prefix | Test ceiling | TF | FR | StepFull | ProbAll | Valid | Gold steps | Predicted steps |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -292,7 +313,7 @@ TF and FR are step-exact scores. StepFull uses gold steps, ProbAll uses problems
 
 **Measurement** · Job 1149504 [ARTIFACT], A100 BF16. Use `outputs/cot_verified_flagged_split_fixed_regex.json` and the all-valid threshold.
 
-**Limits** · This pairs Route B and CoT by training seed. Coverage alone cannot predict the accuracy or latency of switching to CoT for flagged answers.
+**Limits** · This pairs Route B and CoT by training seed. The check uses extracted Route B answers and raw CoT text. Coverage alone cannot predict the accuracy or latency of switching to CoT for flagged answers.
 
 | Seed | Accepted | Flagged | Empirical cascade | CoT |
 | --- | --- | --- | --- | --- |
@@ -333,11 +354,11 @@ TF and FR are step-exact scores. StepFull uses gold steps, ProbAll uses problems
 
 | Model | Base | Strip | Val | Val matched | Train | Train matched | Zero | Zero matched |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| gsm8k_route_b [ARTIFACT] | 41.82 ± 0.62% | 5.66 ± 0.12% | 1.69 ± 0.57% | 1.77 ± 0.52% | 1.52 ± 0.55% | 1.62 ± 0.23% | 2.02 ± 0.42% | 2.22 ± 0.19% |
-| gsm8k_colar_ca [ARTIFACT] | 40.01 ± 0.12% | 5.31 ± 0.45% | 2.12 ± 0.53% | 2.00 ± 0.73% | 1.92 ± 0.73% | 1.52 ± 0.38% | 2.43 ± 0.15% | 2.50 ± 0.59% |
-| gsm8k_colar_c5 [ARTIFACT] | 33.79 ± 0.82% | 5.26 ± 0.64% | 1.67 ± 0.50% | 1.87 ± 0.27% | 1.31 ± 0.09% | 1.09 ± 0.29% | 2.60 ± 0.22% | 3.26 ± 0.46% |
-| prosqa_route_b [ARTIFACT] | 96.53 ± 1.36% | 40.40 ± 15.95% | 43.93 ± 4.00% | 36.93 ± 4.73% | 39.20 ± 5.25% | 37.00 ± 6.61% | 30.73 ± 30.60% | 55.67 ± 21.77% |
-| prosqa_colar_ca [ARTIFACT] | 96.00 ± 0.72% | 2.07 ± 1.62% | 25.13 ± 16.15% | 26.20 ± 13.71% | 28.40 ± 9.31% | 25.27 ± 13.49% | 1.00 ± 1.73% | 0.20 ± 0.20% |
+| gsm8k_route_b [ARTIFACT] · regraded | 41.80 ± 0.64% | 5.66 ± 0.12% | 1.67 ± 0.59% | 1.77 ± 0.52% | 1.42 ± 0.53% | 1.59 ± 0.27% | 2.02 ± 0.42% | 2.22 ± 0.19% |
+| gsm8k_colar_ca [ARTIFACT] · regraded | 40.01 ± 0.12% | 5.31 ± 0.45% | 2.12 ± 0.53% | 2.00 ± 0.73% | 1.92 ± 0.73% | 1.52 ± 0.38% | 2.12 ± 0.33% | 2.20 ± 0.53% |
+| gsm8k_colar_c5 [ARTIFACT] · regraded | 33.79 ± 0.82% | 5.26 ± 0.64% | 1.67 ± 0.50% | 1.87 ± 0.27% | 1.31 ± 0.09% | 1.09 ± 0.29% | 2.35 ± 0.20% | 3.03 ± 0.46% |
+| prosqa_route_b [ARTIFACT] · regraded | 96.53 ± 1.36% | 40.40 ± 15.95% | 43.93 ± 4.00% | 36.93 ± 4.73% | 39.20 ± 5.25% | 37.00 ± 6.61% | 30.73 ± 30.60% | 55.67 ± 21.77% |
+| prosqa_colar_ca [ARTIFACT] · regraded | 96.00 ± 0.72% | 2.07 ± 1.62% | 25.13 ± 16.15% | 26.20 ± 13.71% | 28.40 ± 9.31% | 25.27 ± 13.49% | 1.00 ± 1.73% | 0.20 ± 0.20% |
 
 ### 8f. Semantic edits and gradient diagnostics [POST-PLAN EXTENSION]
 
@@ -419,7 +440,11 @@ Implementation SHA-256 `0e3d8856385a52c06c18a62cdae24925ffe3f744c3464d53eead6a2d
 
 Panel SHA-256 `9182f0426b87bd98b9a1b3db27de025c5b35a42945d9b4cce8824c4296b5b3e4`
 
-Metric sources SHA-256 `23208a55e39e9b511311ad47cfe8c1dd489b2dca50a07e74d458cf5ba01a9ffa`
+Frozen evaluation SHA-256 `1ead5dec674932646ce316897b216f86bafb45c6556e69a8d5e46f50e188a48b`
+
+Prediction review SHA-256 `55ca71225cee9300dfaaad1ac852c374b60f8ce471014c9f087ba94f66d28b71`
+
+Metric sources SHA-256 `388fcaa7777e5427dd22f5a6ca6f19fff8856c05404824eb03488e4bdff6367e`
 
 The ten epoch allocations for each seed form a single training run. Each subsequent epoch and probe requires the prior job to finish successfully. The [protocol](docs/codi_protocol.md) lists output paths, gates and review steps.
 
@@ -483,6 +508,7 @@ The ten epoch allocations for each seed form a single training run. Each subsequ
 
 ## Recent Changelog
 
+- 2026-12-28. Regraded historical predictions and checked paired fallback decisions. The original GSM-Hard and multi-slot rows remain in the archive at revision `fcd77a0`.
 - 2026-12-28. Restored disk-derived Tables 1–8 and selected 8a–8f diagnostics. Separated artifact checks, current replay reviews and unscheduled gaps. Preserved the complete earlier log and its original claim ledger in the archive.
 - 2026-12-28. Archived the previous log verbatim at revision `1624a13`. ProsQA v1 job 1153446 COMPLETED with exit 0:0 at the epoch budget boundary. Its continuations remain cancelled. The allocation did not produce a fixed-final result. See `logs/psq_codif_s0a_1153446.out`.
 - The unstarted timing job 1163022 was cancelled. The replacement timing panels use the trainer’s explicit fallback for a null CoLaR generation limit. See the protocol for the original failure.

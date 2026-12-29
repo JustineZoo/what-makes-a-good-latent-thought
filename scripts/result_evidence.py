@@ -12,9 +12,11 @@ from pathlib import Path
 import re
 import statistics
 
+from scripts import regrade_records as grade
+
 START = "## Recorded measurements"
 END = "## Active replacements"
-DIGEST = "d7a67561e68ce45237e26f1f601f367fc7c3ed79b9b288f3311bf4430bcb5e82"
+DIGEST = "27d4363bc854b0d9b702f0d1348b97eb20d116280eb5740fcba6d99b95714163"
 SEEDS = ("s0", "s1", "s2")
 
 
@@ -146,6 +148,10 @@ def track_a(e):
               "The file describes counted steps and configured targets. Matching token counts cannot "
               "establish identical token sequences or runtime module selection.")
     a = e.data("track_a_data_audit")
+    require(a == e.data("verification_20261228_1919/track_a/outputs/track_a_data_audit"), "data audit drift")
+    e.lines.extend(["A fresh offline CPU recount matched the complete JSON in "
+                    "`outputs/verification_20261228_1919/track_a/outputs/track_a_data_audit.json`. "
+                    "Its LoRA section is a configuration list, independent of weight inspection.", ""])
     e.table(["Split", "Examples", "Steps", "Steps per example"], [
         [k + " [ARTIFACT]", f"{v['n_examples']:,}", f"{v['total_steps']:,}", f"{v['mean_steps_per_trace']:.2f}"]
         for k, v in a["step_count_audit"].items() if isinstance(v, dict) and "n_examples" in v])
@@ -240,6 +246,7 @@ class Measurements:
 
     def __init__(self, e):
         self.e = e
+        self.records = {(r["run"], r["split"]): r for r in grade.reviewed().values() if "strict" in r}
         hard = e.data("audit_rescores_20261225/gsm_hard_summary")["runs"]
         self.hard = {x["name"]: x["metrics"] for x in hard if x["status"] == "ok"}
         require(len(hard) == len(self.hard), "duplicate or failed decimal rescore")
@@ -271,11 +278,18 @@ class Measurements:
             h = self.hard[name]
             row.update(svamp=answer(ood["svamp"], 300), hard=answer(h, 1319, "exact_decimal_accuracy"),
                        parsed=h["exact_decimal_parsed"], ma=answer(ood["multiarith"], 180))
-            require(0 <= row["parsed"] <= 1319, "invalid Decimal parse count")
+            rescore = self.records[name, "gsm_hard"]
+            require(rescore["saved"]/1319 == row["hard"] and rescore["old_parsed"] == row["parsed"],
+                    "wrong GSM-Hard source")
+            row.update(hard=rescore["correct"]/1319, parsed=rescore["parsed"])
+            for key, split in (("test", "test"), ("svamp", "svamp"), ("ma", "multiarith")):
+                if (name, split) in self.records:
+                    r = self.records[name, split]
+                    require(r["correct"]/r["n"] == row[key], "regraded ID or OOD disagreement")
             if full:
                 sym = self.symbolic[name]
                 row["symbolic"] = answer(sym, 5000, "acc")
-                require(sym["correct"] == round(row["symbolic"] * 5000), "wrong symbolic count")
+                require(sym["correct"] == round(row["symbolic"] * 5000) == self.records[name, "symbolic"]["correct"], "wrong symbolic count")
         if codec:
             dev = {"gsm8k": 500, "prontoqa": 200, "prosqa": 300}[ds]
             gate = e.data(f"{codec}_{seed}/codec_metrics")
@@ -458,9 +472,11 @@ def diagnostics(e):
 
     e.heading("8c", "Paired fallback [POST-PLAN EXTENSION]", "Job 1149504 [ARTIFACT], A100 BF16. "
               "Use `outputs/cot_verified_flagged_split_fixed_regex.json` and the all-valid threshold.",
-              "This pairs Route B and CoT by training seed. Coverage alone cannot predict the accuracy "
+              "This pairs Route B and CoT by training seed. The check uses extracted Route B answers and raw CoT text. Coverage alone cannot predict the accuracy "
               "or latency of switching to CoT for flagged answers.")
-    s = e.data("cot_verified_flagged_split_fixed_regex")["statistics"]["same_seed_paired"]["valid_frac_eq_1.00"]
+    cascade = e.data("cot_verified_flagged_split_fixed_regex")
+    grade.check_cascade(cascade)
+    s = cascade["statistics"]["same_seed_paired"]["valid_frac_eq_1.00"]
     rows = []
     for seed in SEEDS:
         d = s["per_seed"][seed]
@@ -489,6 +505,7 @@ def diagnostics(e):
               "Variance shares use the balanced six-slot subset. Interventions use the full split "
               "(GSM8K 1,319 or ProsQA 500). The ProsQA shortcut caveat applies throughout.")
     rows, ablations = [], []
+    records = grade.reviewed()
     base = "causal_audit/redundancy_step2/"
     for key in ("gsm8k_route_b", "gsm8k_colar_ca", "gsm8k_colar_c5", "prosqa_route_b", "prosqa_colar_ca"):
         n = 1319 if key.startswith("gsm8k") else 500
@@ -501,12 +518,15 @@ def diagnostics(e):
             part = v["views"]["hook_space"]["slices"]["balanced_L6_exact"]
             require(v["n_test"] == n and part["n_pairs"] == 6*part["n_examples"], "invalid L6 subset")
             parts.append(part)
-            arms.append(a["summary"])
+            rescored = {}
+            for arm in grade.ARMS:
+                raw = records[base + f"all_slot/{key}_{seed}_{arm}.jsonl"]
+                require(answer(a["summary"][arm], n, "acc") == raw["saved"]/n, "incorrect ablation source")
+                rescored[arm] = raw["correct"]/n
+            arms.append(rescored)
         rows.append([key + " [ARTIFACT]", "/".join(str(x["n_examples"]) for x in parts),
                      *[summary([x[k] for x in parts]) for k in ("share_time", "share_inst", "share_resid")]])
-        conditions = ("baseline", "k0_strip", "all_mean_lat_val_natural", "all_mean_lat_val_matched",
-                      "all_mean_lat_train1k_natural", "all_mean_lat_train1k_matched", "all_zero_natural", "all_zero_matched")
-        ablations.append([key + " [ARTIFACT]", *[summary([answer(a[k], n, "acc") for a in arms]) for k in conditions]])
+        ablations.append([key + " [ARTIFACT] · regraded", *[summary([a[k] for a in arms]) for k in grade.ARMS]])
     e.table(["Model", "n by seed", "Time", "Instance", "Residual"], rows)
     e.table(["Model", "Base", "Strip", "Val", "Val matched", "Train", "Train matched", "Zero", "Zero matched"], ablations)
 
@@ -539,6 +559,7 @@ def rebuild(root, sources):
         "verifier rebuilds these tables from the [source manifest](configs/metric_sources.sha256). "
         "Historical training revisions and complete launch metadata remain UNVERIFIED unless separately "
         "reviewed. [PARTIAL] identifies incomplete evidence. A dash means unavailable or inapplicable.", "",
+        *grade.describe_review(),
         "The [replacement register](#active-replacements) covers only the listed measures. "
         "A replay checks frozen weights. It cannot recover the historical training code. "
         "See the [archived tables and original notes](results_log_archive.md#pre-certification-snapshot-1624a13) "
@@ -547,8 +568,8 @@ def rebuild(root, sources):
         "with suffixes `_s0`, `_s1`, `_s2` in that order. Single-seed rows use s0. "
         "Test answer is full-split accuracy. #L is mean latent forward steps. "
         "GSM8K-Aug n=1,319, SVAMP n=300, GSM-Hard n=1,319 and MultiArith n=180 including duplicates. "
-        "GSM-Hard uses the summary assembled by 1156580 [ARTIFACT], A100 MIG BF16 batch 32, exact Decimal, "
-        "`outputs/audit_rescores_20261225/gsm_hard_summary.json`. Parse failures stay in the denominator.", "",
+        "GSM-Hard regrades raw predictions behind the summary assembled by 1156580 [ARTIFACT], A100 MIG BF16 batch 32, exact Decimal, "
+        "`outputs/audit_rescores_20261225/gsm_hard_summary.json`. Parse failures stay in the denominator. Hard parsed and accuracy use the current parser.", "",
         "TF and FR are step-exact scores. StepFull uses gold steps, ProbAll uses problems and Valid uses "
         "predicted steps. Gold and predicted counts are per seed. CoLaR ceilings are EOS probe estimates. "
         "Codec ceilings come from the corresponding saved test reconstruction. "

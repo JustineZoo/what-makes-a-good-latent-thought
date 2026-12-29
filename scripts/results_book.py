@@ -11,11 +11,13 @@ if __package__:
 else:
     import current_runs as run, replay_panel as panel, result_evidence as evidence
 
+from scripts import frozen_eval as frozen
+
 CURRENT = tuple(t for t in run.TASKS if t != "timing")
 HISTORY = "72a2f496e4f1ec5d0106628ed700ca3172ef3f83218fc03afa45647a6f81593d"
 MARK = "## Pre-certification snapshot 1624a13"
 DIAGNOSTICS = {"1162832": "KD off", "1162833": "lower learning rate"}
-ROW = re.compile(r"^- \[(PENDING|RUNNING|COMPLETED) — (1\d{6})\] `(current|panel)/([a-z0-9-]+)`$", re.M)
+ROW = re.compile(r"^- \[(PENDING|RUNNING|COMPLETED) — (1\d{6})\] `(current|panel|frozen)/([a-z0-9-]+)`$", re.M)
 METHODS = {"cot": "CoT SFT", "nocot": "No-CoT SFT", "mtp_c5": "Token-MTP c=5",
            "colar_ca_b12_4": "CoLaR + CA 12/4", "colar7": "CoLaR c=5", "colar7_c4": "CoLaR c=4",
            "route_b": "Compute-Aware Codec-Gen", "rb_gen": "Compute-Aware Codec-Gen",
@@ -34,7 +36,10 @@ def read_register(text, preparing=False):
     rows = ROW.findall(text)
     mapping = {task: (status, jid) for status, jid, _, task in rows}
     run.require(len(rows) == len(mapping) == len({r[1] for r in rows}), "duplicate task or job")
-    run.require(set(mapping) == set(CURRENT + panel.TASKS) or (preparing and set(mapping) == set(CURRENT)), "unregistered or missing work")
+    ids = frozen.registration()
+    run.require(all(mapping.get(k, (None, None))[1] == v for k, v in ids.items()), "missing frozen replay")
+    core = set(mapping) - set(ids)
+    run.require(core == set(CURRENT + panel.TASKS) or (preparing and core == set(CURRENT)), "unregistered or missing work")
     run.require(not set(DIAGNOSTICS).intersection(jid for _, jid in mapping.values()), "diagnostic substitution")
     return mapping
 
@@ -114,6 +119,9 @@ def render(jobs, diagnostics, *, document=None):
     def columns(tasks):
         return " | ".join(tag(t) for t in tasks)
 
+    jobs = dict(jobs)
+    for k, jid in frozen.registration().items():
+        jobs.setdefault(k, ("PENDING", jid))
     approved = reviewed_answers(jobs, run.read(Path("configs/reviewed_answers.json")), disk=False)
     claims = (["**Only these frozen-weight answer replays have been reviewed.** "
                "Report accuracy on the full split (A100 BF16 bs=1). The seed order is 0, 1, 2. "
@@ -170,6 +178,17 @@ def render(jobs, diagnostics, *, document=None):
             cell(scope + " latency and KV", METHODS[family], [f"timing-{ds}"] * 3)
     cell("GSM8K-Aug test, OOD math, latency and KV", "CODI v2", [f"epoch10-{i}" for i in range(3)])
     cell("GSM8K-Aug EOS probe", "CODI v2", [f"probe-{i}" for i in range(3)])
+    if frozen.registration():
+        lines.extend(["", "### Earlier frozen-weight replays", "",
+                      "Each row checks saved weights at bs=1. New outputs go under `outputs/review_frozen_<task>/`. "
+                      "The V100 FP16 backbone uses the four existing FP32 unified probes on nonempty traces. "
+                      "The A100 BF16 panels use validation, test and all three math OOD splits. "
+                      "Codec panels recompute validation and test ceilings plus test TF and FR. "
+                      "These jobs cannot repair a historical training defect.", "",
+                      "| Task | Frozen models | Status |", "| --- | --- | --- |"])
+        for task in frozen.TASKS:
+            label = ", ".join(f"`{g}_s{task[-1]}`" for g in frozen.groups(task)) or "Unified probe (c=1, 2, 3, 5)"
+            lines.append(f"| {task} | {label} | {tag(task)} |")
     lines += [
         "", "### Measurement scope", "",
         "- Full test answer accuracy counts correct answers over all examples, including parse failures. "
@@ -188,12 +207,14 @@ def render(jobs, diagnostics, *, document=None):
         "## Current Queue Snapshot (2026-12-28)", "",
         "Implementation SHA-256 `" + run.fingerprint() + "`",
         "","Panel SHA-256 `" + panel.fingerprint() + "`",
+        "","Frozen evaluation SHA-256 `" + frozen.fingerprint() + "`",
+        "","Prediction review SHA-256 `" + run.sha_file(frozen.grade.RECORDS) + "`",
         "","Metric sources SHA-256 `" + run.sha_file(Path("configs/metric_sources.sha256")) + "`", "",
         "The ten epoch allocations for each seed form a single training run. Each subsequent epoch "
         "and probe requires the prior job to finish successfully. The [protocol](docs/codi_protocol.md) "
         "lists output paths, gates and review steps.", "",
     ]
-    for group, tasks in (("current", CURRENT), ("panel", panel.TASKS)):
+    for group, tasks in (("current", CURRENT), ("panel", panel.TASKS), ("frozen", frozen.TASKS)):
         for task in tasks:
             if task in jobs:
                 lines.append(f"- {tag(task)} `{group}/{task}`")
@@ -221,6 +242,8 @@ def render(jobs, diagnostics, *, document=None):
         "- Treat figures, previously distributed reports, drafts and public summaries as historical until "
         "regenerated from approved cells. External checkpoints and anonymous packaging await release review.",
         "", "## Recent Changelog", "",
+        "- 2026-12-28. Regraded historical predictions and checked paired fallback decisions. "
+        "The original GSM-Hard and multi-slot rows remain in the archive at revision `fcd77a0`.",
         "- 2026-12-28. Restored disk-derived Tables 1–8 and selected 8a–8f diagnostics. "
         "Separated artifact checks, current replay reviews and unscheduled gaps. "
         "Preserved the complete earlier log and its original claim ledger in the archive.",

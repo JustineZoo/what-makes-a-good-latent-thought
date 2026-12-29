@@ -11,12 +11,15 @@ if __package__:
 else:
     import current_runs as run, results_book as book, replay_panel as panel
 
+from scripts import frozen_eval as frozen
+
+
 def output(*cmd):
     return subprocess.check_output(cmd, text=True, timeout=45)
 
 
 def verify_submission(task, sha, line, body, parent):
-    wrapper = panel.WRAPPER if task in panel.TASKS else run.WRAPPER
+    wrapper = frozen.WRAPPER if task in frozen.TASKS else panel.WRAPPER if task in panel.TASKS else run.WRAPPER
     if body.strip() != Path(wrapper).read_text().strip():
         raise ValueError("Slurm script differs from reviewed wrapper")
     if line.split()[-3:] != [wrapper, task, sha]:
@@ -46,7 +49,9 @@ def verify_files(d, task, job, sha, log):
         run.require(run.sha_file(f) == receipt["checkpoint"], f"changed {f}")
     expected = expected_artifacts(task)
     run.require(expected <= receipt["artifacts"].keys(), f"missing outputs for {task}")
-    if task.startswith("epoch10-"):
+    if task in frozen.TASKS:
+        frozen.verify_outputs(task, receipt)
+    elif task.startswith("epoch10-"):
         data = run.read(d / "metrics_ood.json")
         for name in ("svamp", "gsm_hard", "multiarith"):
             validate_metric(data[name], name)
@@ -85,6 +90,8 @@ def verify_files(d, task, job, sha, log):
 
 
 def expected_artifacts(task):
+    if task in frozen.TASKS:
+        return frozen.expected_files(task)
     if task in panel.PANELS:
         return {f"{f}_{ds}.{ext}" for f in panel.families(task)
                 for ds in panel.splits(task, f) for ext in ("json", "jsonl")}
@@ -129,7 +136,7 @@ def check(text, states=None, source_only=False, staged=False, preparing=False):
     jobs = {t: pair[1] for t, pair in register.items()}
     rows = [(s, j, t) for t, (s, j) in register.items()]
     if staged and output("git", "diff", "--name-only", "--", "dlm", "scripts", "configs",
-                         "results_log_archive.md", run.WRAPPER, panel.WRAPPER):
+                         "results_log_archive.md", run.WRAPPER, panel.WRAPPER, frozen.WRAPPER):
         errors.append("[implementation] unstaged source or evidence differs from index")
     errors.extend(check_metric_sources(Path("configs/metric_sources.sha256"), source_only))
     for path, expected in panel.input_hashes().items():
@@ -137,6 +144,12 @@ def check(text, states=None, source_only=False, staged=False, preparing=False):
             errors.append(f"[panel] missing input {path}")
         if not re.fullmatch("[0-9a-f]{64}", expected):
             errors.append(f"[panel] invalid digest {path}")
+    frozen.grade.reviewed(disk=not source_only)
+    for task in frozen.TASKS:
+        for name, digest in frozen.inputs(task).items():
+            run.require(re.fullmatch("[0-9a-f]{64}", digest), f"bad input digest {name}")
+            if not source_only:
+                run.require(Path(name).is_file(), f"missing frozen input {name}")
     if source_only:
         return errors
     book.evidence.check_disk(text)
@@ -169,10 +182,10 @@ def check(text, states=None, source_only=False, staged=False, preparing=False):
                 errors.append(f"[implementation] unpinned active job {jid}")
         submissions = dict(line.split("|", 1) for line in output(
             "sacct", "-X", "-j", ",".join(jobs.values()), "-nP", "-o", "JobID,SubmitLine%2000").splitlines() if "|" in line)
-    pins = {run: run.fingerprint(), panel: panel.fingerprint()}
+    pins = {run: run.fingerprint(), panel: panel.fingerprint(), frozen: frozen.fingerprint()}
     for status, jid, task in rows:
-        extra = task in panel.TASKS
-        module = panel if extra else run
+        extra = task in panel.TASKS or task in frozen.TASKS
+        module = frozen if task in frozen.TASKS else panel if extra else run
         sha = pins[module]
         d = module.directory(task)
         try:
@@ -181,7 +194,7 @@ def check(text, states=None, source_only=False, staged=False, preparing=False):
             parent = None if extra else jobs.get(run.predecessor(task))
             if status != "COMPLETED":
                 actual, limit, gres, part, qos, account, dep, reason = live[jid]
-                gpu, hours = ("a100", panel.hours(task)) if extra else run.resources(task)
+                gpu, hours = ("a100", panel.hours(task)) if module is panel else module.resources(task)
                 run.require((actual, limit.lstrip("0"), part, qos, account) == (status, f"{hours}:00:00", "full", "normal", "allaccess")
                             and f"gpu:{gpu}:1" in gres, f"wrong live settings {live[jid]}")
                 run.require("DependencyNeverSatisfied" not in reason and "afterany" not in dep, "invalid dependency")
@@ -197,7 +210,8 @@ def check(text, states=None, source_only=False, staged=False, preparing=False):
             if status != "PENDING":
                 log = next(Path("logs").glob(f"*_{jid}.out")).read_text()
                 run.require(f"IMPLEMENTATION {task} {sha}" in log, f"missing start fingerprint for {jid}")
-                run.require("gpu=" in log and f"dtype=BF16 job={jid}" in log, "wrong device banner")
+                dtype = "FP16" if task == frozen.PROBE else "BF16"
+                run.require("gpu=" in log and f"dtype={dtype} job={jid}" in log, "wrong device banner")
                 if status == "COMPLETED":
                     verify_files(d, task, jid, sha, log)
         except (ValueError, KeyError, OSError, StopIteration, subprocess.SubprocessError) as exc:
@@ -262,3 +276,21 @@ def check_headlines(text, outputs=Path("outputs")):
                                zip(pair.groups(), (statistics.mean(acc), statistics.stdev(acc)))):
                 errors.append(f"[headline] {task} {label} disagrees with {acc}")
     return errors
+
+
+def citation_blockers(text):
+    jobs = book.read_register(text)
+    pending = sum(state != "COMPLETED" for state, _ in jobs.values())
+    reviews = run.read(Path("configs/reviewed_answers.json"))
+    expected = {(split + "/" + fam) for task in panel.PANELS for fam in panel.families(task)
+                for split in panel.splits(task, fam)}
+    reasons = []
+    if pending:
+        reasons.append(f"{pending} registered jobs unfinished")
+    if expected - reviews.keys():
+        reasons.append(f"{len(expected - reviews.keys())} unreviewed three-seed answer cells")
+    if "[ARTIFACT]" in book.evidence.section(text) or "[PARTIAL]" in text:
+        reasons.append("historical tables still lack full execution evidence")
+    if "BLOCKED" in text:
+        reasons.append("blocked gates or shortcut failures remain")
+    return ["[citation] " + reason for reason in reasons]

@@ -709,6 +709,7 @@ def main(argv: List[str] | None = None) -> int:
     ap.add_argument("--staged", action="store_true", help="Read staged git index copy of --log")
     ap.add_argument("--require-local-outputs", action="store_true", help="Fail if any outputs/* file is absent locally")
     ap.add_argument("--require-local-logs", action="store_true", help="Fail if any referenced JobID lacks logs/*<jid>*.out")
+    ap.add_argument("--require-current", action="store_true", help="Fail on incomplete review or historical-only evidence")
     ap.add_argument("--prepare-panel", action="store_true", help="Preflight before panel IDs exist, never for certification")
     ap.add_argument("--pre-run", action="store_true", help="Run pre-submission checks (recursive LF, sbatch safety)")
     ap.add_argument("--sbatch", nargs="*", default=None, help="Specific .sbatch file(s) to check strictly (implies --pre-run sbatch checks)")
@@ -797,6 +798,8 @@ def main(argv: List[str] | None = None) -> int:
             sacct_status = "error"
 
     anon_hits: List[str] = []
+    if args.require_current and (not production or args.source_only or not args.check_sacct or args.prepare_panel):
+        errors.append("[citation] requires full production evidence and --check-sacct")
     if production:
         if not __package__:
             sys.path.insert(0, str(repo_root))
@@ -806,6 +809,11 @@ def main(argv: List[str] | None = None) -> int:
             import verify_current
         try:
             errors.extend(verify_current.check(text, states, args.source_only, args.staged, args.prepare_panel))
+            blockers = verify_current.citation_blockers(text) if not args.prepare_panel else []
+            if args.require_current:
+                errors.extend(blockers)
+            for blocker in blockers:
+                print(blocker)
             print("[scope] Recorded tables are historical. PASS does not certify their training revisions.")
             print("[implementation] production sources and cohort checked" +
                   (" (source only, execution unverified)" if states is None else " against Slurm"))

@@ -27,7 +27,7 @@ def test_corruption_and_disappearing_tasks():
     jobs = plan()
     text = document(jobs)
     valid, _ = book.check_document(text)
-    assert valid == jobs
+    assert valid == {**jobs, **{t: ("PENDING", j) for t, j in book.frozen.registration().items()}}
     for bad in (text.replace("1300000", "1300001", 1), text.replace("PENDING", "RUNNING", 1),
                 text.replace("CoT SFT", "Alternate", 1), text.replace("panel/", "current/", 1),
                 text.replace(panel.fingerprint(), "f" * 64), text.replace("CODI v2", "CODI v1", 1)):
