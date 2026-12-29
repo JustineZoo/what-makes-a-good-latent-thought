@@ -2,7 +2,7 @@
 
 ## Claim Ledger
 
-**Queue snapshot.** The December 29 offline reviews left the December 28 job snapshot unchanged. See [probe checks](#probe-width-comparison) and [M3 headers](#m3-checkpoint-headers). Refresh the scheduler register before relying on job states.
+**Queue snapshot.** The December 29 offline reviews left the December 28 job snapshot unchanged. See [probe checks](#probe-width-comparison), [M3 headers](#m3-checkpoint-headers) and [training budgets](#m3-training-budgets). Refresh the scheduler register before relying on job states.
 
 **No M3 answer has completed the three-seed bs=1 execution review.**
 
@@ -49,9 +49,22 @@ The [offline checks](docs/codi_protocol.md#offline-evidence-review) use the [rec
 
 ### M3 checkpoint headers
 
-[VERIFIED — METADATA ONLY] The [header check](scripts/check_replay_metadata.py) found both LoRA matrices for all seven target projections in all 16 layers of each of the 42 non-CODI [replay inputs](configs/replay_metadata.json). The configurations specify rank 128 and alpha 32. The 12 CoT and No-CoT adapters expose saved shapes and configuration. Their training budgets and seeds cannot be established from these headers.
+[VERIFIED — METADATA ONLY] The [header check](scripts/check_replay_metadata.py) found both LoRA matrices for all seven target projections in all 16 layers of each of the 42 non-CODI [replay inputs](configs/replay_metadata.json). The configurations specify rank 128 and alpha 32. The 12 CoT and No-CoT adapters expose saved shapes and configuration. See the [training records](#m3-training-budgets) for their budgets and seeds.
 
-All 30 other configurations match their seed and output path, effective batch 256 and LR 0.0001. GSM8K specifies ten epochs, microbatch 4 and evaluation batch 32. ProntoQA specifies 15 epochs, microbatch 2 and evaluation batch 16. GSM8K Token-MTP seed 0 lacks the dataset field. The [replay loader](scripts/replay_panel.py#L140-L145) requires its specific full-file hash. The nine codec links match their pinned validation gate files. This inspection covers saved metadata only. Full weight integrity, actual updates, splits and historical execution still need independent checks.
+All 30 other configurations match their seed and output path, effective batch 256 and LR 0.0001. GSM8K specifies ten epochs, microbatch 4 and evaluation batch 32. ProntoQA specifies 15 epochs, microbatch 2 and evaluation batch 16. GSM8K Token-MTP seed 0 lacks the dataset field. The [replay loader](scripts/replay_panel.py#L140-L145) requires its specific full-file hash. The nine codec links match their pinned validation gate files. This inspection covers saved metadata only. Full weight integrity, split identity and historical code still need independent checks.
+
+### M3 training budgets
+
+[VERIFIED — METADATA ONLY] All 42 non-CODI runs selected for replay from Tables 7–8 reached their scheduled epochs. The [per-seed record](configs/m3_budgets.json) links 93 training slices to `outputs/<run>/resume_latest.pt`. All 9,750 saved Adam step counters agree within each run. **Describe the comparison as matched epochs within each dataset.**
+
+- **GSM8K** reached 10 epochs and 15,070 nominal updates per run. In 17 of 21 runs, Adam recorded 1–4 fewer steps.
+- **ProntoQA v2** reached 15 epochs and 540 nominal updates per run. In 6 of 21 runs, Adam recorded 1–3 fewer steps.
+
+The logs and `metrics.json` identify seeds 0–2 for all 12 CoT and No-CoT runs. They used FP16, microbatch 4 and effective batch 256. Both GSM8K seed 0 files lack a dataset field. Their launch banners and split counts support the assignment.
+
+Four slices reached a time limit. The next slices restored earlier epoch boundaries. The counts exclude discarded work. Eight saved summaries differ from the training output. Their GSM8K, SVAMP, GSM-Hard and MultiArith answer percentages match later evaluations 1106480, 1109078 and 1109079 at printed precision. This check does not validate timing, trace metrics or subsequent regrades.
+
+[UNVERIFIED] Equal optimizer steps and equal token exposure cannot be claimed. The [counter check](docs/codi_protocol.md#m3-training-budgets) cannot identify the cause of each gap, establish historical code identity or confirm scheduler exit status. No answer or timing result changes status.
 
 ### Probe width comparison
 
@@ -620,6 +633,8 @@ Saved panel review SHA-256 `b1a0e60465fa4af2bc4b4fce197ed99b75bb816265a5cd1bda9a
 
 M3 metadata review SHA-256 `b8f6a94e2887fe64e51554fd7669544f6aac7b47d9d376b4b20ce05c6fd7bf3d`
 
+M3 budget review SHA-256 `f2246ff1c225318546647b648e1d6c80c1e70ec7198025c340a3fd9f3adcf769`
+
 Probe evidence SHA-256 `0f62b5ca4ab7fce4b8536d952a7232a80b05ad259542540458e52071d14686e5`
 
 Historical evidence SHA-256 `7edaa272d90cde8d0e332fd3f6ae1af360be16b3ef23c9a677c0158ba3452974`
@@ -703,6 +718,7 @@ The ten epoch allocations for each seed form a single training run. Each subsequ
 
 ## Recent Changelog
 
+- 2026-12-29. Reconciled [M3 training budgets](#m3-training-budgets) and traced revised answer summaries to their evaluation logs. The December 28 queue snapshot remains historical.
 - 2026-12-29. Inspected [M3 headers](#m3-checkpoint-headers), replayed [reconstruction at both widths](#probe-width-comparison) and reconciled EOS score logs offline.
 - 2026-12-29. Checked [GSM-Symbolic and Table 8e](#saved-panel-verification) offline. Queue labels retain the December 28 snapshot. No execution promotions.
 - 2026-12-28. Added [offline file and padding checks](#offline-evidence-review). No scheduler refresh or execution promotions.

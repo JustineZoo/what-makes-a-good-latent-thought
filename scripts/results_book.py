@@ -14,6 +14,7 @@ else:
 from scripts import review_metrics as metrics, historical_review as historical
 from scripts import check_saved_panels as saved_panels
 from scripts import check_probe_evidence as probes, check_replay_metadata as metadata
+from scripts import check_m3_budgets as budgets
 from scripts import frozen_eval as frozen, check_synthetic as synthetic, result_status as review
 
 CURRENT = tuple(t for t in run.TASKS if t != "timing")
@@ -165,15 +166,48 @@ def metadata_ledger():
             "[VERIFIED — METADATA ONLY] The [header check](scripts/check_replay_metadata.py) found both LoRA "
             "matrices for all seven target projections in all 16 layers of each of the 42 non-CODI "
             "[replay inputs](configs/replay_metadata.json). The configurations specify rank 128 and alpha 32. "
-            "The 12 CoT and No-CoT adapters expose saved shapes and configuration. Their training budgets "
-            "and seeds cannot be established from these headers.", "",
+            "The 12 CoT and No-CoT adapters expose saved shapes and configuration. See the "
+            "[training records](#m3-training-budgets) for their budgets and seeds.", "",
             "All 30 other configurations match their seed and output path, effective batch 256 and LR 0.0001. "
             "GSM8K specifies ten epochs, microbatch 4 and evaluation batch 32. ProntoQA specifies 15 epochs, "
             "microbatch 2 and evaluation batch 16. GSM8K Token-MTP seed 0 lacks the dataset field. "
             "The [replay loader](scripts/replay_panel.py#L140-L145) requires its specific full-file hash. "
             "The nine codec links match their pinned validation gate files. This inspection covers saved "
-            "metadata only. Full weight integrity, actual updates, splits and historical execution still need "
-            "independent checks.", ""]
+            "metadata only. Full weight integrity, split identity and historical code still need independent checks.", ""]
+
+
+def budget_ledger():
+    data = run.read(budgets.RECORD)
+    run.require(data["source"] == budgets.source(), "stale M3 budget check")
+    # Bind the reviewed counts and rescore attribution even during source-only regeneration.
+    run.require(run.sha_file(budgets.RECORD) == "f2246ff1c225318546647b648e1d6c80c1e70ec7198025c340a3fd9f3adcf769",
+                "M3 budget evidence needs review")
+    counts = data["counters"]
+    names = {directory.name for _, _, directory, _ in budgets.paths()}
+    run.require(names == counts.keys() == data["chains"].keys(), "incomplete M3 budget review")
+    rows = []
+    for task, label, epochs, nominal in (("gsm8k", "GSM8K", 10, 15070), ("prontoqa", "ProntoQA v2", 15, 540)):
+        gaps = [nominal - counts[d.name]["adam"] for t, _, d, _ in budgets.paths() if t.startswith(task)]
+        short = [g for g in gaps if g > 0]
+        rows.append(f"- **{label}** reached {epochs} epochs and {nominal:,} nominal updates per run. "
+                    f"In {len(short)} of {len(gaps)} runs, Adam recorded {min(short)}–{max(short)} fewer steps.")
+    return ["### M3 training budgets", "",
+            "[VERIFIED — METADATA ONLY] All 42 non-CODI runs selected for replay from Tables 7–8 reached their scheduled "
+            "epochs. The [per-seed record](configs/m3_budgets.json) links 93 training slices to "
+            "`outputs/<run>/resume_latest.pt`. All 9,750 saved Adam step counters agree within each run. "
+            "**Describe the comparison as matched epochs within each dataset.**", "", *rows, "",
+            "The logs and `metrics.json` identify seeds 0–2 for all 12 CoT and No-CoT runs. "
+            "They used FP16, microbatch 4 and effective batch 256. Both GSM8K seed 0 files lack a "
+            "dataset field. Their launch banners and split counts support the assignment.", "",
+            "Four slices reached a time limit. The next slices restored earlier epoch boundaries. "
+            "The counts exclude discarded work. Eight saved summaries differ from the training output. "
+            "Their GSM8K, SVAMP, GSM-Hard and MultiArith answer percentages match later evaluations "
+            "1106480, 1109078 and 1109079 at printed precision. "
+            "This check does not validate timing, trace metrics or subsequent regrades.", "",
+            "[UNVERIFIED] Equal optimizer steps and equal token exposure cannot be claimed. The "
+            "[counter check](docs/codi_protocol.md#m3-training-budgets) cannot identify the cause of "
+            "each gap, establish historical code identity or confirm scheduler exit status. "
+            "No answer or timing result changes status.", ""]
 
 
 def probe_ledger():
@@ -294,7 +328,8 @@ def render(jobs, diagnostics, *, document=None):
         "# Results Log", "",
         "## Claim Ledger", "",
         "**Queue snapshot.** The December 29 offline reviews left the December 28 job snapshot unchanged. "
-        "See [probe checks](#probe-width-comparison) and [M3 headers](#m3-checkpoint-headers). "
+        "See [probe checks](#probe-width-comparison), [M3 headers](#m3-checkpoint-headers) "
+        "and [training budgets](#m3-training-budgets). "
         "Refresh the scheduler register before relying on job states.", "",
         *claims, *metrics.ledger(decisions),
         "The [review register](configs/reviewed_metrics.json) separates CPU checks, pilot results and "
@@ -329,6 +364,7 @@ def render(jobs, diagnostics, *, document=None):
         "Other slices remain [archived](results_log_archive.md#pre-certification-snapshot-1624a13) and unverified. |", "",
         *offline_ledger(),
         *metadata_ledger(),
+        *budget_ledger(),
         *probe_ledger(),
         *panel_ledger(),
         *historical.controls(decisions["cpu"]), *historical.ledger(groups),
@@ -405,6 +441,7 @@ def render(jobs, diagnostics, *, document=None):
         "","Offline review SHA-256 `" + run.sha_file(Path("configs/offline_review.json")) + "`",
         "", "Saved panel review SHA-256 `" + run.sha_file(saved_panels.RECORD) + "`",
         "", "M3 metadata review SHA-256 `" + run.sha_file(metadata.RECORD) + "`",
+        "", "M3 budget review SHA-256 `" + run.sha_file(budgets.RECORD) + "`",
         "", "Probe evidence SHA-256 `" + run.sha_file(probes.RECORD) + "`",
         "","Historical evidence SHA-256 `" + run.sha_file(historical.REVIEWS) + "`",
         "","Answer decisions SHA-256 `" + run.sha_file(metrics.ANSWERS) + "`",
@@ -446,6 +483,8 @@ def render(jobs, diagnostics, *, document=None):
         "- Treat figures, previously distributed reports, drafts and public summaries as historical until "
         "regenerated from approved cells. External checkpoints and anonymous packaging await release review.",
         "", "## Recent Changelog", "",
+        "- 2026-12-29. Reconciled [M3 training budgets](#m3-training-budgets) and traced revised "
+        "answer summaries to their evaluation logs. The December 28 queue snapshot remains historical.",
         "- 2026-12-29. Inspected [M3 headers](#m3-checkpoint-headers), replayed "
         "[reconstruction at both widths](#probe-width-comparison) and reconciled EOS score logs offline.",
         "- 2026-12-29. Checked [GSM-Symbolic and Table 8e](#saved-panel-verification) offline. "
