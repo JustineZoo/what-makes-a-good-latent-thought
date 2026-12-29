@@ -13,6 +13,17 @@ BLOCKED = "[BLOCKED]"
 QUEUED = "[REPLACEMENT QUEUED]"
 RUNNING = "[VERIFICATION IN PROGRESS]"
 COLUMN = "Review status and scope"
+# The historical extractor is pinned to the original measurement block. These
+# display corrections round-trip like the generated status column below.
+PANEL_NOTES = (
+    ("GSM-Symbolic has cross-file order checks only. The intervention files in Table 8e allow "
+     "gold-order and baseline checks only.",
+     "The [saved panel verification](#saved-panel-verification) checks GSM-Symbolic against the cached split "
+     "and links Table 8e interventions to question hashes through the separate baselines."),
+    ("Jobs 1145187, 1148980 and 1150940 [ARTIFACT].",
+     "Variance jobs 1145187, 1148980 and 1150940 [ARTIFACT]. "
+     "See [cache and intervention provenance](#saved-panel-verification)."),
+)
 PROBE_RECORD = Path("configs/unified_replay.json")
 PROBE_METRICS = ("reconstruction_ceiling_lower_bound", "teacher_forced", "free_running")
 
@@ -156,7 +167,7 @@ def row_status(jobs, heading, header, cells, decisions=None):
             status = scoped(jobs, decisions, family, {"answer", "length"}, tasks, scope, split)
             status += "<br>" + scoped(jobs, decisions, family, {"timing"}, ["timing-" + ds], "timing and KV", ds)
             if not logic:
-                status += f"<br>{UNSCHEDULED} GSM-Symbolic"
+                status += f"<br>{UNSCHEDULED} GSM-Symbolic execution · [grades checked](#saved-panel-verification)"
             return status
         run.require(label in evidence.EXTRA, f"unmapped run {label}")
     if first == "System":
@@ -171,8 +182,13 @@ def row_status(jobs, heading, header, cells, decisions=None):
         return f"{UNSCHEDULED} " + ("configured targets only" if first == "Phase" else "recount matched")
     if "recounts" in cpu:
         if first == "Split" and second == "Files":
+            if label == "symbolic":
+                return f"{UNSCHEDULED} execution · [inputs and grades checked](#saved-panel-verification)"
             return f"{UNSCHEDULED} execution · decisions recounted"
-        if heading.startswith(("### 8c.", "### 8d.", "### 8e.", "### 8f.")):
+        if heading.startswith("### 8e."):
+            what = "tensor shares" if second == "n by seed" else "paired grades"
+            return f"{UNSCHEDULED} execution · [{what} checked](#saved-panel-verification)"
+        if heading.startswith(("### 8c.", "### 8d.", "### 8f.")):
             return f"{UNSCHEDULED} diagnostic · [scope of recount](#claim-ledger)"
     if first == "Split" and second == "Files":
         return f"{UNSCHEDULED} rescoring only"
@@ -191,6 +207,8 @@ def annotate(text, jobs, decisions=None):
             heading = line.strip()
         if not line.startswith("| "):
             header = None
+            for previous, current in PANEL_NOTES:
+                line = line.replace(previous, current)
             if line.startswith(("**prontoqa_v2**", "**prosqa**")):
                 line = (BLOCKED if line.startswith("**prosqa") else UNSCHEDULED) + " " + line
             result.append(line)
@@ -223,6 +241,8 @@ def raw_document(text=None):
     for line in block.splitlines(keepends=True):
         if not line.startswith("| "):
             labeled = False
+            for previous, current in PANEL_NOTES:
+                line = line.replace(current, previous)
             line = re.sub(r"^\[(?:BLOCKED|UNVERIFIED — UNSCHEDULED)\] (?=\*\*(?:prosqa|prontoqa_v2)\*\*)", "", line)
         else:
             labeled = labeled or f" | {COLUMN} | " in line

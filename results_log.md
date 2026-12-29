@@ -2,6 +2,8 @@
 
 ## Claim Ledger
 
+**Queue dates matter.** The December 29 offline review left the December 28 job snapshot unchanged. See [additional checks on GSM-Symbolic and Table 8e](#saved-panel-verification). Refresh the scheduler register before relying on job states.
+
 **No M3 answer has completed the three-seed bs=1 execution review.**
 
 **[VERIFIED — CURRENT] GSM8K-Aug nonempty step counts.** CPU recount, job 1164501 ([evidence](configs/reviewed_metrics.json), `outputs/verification_20261228_1919/track_a/outputs/track_a_data_audit.json`). The verifier counts nonblank steps over all rows in the offline split, retaining duplicates and zero-step rows. The training prefix overlaps the training split. This covers counts only. Counts do not establish token identity or trained LoRA targets.
@@ -44,6 +46,16 @@ The [offline checks](docs/codi_protocol.md#offline-evidence-review) use the [rec
 - [VERIFIED — DATA CHECK ONLY] Local train, validation and test questions were disjoint within each logic dataset. The strongest tested prompt heuristic scored 52.375% on ProntoQA v2 (n=800) and 66.20% on ProsQA (n=500). ProsQA remains blocked. Passing the tested heuristics cannot exclude other shortcuts.
 
 **[BLOCKED] Table 1 padding sensitivity.** On the same first eight nonempty GSM8K test traces at each of four compression factors, changing only padded width at bs=1 changed the decoded prefix in 6/32 comparisons and the step score in 3/32. Trimming the output left the same score differences. Padded single-example token IDs matched the corresponding bs=8 batch in every case. The CPU diagnostic uses frozen tied embeddings, FP16 input compression and FP32 decoding. It tests reconstruction only. It cannot explain the full replay gap or measure teacher-forced or free-running performance.
+
+### Saved panel verification
+
+[POST-PLAN EXTENSION] [VERIFIED — CALCULATION ONLY] The [offline check](scripts/check_saved_panels.py) links the [per-seed producers](configs/saved_panels.json) to the saved files. Original code, weight identity, scheduler exit status and current execution remain unverified.
+
+**Table 8, GSM-Symbolic.** All 105,000 predictions across seven models and three seeds match the question and gold order in `outputs/v100_audit_20261226/data_cache/gsm_symbolic/main/test.jsonl`. Zero-based rows 108 and 119 repeat a question with the same gold. Both count in the 5,000 rows per run (100 templates × 50 instances). The current grader parsed 104,241 answers versus 104,568 originally. No correctness decisions changed. Template, instance and training-seed means and both SD conventions match the saved summaries. This covers the V100 FP16 batch-32 scores only. It excludes in-distribution comparisons and upstream revision identity.
+
+**Table 8e, redundancy.** The 14,871 baseline question hashes match normalized test inputs. Intervention files link by index, gold and baseline prediction and lack independent question hashes. Recomputing time, instance and residual variance from 4,212 six-slot trajectories reproduced all 45 shares across 15 caches. Counts repeat questions across models and seeds. These baselines are separate from Table 8. ProsQA reasoning claims remain [BLOCKED].
+
+**Cache reuse.** Seed 0 caches came from 1145143 and 1145144. The intervention files span 1145198, 1145280 and 1145559. Seeds 1 and 2 reuse caches saved by 1145621 and 1145622 before smoke failures on GSM8K CODI and ProsQA CoLaR + CA respectively. Logs for 1148980 and 1150940 show cache skips followed by passing smoke checks for the included models. CODI is excluded.
 
 ### BBH control comparisons
 
@@ -141,13 +153,13 @@ The [per-file record](configs/recorded_predictions.json) gives hashes, previous 
 | multiarith | [UNVERIFIED — UNSCHEDULED] execution · decisions recounted | 6 | 1,080 | 0 | — | — |
 | prosqa_intervention | [BLOCKED] shortcut failure | 48 | 24,000 | 0 | — | — |
 | svamp | [UNVERIFIED — UNSCHEDULED] execution · decisions recounted | 6 | 1,800 | 0 | — | — |
-| symbolic | [UNVERIFIED — UNSCHEDULED] execution · decisions recounted | 21 | 105,000 | 0 | 18 | -327 |
+| symbolic | [UNVERIFIED — UNSCHEDULED] execution · [inputs and grades checked](#saved-panel-verification) | 21 | 105,000 | 0 | 18 | -327 |
 | test | [UNVERIFIED — UNSCHEDULED] execution · decisions recounted | 6 | 7,914 | 0 | — | — |
 | validation | [UNVERIFIED — UNSCHEDULED] execution · decisions recounted | 6 | 3,000 | 0 | — | — |
 
 GSM-Hard uses exact Decimal equality. The optional causal_q s0 prediction at index 461 contains malformed grouping. The current parser gives 152/1,319 correct and 1,242 parsed. The previous values are archived. Other answer panels use the task grader. Only CoT and No-CoT have full saved validation, test, SVAMP and MultiArith checks here.
 
-Offline question and gold order agree for those four splits and GSM-Hard. GSM-Symbolic has cross-file order checks only. The intervention files in Table 8e allow gold-order and baseline checks only. Their math parser uses the redundancy script’s numeric extraction and rounding convention, including rejection of malformed final markers. ProsQA uses normalized text matching. A dash indicates no parse-count comparison.
+Offline question and gold order agree for those four splits and GSM-Hard. The [saved panel verification](#saved-panel-verification) checks GSM-Symbolic against the cached split and links Table 8e interventions to question hashes through the separate baselines. Their math parser uses the redundancy script’s numeric extraction and rounding convention, including rejection of malformed final markers. ProsQA uses normalized text matching. A dash indicates no parse-count comparison.
 
 The [replacement register](#active-replacements) covers only the listed measures. A replay checks frozen weights. It cannot recover the historical training code. See the [archived tables and original notes](results_log_archive.md#pre-certification-snapshot-1624a13) for other slices, superseded numbers and prior interpretations. They remain outside current claims.
 
@@ -380,13 +392,13 @@ A fresh offline CPU recount matched the complete JSON in `outputs/verification_2
 
 | Run prefix | Review status and scope | Test answer (seed order) | #L | SVAMP | GSM-Hard | Hard parsed | MultiArith | GSM-Symbolic¹ | ms/ex | KV KB |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| `m3_cot_10ep` [ARTIFACT] · [replay](#active-replacements) | test, OOD and parse counts [REPLACEMENT QUEUED] 1163740, 1163741, 1163742<br>timing and KV [REPLACEMENT QUEUED] 1163746<br>[UNVERIFIED — UNSCHEDULED] GSM-Symbolic<br>[Saved grades only](#grading-saved-answers) | 56.79 ± 0.95% (56.86, 55.80, 57.70) | — | 63.11 ± 2.17% | 14.35 ± 0.09% [PARTIAL] | 1318/1316/1316 | 98.15 ± 1.79% | 45.77 ± 2.33% | 695.77 ± 10.72 | 2987.52 ± 13.47 |
-| `m3_nocot_10ep` [PARTIAL] · [replay](#active-replacements) | test, OOD and parse counts [REPLACEMENT QUEUED] 1163023, 1163740, 1163741, 1163742<br>timing and KV [REPLACEMENT QUEUED] 1163746<br>[UNVERIFIED — UNSCHEDULED] GSM-Symbolic<br>[Saved grades only](#grading-saved-answers) | 28.05 ± 0.27% (27.98, 27.82, 28.35) | — | 43.44 ± 1.35% | 6.37 ± 0.67% [PARTIAL] | 1310/1310/1314 | 57.59 ± 2.25% | 12.70 ± 0.46% | 102.80 ± 1.80 | 2176.21 ± 2.06 |
-| `m3_mtp_c5_10ep` [ARTIFACT] · [replay](#active-replacements) | test, OOD and parse counts and #L [REPLACEMENT QUEUED] 1163740, 1163741, 1163742<br>timing and KV [REPLACEMENT QUEUED] 1163746<br>[UNVERIFIED — UNSCHEDULED] GSM-Symbolic | 40.66 ± 0.80% (40.79, 39.80, 41.39) | 5.68 ± 0.06 | 56.56 ± 1.84% | 9.45 ± 0.56% [PARTIAL] | 1304/1298/1306 | 93.33 ± 2.55% | 27.56 ± 0.61% | 245.06 ± 3.56 | 3226.40 ± 9.31 |
-| `m3_colar7_10ep` [ARTIFACT] · [replay](#active-replacements) | test, OOD and parse counts and #L [REPLACEMENT QUEUED] 1163023, 1163740, 1163741, 1163742<br>timing and KV [REPLACEMENT QUEUED] 1163746<br>[UNVERIFIED — UNSCHEDULED] GSM-Symbolic | 33.74 ± 0.50% (34.27, 33.66, 33.28) | 5.75 ± 0.23 | 51.44 ± 0.51% | 7.73 ± 0.27% [PARTIAL] | 1214/1282/1195 | 86.67 ± 3.09% | 17.27 ± 1.05% | 256.91 ± 4.15 | 2602.56 ± 4.56 |
-| `m3_colar_ca_b12_4_10ep` [ARTIFACT] · [replay](#active-replacements) | test, OOD and parse counts and #L [REPLACEMENT QUEUED] 1163740, 1163741, 1163742<br>timing and KV [REPLACEMENT QUEUED] 1163746<br>[UNVERIFIED — UNSCHEDULED] GSM-Symbolic | 39.93 ± 0.31% (40.26, 39.65, 39.88) | 6.32 ± 0.05 | 54.56 ± 1.64% | 8.90 ± 0.29% [PARTIAL] | 1193/1224/1180 | 94.26 ± 2.63% | 24.87 ± 0.76% | 256.67 ± 3.33 | 2621.12 ± 2.96 |
-| `m3_colar7_c4_10ep` [ARTIFACT] · [replay](#active-replacements) | test, OOD and parse counts and #L [REPLACEMENT QUEUED] 1163740, 1163741, 1163742<br>timing and KV [REPLACEMENT QUEUED] 1163746<br>[UNVERIFIED — UNSCHEDULED] GSM-Symbolic | 35.10 ± 0.72% (34.27, 35.56, 35.48) | 6.77 ± 0.06 | 53.00 ± 2.85% | 8.29 ± 0.23% [PARTIAL] | 1125/1132/1196 | 94.81 ± 1.79% | 21.63 ± 1.35% | 271.69 ± 6.02 | 2638.40 ± 4.90 |
-| `m3_route_b_10ep` [ARTIFACT] · [replay](#active-replacements) | test, OOD and parse counts and #L [REPLACEMENT QUEUED] 1163023, 1163740, 1163741, 1163742<br>timing and KV [REPLACEMENT QUEUED] 1163746<br>[UNVERIFIED — UNSCHEDULED] GSM-Symbolic | 42.00 ± 0.77% (41.85, 41.32, 42.84) | 6.48 ± 0.03 | 55.89 ± 3.60% | 9.63 ± 0.39% [PARTIAL] | 1315/1304/1307 | 97.04 ± 0.85% | 27.65 ± 0.80% | 267.42 ± 1.82 | 2626.72 ± 2.26 |
+| `m3_cot_10ep` [ARTIFACT] · [replay](#active-replacements) | test, OOD and parse counts [REPLACEMENT QUEUED] 1163740, 1163741, 1163742<br>timing and KV [REPLACEMENT QUEUED] 1163746<br>[UNVERIFIED — UNSCHEDULED] GSM-Symbolic execution · [grades checked](#saved-panel-verification)<br>[Saved grades only](#grading-saved-answers) | 56.79 ± 0.95% (56.86, 55.80, 57.70) | — | 63.11 ± 2.17% | 14.35 ± 0.09% [PARTIAL] | 1318/1316/1316 | 98.15 ± 1.79% | 45.77 ± 2.33% | 695.77 ± 10.72 | 2987.52 ± 13.47 |
+| `m3_nocot_10ep` [PARTIAL] · [replay](#active-replacements) | test, OOD and parse counts [REPLACEMENT QUEUED] 1163023, 1163740, 1163741, 1163742<br>timing and KV [REPLACEMENT QUEUED] 1163746<br>[UNVERIFIED — UNSCHEDULED] GSM-Symbolic execution · [grades checked](#saved-panel-verification)<br>[Saved grades only](#grading-saved-answers) | 28.05 ± 0.27% (27.98, 27.82, 28.35) | — | 43.44 ± 1.35% | 6.37 ± 0.67% [PARTIAL] | 1310/1310/1314 | 57.59 ± 2.25% | 12.70 ± 0.46% | 102.80 ± 1.80 | 2176.21 ± 2.06 |
+| `m3_mtp_c5_10ep` [ARTIFACT] · [replay](#active-replacements) | test, OOD and parse counts and #L [REPLACEMENT QUEUED] 1163740, 1163741, 1163742<br>timing and KV [REPLACEMENT QUEUED] 1163746<br>[UNVERIFIED — UNSCHEDULED] GSM-Symbolic execution · [grades checked](#saved-panel-verification) | 40.66 ± 0.80% (40.79, 39.80, 41.39) | 5.68 ± 0.06 | 56.56 ± 1.84% | 9.45 ± 0.56% [PARTIAL] | 1304/1298/1306 | 93.33 ± 2.55% | 27.56 ± 0.61% | 245.06 ± 3.56 | 3226.40 ± 9.31 |
+| `m3_colar7_10ep` [ARTIFACT] · [replay](#active-replacements) | test, OOD and parse counts and #L [REPLACEMENT QUEUED] 1163023, 1163740, 1163741, 1163742<br>timing and KV [REPLACEMENT QUEUED] 1163746<br>[UNVERIFIED — UNSCHEDULED] GSM-Symbolic execution · [grades checked](#saved-panel-verification) | 33.74 ± 0.50% (34.27, 33.66, 33.28) | 5.75 ± 0.23 | 51.44 ± 0.51% | 7.73 ± 0.27% [PARTIAL] | 1214/1282/1195 | 86.67 ± 3.09% | 17.27 ± 1.05% | 256.91 ± 4.15 | 2602.56 ± 4.56 |
+| `m3_colar_ca_b12_4_10ep` [ARTIFACT] · [replay](#active-replacements) | test, OOD and parse counts and #L [REPLACEMENT QUEUED] 1163740, 1163741, 1163742<br>timing and KV [REPLACEMENT QUEUED] 1163746<br>[UNVERIFIED — UNSCHEDULED] GSM-Symbolic execution · [grades checked](#saved-panel-verification) | 39.93 ± 0.31% (40.26, 39.65, 39.88) | 6.32 ± 0.05 | 54.56 ± 1.64% | 8.90 ± 0.29% [PARTIAL] | 1193/1224/1180 | 94.26 ± 2.63% | 24.87 ± 0.76% | 256.67 ± 3.33 | 2621.12 ± 2.96 |
+| `m3_colar7_c4_10ep` [ARTIFACT] · [replay](#active-replacements) | test, OOD and parse counts and #L [REPLACEMENT QUEUED] 1163740, 1163741, 1163742<br>timing and KV [REPLACEMENT QUEUED] 1163746<br>[UNVERIFIED — UNSCHEDULED] GSM-Symbolic execution · [grades checked](#saved-panel-verification) | 35.10 ± 0.72% (34.27, 35.56, 35.48) | 6.77 ± 0.06 | 53.00 ± 2.85% | 8.29 ± 0.23% [PARTIAL] | 1125/1132/1196 | 94.81 ± 1.79% | 21.63 ± 1.35% | 271.69 ± 6.02 | 2638.40 ± 4.90 |
+| `m3_route_b_10ep` [ARTIFACT] · [replay](#active-replacements) | test, OOD and parse counts and #L [REPLACEMENT QUEUED] 1163023, 1163740, 1163741, 1163742<br>timing and KV [REPLACEMENT QUEUED] 1163746<br>[UNVERIFIED — UNSCHEDULED] GSM-Symbolic execution · [grades checked](#saved-panel-verification) | 42.00 ± 0.77% (41.85, 41.32, 42.84) | 6.48 ± 0.03 | 55.89 ± 3.60% | 9.63 ± 0.39% [PARTIAL] | 1315/1304/1307 | 97.04 ± 0.85% | 27.65 ± 0.80% | 267.42 ± 1.82 | 2626.72 ± 2.26 |
 
 | Run prefix | Review status and scope | Test ceiling | TF | FR | StepFull | ProbAll | Valid | Gold steps | Predicted steps |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -451,23 +463,23 @@ A fresh offline CPU recount matched the complete JSON in `outputs/verification_2
 
 ### 8e. Multi-slot redundancy [POST-PLAN EXTENSION]
 
-**Measurement** · A100 BF16 bs=1. Jobs 1145187, 1148980 and 1150940 [ARTIFACT]. Three training seeds, sample SD (ddof=1). Inputs under `outputs/causal_audit/redundancy_step2/` use var_decomp and all_slot.
+**Measurement** · A100 BF16 bs=1. Variance jobs 1145187, 1148980 and 1150940 [ARTIFACT]. See [cache and intervention provenance](#saved-panel-verification). Three training seeds, sample SD (ddof=1). Inputs under `outputs/causal_audit/redundancy_step2/` use var_decomp and all_slot.
 
 **Limits** · Variance shares use the balanced six-slot subset. Interventions use the full split (GSM8K 1,319 or ProsQA 500). The ProsQA shortcut caveat applies throughout.
 
 | Model | Review status and scope | n by seed | Time | Instance | Residual |
 | --- | --- | --- | --- | --- | --- |
-| gsm8k_route_b [ARTIFACT] | [UNVERIFIED — UNSCHEDULED] diagnostic · [scope of recount](#claim-ledger) | 419/420/382 | 16.87 ± 2.84% | 25.01 ± 0.66% | 58.11 ± 2.22% |
-| gsm8k_colar_ca [ARTIFACT] | [UNVERIFIED — UNSCHEDULED] diagnostic · [scope of recount](#claim-ledger) | 415/420/419 | 40.48 ± 1.13% | 21.94 ± 0.32% | 37.59 ± 0.81% |
-| gsm8k_colar_c5 [ARTIFACT] | [UNVERIFIED — UNSCHEDULED] diagnostic · [scope of recount](#claim-ledger) | 207/218/198 | 20.83 ± 0.63% | 24.88 ± 0.83% | 54.29 ± 0.20% |
+| gsm8k_route_b [ARTIFACT] | [UNVERIFIED — UNSCHEDULED] execution · [tensor shares checked](#saved-panel-verification) | 419/420/382 | 16.87 ± 2.84% | 25.01 ± 0.66% | 58.11 ± 2.22% |
+| gsm8k_colar_ca [ARTIFACT] | [UNVERIFIED — UNSCHEDULED] execution · [tensor shares checked](#saved-panel-verification) | 415/420/419 | 40.48 ± 1.13% | 21.94 ± 0.32% | 37.59 ± 0.81% |
+| gsm8k_colar_c5 [ARTIFACT] | [UNVERIFIED — UNSCHEDULED] execution · [tensor shares checked](#saved-panel-verification) | 207/218/198 | 20.83 ± 0.63% | 24.88 ± 0.83% | 54.29 ± 0.20% |
 | prosqa_route_b [ARTIFACT] | [BLOCKED] shortcut failure | 182/190/191 | 19.42 ± 1.81% | 16.16 ± 0.42% | 64.42 ± 1.41% |
 | prosqa_colar_ca [ARTIFACT] | [BLOCKED] shortcut failure | 193/176/182 | 37.43 ± 0.64% | 14.41 ± 0.25% | 48.16 ± 0.53% |
 
 | Model | Review status and scope | Base | Strip | Val | Val matched | Train | Train matched | Zero | Zero matched |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| gsm8k_route_b [ARTIFACT] · regraded | [UNVERIFIED — UNSCHEDULED] diagnostic · [scope of recount](#claim-ledger) | 41.80 ± 0.64% | 5.66 ± 0.12% | 1.67 ± 0.59% | 1.77 ± 0.52% | 1.42 ± 0.53% | 1.59 ± 0.27% | 2.02 ± 0.42% | 2.22 ± 0.19% |
-| gsm8k_colar_ca [ARTIFACT] · regraded | [UNVERIFIED — UNSCHEDULED] diagnostic · [scope of recount](#claim-ledger) | 40.01 ± 0.12% | 5.31 ± 0.45% | 2.12 ± 0.53% | 2.00 ± 0.73% | 1.92 ± 0.73% | 1.52 ± 0.38% | 2.12 ± 0.33% | 2.20 ± 0.53% |
-| gsm8k_colar_c5 [ARTIFACT] · regraded | [UNVERIFIED — UNSCHEDULED] diagnostic · [scope of recount](#claim-ledger) | 33.79 ± 0.82% | 5.26 ± 0.64% | 1.67 ± 0.50% | 1.87 ± 0.27% | 1.31 ± 0.09% | 1.09 ± 0.29% | 2.35 ± 0.20% | 3.03 ± 0.46% |
+| gsm8k_route_b [ARTIFACT] · regraded | [UNVERIFIED — UNSCHEDULED] execution · [paired grades checked](#saved-panel-verification) | 41.80 ± 0.64% | 5.66 ± 0.12% | 1.67 ± 0.59% | 1.77 ± 0.52% | 1.42 ± 0.53% | 1.59 ± 0.27% | 2.02 ± 0.42% | 2.22 ± 0.19% |
+| gsm8k_colar_ca [ARTIFACT] · regraded | [UNVERIFIED — UNSCHEDULED] execution · [paired grades checked](#saved-panel-verification) | 40.01 ± 0.12% | 5.31 ± 0.45% | 2.12 ± 0.53% | 2.00 ± 0.73% | 1.92 ± 0.73% | 1.52 ± 0.38% | 2.12 ± 0.33% | 2.20 ± 0.53% |
+| gsm8k_colar_c5 [ARTIFACT] · regraded | [UNVERIFIED — UNSCHEDULED] execution · [paired grades checked](#saved-panel-verification) | 33.79 ± 0.82% | 5.26 ± 0.64% | 1.67 ± 0.50% | 1.87 ± 0.27% | 1.31 ± 0.09% | 1.09 ± 0.29% | 2.35 ± 0.20% | 3.03 ± 0.46% |
 | prosqa_route_b [ARTIFACT] · regraded | [BLOCKED] shortcut failure | 96.53 ± 1.36% | 40.40 ± 15.95% | 43.93 ± 4.00% | 36.93 ± 4.73% | 39.20 ± 5.25% | 37.00 ± 6.61% | 30.73 ± 30.60% | 55.67 ± 21.77% |
 | prosqa_colar_ca [ARTIFACT] · regraded | [BLOCKED] shortcut failure | 96.00 ± 0.72% | 2.07 ± 1.62% | 25.13 ± 16.15% | 26.20 ± 13.71% | 28.40 ± 9.31% | 25.27 ± 13.49% | 1.00 ± 1.73% | 0.20 ± 0.20% |
 
@@ -581,6 +593,8 @@ Review decisions SHA-256 `da16ff1b12c8bbcae9477a1d1e2396fd7996c3e2000d501c706516
 
 Offline review SHA-256 `3e6a0f6ebfec3e7d687606e797b1d640aaaac27d718d003eec4d9889f709bd31`
 
+Saved panel review SHA-256 `b1a0e60465fa4af2bc4b4fce197ed99b75bb816265a5cd1bda9aeb886c721b8d`
+
 Historical evidence SHA-256 `7edaa272d90cde8d0e332fd3f6ae1af360be16b3ef23c9a677c0158ba3452974`
 
 Answer decisions SHA-256 `ca3d163bab055381827226140568f3bef7eaac187cebd76878e0b63e9e442356`
@@ -662,6 +676,7 @@ The ten epoch allocations for each seed form a single training run. Each subsequ
 
 ## Recent Changelog
 
+- 2026-12-29. Checked [GSM-Symbolic and Table 8e](#saved-panel-verification) offline. Queue labels retain the December 28 snapshot. No execution promotions.
 - 2026-12-28. Added [offline file and padding checks](#offline-evidence-review). No scheduler refresh or execution promotions.
 - 2026-12-28. Separated verified saved-answer calculations and BBH control differences from execution claims.
 - 2026-12-28. Added metric-specific review decisions and separated CPU recounts from training claims.

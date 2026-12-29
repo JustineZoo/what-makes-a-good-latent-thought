@@ -117,3 +117,19 @@ The score checks require integral answer counts, error totals and latent totals 
 For Table 1 the diagnostic holds weights and examples fixed. It compares an unpadded singleton, the same singleton padded to its original eight-example batch width, and the batch itself. It uses the decoder's stored tied embedding for input, with FP16 compression and FP32 decoding. It does not load the language model. The [unified evaluator](../scripts/run_unified_colar_probe.py#L70-L91) derives both query count and the free-running latent cap from gold batch width. [Positional embeddings](../dlm/eval/colar_probe.py#L53-L60) and [unmasked attention](../dlm/concept/decoder.py#L37-L47) let a change in width affect positions inside the real trace. The comparison isolates the joint effect of changing padded input and decoder width. It does not separate those two effects.
 
 Use `python -m scripts.check_probe_padding --root "$WEIGHTS" --arrow "$TEST_ARROW" --factor 2` to inspect per-example decisions. The first eight nonempty examples are a diagnostic subset. Padded and unpadded singleton step scores differed at zero-based index 3 for factor 2 and indices 0 and 1 for factor 3. Original batch size and dtype remain unconfirmed. Before using the table, resolve the intended length convention and compare all three modes on the same examples and precision with saved decoders. Keep the two historical observations separate.
+
+### Saved panels in Tables 8 and 8e
+
+Use the same CPU environment and include the original paired transcripts under `$ARTIFACTS/logs/`. Run this command from the development checkout.
+
+```bash
+python -m scripts.check_saved_panels --root "$ARTIFACTS"
+```
+
+The command regrades the [saved prediction files](../configs/recorded_predictions.json) and compares the [panel record](../configs/saved_panels.json) with the files on disk. The source check covers the implementation and recorded evidence. The disk check also requires matching file hashes. The optional `--candidate` prints a proposed record for review. It grants no approval.
+
+For GSM-Symbolic the checker matches each prediction to the ordered question and gold in the cached test split. It recomputes template, instance and seed means, population SD and sample SD. A repeated question with the same gold counts once per original row. Conflicting gold labels fail the check.
+
+For Table 8e the checker matches baseline question hashes after whitespace normalization and pairs the saved answers with the intervention baseline. It reads cached trajectories on CPU and selects exactly six slots. After subtracting the grand mean vector, it computes the mean squared norms of the slot means, example means and residuals, each divided by total centered mean squared norm. These shares describe the cached vectors. Reproducing them cannot establish how the original model generated those vectors.
+
+Each `arms` array in the record lists the jobs that printed the original scores in `arm_order`. The indicated producer can differ from the job that wrote the final summary. The checker requires one matching score line per condition. A later smoke check can reuse an earlier cache. Treat the recorded smoke failures and the missing independent intervention question hashes as limitations on reuse. Successful offline checks leave scheduler status and execution approval unchanged.

@@ -12,6 +12,7 @@ else:
     import current_runs as run, replay_panel as panel, result_evidence as evidence
 
 from scripts import review_metrics as metrics, historical_review as historical
+from scripts import check_saved_panels as saved_panels
 from scripts import frozen_eval as frozen, check_synthetic as synthetic, result_status as review
 
 CURRENT = tuple(t for t in run.TASKS if t != "timing")
@@ -149,6 +150,48 @@ def offline_ledger():
             "teacher-forced or free-running performance.", ""]
 
 
+def panel_ledger():
+    record = run.read(saved_panels.RECORD)
+    run.require(record["source"] == saved_panels.source(), "stale saved panel review")
+    sym, red = record["symbolic"], record["redundancy"]
+    run.require(sym["repeated"] == [[108, 119]] and record["arm_order"] == list(saved_panels.grade.ARMS)
+                and set(red) == {f"{g}_s{s}" for g in saved_panels.GROUPS for s in range(3)},
+                "review panel coverage and repeated questions")
+    run.require(sym["jobs"] == ["1160257", "1160258", "1160259", "1160260"]
+                and len(sym["families"]) == 7, "review symbolic producers")
+    for key, entry in red.items():
+        math_task, first = key.startswith("gsm8k_"), key.endswith("_s0")
+        cache = ("1145143" if math_task else "1145144") if first else ("1145621" if math_task else "1145622")
+        job = "1145187" if first else ("1148980" if math_task else "1150940")
+        allowed = {"1145198", "1145280", "1145559"} if first else {job}
+        run.require(entry["cache"] == cache and entry["variance"] == job and set(entry["arms"]) <= allowed
+                    and len(entry["arms"]) == len(record["arm_order"]) and entry["rows"] == (1319 if math_task else 500)
+                    and 1 < entry["six"] <= entry["rows"], f"review cache and producer attribution for {key}")
+    rows = sum(v["rows"] for v in red.values())
+    six = sum(v["six"] for v in red.values())
+    return [
+        "### Saved panel verification", "",
+        "[POST-PLAN EXTENSION] [VERIFIED — CALCULATION ONLY] The [offline check](scripts/check_saved_panels.py) "
+        "links the [per-seed producers](configs/saved_panels.json) to the saved files. "
+        "Original code, weight identity, scheduler exit status and current execution remain unverified.", "",
+        "**Table 8, GSM-Symbolic.** All 105,000 predictions across seven models and three seeds match the "
+        f"question and gold order in `{saved_panels.DATA}`. Zero-based rows 108 and 119 repeat a question "
+        "with the same gold. Both count in the 5,000 rows per run (100 templates × 50 instances). "
+        f"The current grader parsed {sym['current_parsed']:,} answers versus {sym['previous_parsed']:,} originally. "
+        "No correctness decisions changed. Template, instance and training-seed means and both SD conventions "
+        "match the saved summaries. This covers the V100 FP16 batch-32 scores only. "
+        "It excludes in-distribution comparisons and upstream revision identity.", "",
+        f"**Table 8e, redundancy.** The {rows:,} baseline question hashes match normalized test inputs. "
+        "Intervention files link by index, gold and baseline prediction and lack independent question hashes. "
+        f"Recomputing time, instance and residual variance from {six:,} six-slot trajectories reproduced "
+        f"all {3*len(red)} shares across {len(red)} caches. Counts repeat questions across models and seeds. "
+        "These baselines are separate from Table 8. ProsQA reasoning claims remain [BLOCKED].", "",
+        "**Cache reuse.** Seed 0 caches came from 1145143 and 1145144. The intervention files span "
+        "1145198, 1145280 and 1145559. Seeds 1 and 2 reuse caches saved by 1145621 and 1145622 before "
+        "smoke failures on GSM8K CODI and ProsQA CoLaR + CA respectively. Logs for 1148980 and 1150940 "
+        "show cache skips followed by passing smoke checks for the included models. CODI is excluded.", ""]
+
+
 def render(jobs, diagnostics, *, document=None):
     """Only validated/live work appears in the replacement table. Finished inputs stay in the register."""
     def tag(task):
@@ -179,6 +222,9 @@ def render(jobs, diagnostics, *, document=None):
     lines = [
         "# Results Log", "",
         "## Claim Ledger", "",
+        "**Queue dates matter.** The December 29 offline review left the December 28 job snapshot unchanged. "
+        "See [additional checks on GSM-Symbolic and Table 8e](#saved-panel-verification). "
+        "Refresh the scheduler register before relying on job states.", "",
         *claims, *metrics.ledger(decisions),
         "The [review register](configs/reviewed_metrics.json) separates CPU checks, pilot results and "
         "three-seed cohorts. [REVIEW DUE] means all producers finished and a decision is outstanding. "
@@ -211,6 +257,7 @@ def render(jobs, diagnostics, *, document=None):
         "| Tables 8a–8f | Exploratory diagnostic subsets | [POST-PLAN EXTENSION] "
         "Other slices remain [archived](results_log_archive.md#pre-certification-snapshot-1624a13) and unverified. |", "",
         *offline_ledger(),
+        *panel_ledger(),
         *historical.controls(decisions["cpu"]), *historical.ledger(groups),
         *review.probe_table(jobs),
         review.annotate("\n".join(synthetic.render()), jobs, decisions),
@@ -283,6 +330,7 @@ def render(jobs, diagnostics, *, document=None):
         "","BBH input manifest SHA-256 `" + run.sha_file(synthetic.PINS) + "`",
         "","Review decisions SHA-256 `" + run.sha_file(metrics.REVIEWS) + "`",
         "","Offline review SHA-256 `" + run.sha_file(Path("configs/offline_review.json")) + "`",
+        "", "Saved panel review SHA-256 `" + run.sha_file(saved_panels.RECORD) + "`",
         "","Historical evidence SHA-256 `" + run.sha_file(historical.REVIEWS) + "`",
         "","Answer decisions SHA-256 `" + run.sha_file(metrics.ANSWERS) + "`",
         "","Prediction review SHA-256 `" + run.sha_file(frozen.grade.RECORDS) + "`",
@@ -323,6 +371,8 @@ def render(jobs, diagnostics, *, document=None):
         "- Treat figures, previously distributed reports, drafts and public summaries as historical until "
         "regenerated from approved cells. External checkpoints and anonymous packaging await release review.",
         "", "## Recent Changelog", "",
+        "- 2026-12-29. Checked [GSM-Symbolic and Table 8e](#saved-panel-verification) offline. "
+        "Queue labels retain the December 28 snapshot. No execution promotions.",
         "- 2026-12-28. Added [offline file and padding checks](#offline-evidence-review). No scheduler refresh or execution promotions.",
         "- 2026-12-28. Separated verified saved-answer calculations and BBH control differences from execution claims.",
         "- 2026-12-28. Added metric-specific review decisions and separated CPU recounts from training claims.",

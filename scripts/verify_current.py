@@ -152,6 +152,7 @@ def check(text, states=None, source_only=False, staged=False, preparing=False):
                 run.require(Path(name).is_file(), f"missing frozen input {name}")
     if source_only:
         return errors
+    book.saved_panels.check(Path("."), records)
     from scripts import check_diagnostics
     checked = check_diagnostics.check()
     replay = book.synthetic.collect()
