@@ -27,7 +27,8 @@ def test_corruption_and_disappearing_tasks():
     jobs = plan()
     text = document(jobs)
     valid, _ = book.check_document(text)
-    assert valid == {**jobs, **{t: ("PENDING", j) for t, j in book.frozen.registration().items()}}
+    assert valid == {**jobs, **{t: ("COMPLETED" if t == "unified" else "PENDING", j)
+                                for t, j in book.frozen.registration().items()}}
     for bad in (text.replace("1300000", "1300001", 1), text.replace("PENDING", "RUNNING", 1),
                 text.replace("CoT SFT", "Alternate", 1), text.replace("panel/", "current/", 1),
                 text.replace(panel.fingerprint(), "f" * 64), text.replace("CODI v2", "CODI v1", 1)):
@@ -44,7 +45,7 @@ def test_no_automatic_promotion():
     assert "No numerical claim" in text
     assert "[COMPLETED — 1300000]" in text
     assert "COMPLETED alone" in text
-    assert book.evidence.snapshot() in text
+    assert book.evidence.snapshot(book.review.raw_document()) in book.review.raw_document(text)
 
 
 def test_cap_and_input_coverage():

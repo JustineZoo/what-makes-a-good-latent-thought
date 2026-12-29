@@ -62,12 +62,13 @@ def test_raw_evidence_tamper(monkeypatch):
 
 def test_no_unregistered_frozen_job(monkeypatch):
     ids = {t: str(1400000+i) for i, t in enumerate(frozen.TASKS)}
+    ids["unified"] = frozen.registration()["unified"]
     monkeypatch.setattr(frozen, "registration", lambda: ids)
     jobs = {t: ("PENDING", str(1300000+i)) for i, t in enumerate(book.CURRENT + book.panel.TASKS)}
     text = book.render(jobs, dict.fromkeys(book.DIAGNOSTICS, "RUNNING"))
-    assert book.check_document(text)[0]["unified"] == ("PENDING", "1400000")
+    assert book.check_document(text)[0]["m1-0"] == ("PENDING", "1400001")
     with pytest.raises(ValueError):
-        book.check_document(text.replace("1400000", "1400999"))
+        book.check_document(text.replace("1400001", "1400999"))
     with pytest.raises(ValueError):
         gate.verify_submission("c1-0", frozen.fingerprint(), "sbatch run_current.sbatch c1-0 bad",
                                Path(frozen.WRAPPER).read_text(), None)

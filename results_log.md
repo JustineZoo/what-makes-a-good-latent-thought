@@ -4,29 +4,48 @@
 
 **No numerical claim has completed the current three-seed replay review.**
 
+**How to read the status column.** Only explicitly reviewed cells in the claim ledger can be cited as current. All other displayed scores are historical or diagnostic. An artifact tag describes the source. A PASS in a gate column describes that gate alone.
+
+- **Replacement queued** and **verification in progress** identify pending and running jobs for the named measures. Follow the job IDs in the register for split and seed coverage.
+- **Unverified — unscheduled** means no active replacement or review job for that scope. Rescoring and independent reruns can support a calculation while the original implementation remains unverified.
+- **Blocked** means that a failed gate, shortcut or unresolved disagreement prevents reuse. No job can promote its own result by finishing.
+
 Start with the [recorded measurements](#recorded-measurements) for the original experiments. Use the [per-seed replacement register](#active-replacements) for the current implementation. Check the [queue](#current-queue-snapshot-2026-12-28) for dependencies.
 
 | Scope | Evidence and interpretation | Current status |
 | --- | --- | --- |
-| Tables 1–4 | Probe recovery, depth controls, data audit and C1 measurements | [PARTIAL] Original evaluator revisions unverified. See the [CPU replication](#frozen-bbh-replay) and [frozen evaluations](#earlier-frozen-weight-replays). |
+| Tables 1–4 | Probe recovery, depth controls, data audit and C1 measurements | [PARTIAL] [Table 1 mismatch](#unified-probe-replay). Original evaluator revisions unverified. See the [CPU replication](#frozen-bbh-replay) and [frozen evaluations](#earlier-frozen-weight-replays). |
 | Tables 5–6 | M1 recovery and generator accuracy measure different stages. M2 compares generators at similar latent counts. | [PARTIAL] Historical pilots. The recorded failed reconstruction gates remain blocked. |
 | Tables 7–8 | ProntoQA v2 and GSM8K frozen-weight answers and timing | [Replacement jobs by measure](#active-replacements). Historical probes remain separate. |
 | ProsQA | Prompt-only shortcuts exceeded the audit threshold | BLOCKED for reasoning claims. |
 | CODI | Protocol v2 changes filtering, teacher passes, accumulation and decoding | [GSM8K v2 jobs](#active-replacements). No pooled v1 or legacy comparison. |
 | Tables 8a–8f | Exploratory diagnostic subsets | [POST-PLAN EXTENSION] Other slices remain [archived](results_log_archive.md#pre-certification-snapshot-1624a13) and unverified. |
 
+### Unified probe replay
+
+[BLOCKED] Table 1 still needs reconciliation. Job 1164634 completed with exit 0:0. The frozen replay used a V100 FP16 backbone, FP32 decoder and bs=1. Each score is mean step exactness over 1,301 nonempty GSM8K traces out of 1,319, with one probe per factor. The reconstruction scores are lower bounds. Each pair shows original → replay. The original batch and dtype remain unverified. These differences cannot be attributed to batching alone.
+
+Compare `outputs/track_a_unified_probe/unified_probe_metrics.json` with `outputs/review_frozen_unified/` and the [unrounded rates](configs/unified_replay.json).
+
+| Factor | Review status and scope | Reconstruction | Teacher-forced | Free-running |
+| --- | --- | --- | --- | --- |
+| 1 | [BLOCKED] · unresolved difference | 97.17% → 95.08% | 82.66% → 81.50% | 46.83% → 45.94% |
+| 2 | [BLOCKED] · unresolved difference | 90.70% → 86.45% | 74.83% → 71.75% | 42.17% → 40.41% |
+| 3 | [BLOCKED] · unresolved difference | 86.42% → 83.60% | 65.64% → 63.64% | 37.73% → 35.65% |
+| 5 | [BLOCKED] · unresolved difference | 75.53% → 71.10% | 51.68% → 49.06% | 32.80% → 31.01% |
+
 ### Frozen BBH replay
 
 Table 2 follow-up on CPU FP32 with [weight hashes](configs/bbh_inputs.sha256) and [counts by training and evaluation seed](configs/bbh_replay.json). Each training seed pools three equal batches of 2,048 examples. Values show mean accuracy and population SD (ddof=0) over s0, s1 and s2. Depth 8 also lists each seed. A dash means the depth was outside the recorded panel.
 
-| System | Depth 1 | Depth 2 | Depth 4 | Depth 8 |
-| --- | --- | --- | --- | --- |
-| AR [ARTIFACT] | 100.00 ± 0.00% | 100.00 ± 0.00% | 99.77 ± 0.23% | 1.95 ± 0.24% (2.23, 1.64, 1.97) |
-| Larger head [ARTIFACT] | 99.77 ± 0.17% | 99.96 ± 0.03% | 78.41 ± 5.35% | 2.45 ± 0.20% (2.33, 2.73, 2.28) |
-| Two passes [ARTIFACT] | 100.00 ± 0.00% | 100.00 ± 0.00% | 99.69 ± 0.21% | 1.78 ± 0.06% (1.79, 1.86, 1.71) |
-| C3a T=1 [ARTIFACT] | — | — | 98.22 ± 2.49% | 60.89 ± 12.42% (44.21, 64.49, 73.97) |
-| C3a T=4 [ARTIFACT] | — | — | 99.11 ± 1.22% | 80.52 ± 10.74% (65.74, 84.86, 90.95) |
-| C3a T=16 [ARTIFACT] | — | — | 99.14 ± 1.16% | 78.82 ± 10.38% (64.76, 82.19, 89.50) |
+| System | Review status and scope | Depth 1 | Depth 2 | Depth 4 | Depth 8 |
+| --- | --- | --- | --- | --- | --- |
+| AR [ARTIFACT] | [UNVERIFIED — UNSCHEDULED] independent replay only | 100.00 ± 0.00% | 100.00 ± 0.00% | 99.77 ± 0.23% | 1.95 ± 0.24% (2.23, 1.64, 1.97) |
+| Larger head [ARTIFACT] | [UNVERIFIED — UNSCHEDULED] independent replay only | 99.77 ± 0.17% | 99.96 ± 0.03% | 78.41 ± 5.35% | 2.45 ± 0.20% (2.33, 2.73, 2.28) |
+| Two passes [ARTIFACT] | [UNVERIFIED — UNSCHEDULED] independent replay only | 100.00 ± 0.00% | 100.00 ± 0.00% | 99.69 ± 0.21% | 1.78 ± 0.06% (1.79, 1.86, 1.71) |
+| C3a T=1 [ARTIFACT] | [UNVERIFIED — UNSCHEDULED] independent replay only | — | — | 98.22 ± 2.49% | 60.89 ± 12.42% (44.21, 64.49, 73.97) |
+| C3a T=4 [ARTIFACT] | [UNVERIFIED — UNSCHEDULED] independent replay only | — | — | 99.11 ± 1.22% | 80.52 ± 10.74% (65.74, 84.86, 90.95) |
+| C3a T=16 [ARTIFACT] | [UNVERIFIED — UNSCHEDULED] independent replay only | — | — | 99.14 ± 1.16% | 78.82 ± 10.38% (64.76, 82.19, 89.50) |
 
 Evaluation seeds 12345, 12346 and 12347 restart at each depth. The replay retains compressed correctness masks in `outputs/verification_20261228_1919/bbh/`. Each checkpoint and refinement setting also has a separate bs=1 smoke example, excluded from the rates. Sampling noise and seed order limit comparison to the historical runs. This is an independent evaluation of the saved weights.
 
@@ -40,16 +59,16 @@ Evaluation seeds 12345, 12346 and 12347 restart at each depth. The replay retain
 
 The [per-file record](configs/recorded_predictions.json) gives hashes, previous and current counts and zero-based changed indices. The disk check reruns [the grader](scripts/regrade_records.py) on the prediction strings. Counts include repeated questions across seeds and arms. These are CPU rescoring checks of historical generations, before any frozen-weight replay.
 
-| Split | Files | Records | Decisions changed | Files with changed parse counts | Net parsed change |
-| --- | --- | --- | --- | --- | --- |
-| gsm8k_intervention | 72 | 94,968 | 52 | — | — |
-| gsm_hard | 60 | 79,140 | 1 | 54 | -861 |
-| multiarith | 6 | 1,080 | 0 | — | — |
-| prosqa_intervention | 48 | 24,000 | 0 | — | — |
-| svamp | 6 | 1,800 | 0 | — | — |
-| symbolic | 21 | 105,000 | 0 | 18 | -327 |
-| test | 6 | 7,914 | 0 | — | — |
-| validation | 6 | 3,000 | 0 | — | — |
+| Split | Review status and scope | Files | Records | Decisions changed | Files with changed parse counts | Net parsed change |
+| --- | --- | --- | --- | --- | --- | --- |
+| gsm8k_intervention | [UNVERIFIED — UNSCHEDULED] rescoring only | 72 | 94,968 | 52 | — | — |
+| gsm_hard | [UNVERIFIED — UNSCHEDULED] rescoring only | 60 | 79,140 | 1 | 54 | -861 |
+| multiarith | [UNVERIFIED — UNSCHEDULED] rescoring only | 6 | 1,080 | 0 | — | — |
+| prosqa_intervention | [BLOCKED] shortcut failure | 48 | 24,000 | 0 | — | — |
+| svamp | [UNVERIFIED — UNSCHEDULED] rescoring only | 6 | 1,800 | 0 | — | — |
+| symbolic | [UNVERIFIED — UNSCHEDULED] rescoring only | 21 | 105,000 | 0 | 18 | -327 |
+| test | [UNVERIFIED — UNSCHEDULED] rescoring only | 6 | 7,914 | 0 | — | — |
+| validation | [UNVERIFIED — UNSCHEDULED] rescoring only | 6 | 3,000 | 0 | — | — |
 
 GSM-Hard uses exact Decimal equality. The optional causal_q s0 prediction at index 461 contains malformed grouping. The current parser gives 152/1,319 correct and 1,242 parsed. The previous values are archived. Other answer panels use the task grader. Only CoT and No-CoT have full saved validation, test, SVAMP and MultiArith checks here.
 
@@ -67,12 +86,12 @@ TF and FR are step-exact scores. StepFull uses gold steps, ProbAll uses problems
 
 **Limits** · Step exactness with gold, teacher-forced (TF) and free-running (FR) latents bounds what this decoder recovered. It cannot establish what the model used to answer.
 
-| Compression | Reconstruction | TF | FR | FR / reconstruction | Losses in pp, 1−recon / recon−FR |
-| --- | --- | --- | --- | --- | --- |
-| 1 [ARTIFACT] | 97.17% | 82.66% | 46.83% | 0.482 | 2.83 / 50.34 |
-| 2 [ARTIFACT] | 90.70% | 74.83% | 42.17% | 0.465 | 9.30 / 48.53 |
-| 3 [ARTIFACT] | 86.42% | 65.64% | 37.73% | 0.437 | 13.58 / 48.69 |
-| 5 [ARTIFACT] | 75.53% | 51.68% | 32.80% | 0.434 | 24.47 / 42.73 |
+| Compression | Review status and scope | Reconstruction | TF | FR | FR / reconstruction | Losses in pp, 1−recon / recon−FR |
+| --- | --- | --- | --- | --- | --- | --- |
+| 1 [ARTIFACT] | [BLOCKED] [probe mismatch](#unified-probe-replay) | 97.17% | 82.66% | 46.83% | 0.482 | 2.83 / 50.34 |
+| 2 [ARTIFACT] | [BLOCKED] [probe mismatch](#unified-probe-replay) | 90.70% | 74.83% | 42.17% | 0.465 | 9.30 / 48.53 |
+| 3 [ARTIFACT] | [BLOCKED] [probe mismatch](#unified-probe-replay) | 86.42% | 65.64% | 37.73% | 0.437 | 13.58 / 48.69 |
+| 5 [ARTIFACT] | [BLOCKED] [probe mismatch](#unified-probe-replay) | 75.53% | 51.68% | 32.80% | 0.434 | 24.47 / 42.73 |
 
 ### 2. BBH R32K8 mechanism controls
 
@@ -80,14 +99,14 @@ TF and FR are step-exact scores. StepFull uses gold steps, ProbAll uses problems
 
 **Limits** · These synthetic controls test depth sensitivity. They cannot establish transfer to an LLM. The current plan pauses additional synthetic diagnostics.
 
-| System | Depth 1 | Depth 2 | Depth 4 | Depth 8 |
-| --- | --- | --- | --- | --- |
-| AR [ARTIFACT] | 100.00 ± 0.00% | 100.00 ± 0.00% | 99.79 ± 0.17% | 2.10 ± 0.55% (2.25, 1.37, 2.69) |
-| Larger head [ARTIFACT] | 99.82 ± 0.12% | 99.97 ± 0.01% | 78.78 ± 4.73% | 2.62 ± 0.41% (2.08, 2.73, 3.06) |
-| Two passes [ARTIFACT] | 100.00 ± 0.00% | 100.00 ± 0.00% | 99.71 ± 0.17% | 1.94 ± 0.24% (1.61, 2.18, 2.03) |
-| C3a T=1 [ARTIFACT] | — | — | 98.18 ± 2.56% (94.56, 99.97, 100.00) | 61.22 ± 12.24% (44.60, 65.32, 73.73) |
-| C3a T=4 [ARTIFACT] | — | — | 99.02 ± 1.34% (97.12, 99.97, 99.97) | 80.83 ± 11.14% (65.62, 84.90, 91.98) |
-| C3a T=16 [ARTIFACT] | — | — | 99.16 ± 1.15% (97.54, 99.97, 99.97) | 79.02 ± 10.67% (64.58, 82.44, 90.04) |
+| System | Review status and scope | Depth 1 | Depth 2 | Depth 4 | Depth 8 |
+| --- | --- | --- | --- | --- | --- |
+| AR [ARTIFACT] | [UNVERIFIED — UNSCHEDULED] independent replay only | 100.00 ± 0.00% | 100.00 ± 0.00% | 99.79 ± 0.17% | 2.10 ± 0.55% (2.25, 1.37, 2.69) |
+| Larger head [ARTIFACT] | [UNVERIFIED — UNSCHEDULED] independent replay only | 99.82 ± 0.12% | 99.97 ± 0.01% | 78.78 ± 4.73% | 2.62 ± 0.41% (2.08, 2.73, 3.06) |
+| Two passes [ARTIFACT] | [UNVERIFIED — UNSCHEDULED] independent replay only | 100.00 ± 0.00% | 100.00 ± 0.00% | 99.71 ± 0.17% | 1.94 ± 0.24% (1.61, 2.18, 2.03) |
+| C3a T=1 [ARTIFACT] | [UNVERIFIED — UNSCHEDULED] independent replay only | — | — | 98.18 ± 2.56% (94.56, 99.97, 100.00) | 61.22 ± 12.24% (44.60, 65.32, 73.73) |
+| C3a T=4 [ARTIFACT] | [UNVERIFIED — UNSCHEDULED] independent replay only | — | — | 99.02 ± 1.34% (97.12, 99.97, 99.97) | 80.83 ± 11.14% (65.62, 84.90, 91.98) |
+| C3a T=16 [ARTIFACT] | [UNVERIFIED — UNSCHEDULED] independent replay only | — | — | 99.16 ± 1.15% (97.54, 99.97, 99.97) | 79.02 ± 10.67% (64.58, 82.44, 90.04) |
 
 ### 3. Data and LoRA audit
 
@@ -97,26 +116,26 @@ TF and FR are step-exact scores. StepFull uses gold steps, ProbAll uses problems
 
 A fresh offline CPU recount matched the complete JSON in `outputs/verification_20261228_1919/track_a/outputs/track_a_data_audit.json`. Its LoRA section is a configuration list, independent of weight inspection.
 
-| Split | Examples | Steps | Steps per example |
-| --- | --- | --- | --- |
-| train_full [ARTIFACT] | 385,620 | 1,001,846 | 2.60 |
-| train_5000 [ARTIFACT] | 5,000 | 12,968 | 2.59 |
-| validation [ARTIFACT] | 500 | 1,573 | 3.15 |
-| test [ARTIFACT] | 1,319 | 4,282 | 3.25 |
-
-| Test chunking | CoLaR chunks | C1 chunks | Mean tokens, CoLaR / C1 | Exact token match |
+| Split | Review status and scope | Examples | Steps | Steps per example |
 | --- | --- | --- | --- | --- |
-| c2_cp2 [ARTIFACT] | 12.69 | 13.97 | 24.93 / 24.93 | 6.29% |
-| c3_cp3 [ARTIFACT] | 8.63 | 9.97 | 24.93 / 24.93 | 6.29% |
-| c5_cp6 [ARTIFACT] | 5.39 | 6.47 | 24.93 / 24.93 | 6.29% |
+| train_full [ARTIFACT] | [UNVERIFIED — UNSCHEDULED] recount matched | 385,620 | 1,001,846 | 2.60 |
+| train_5000 [ARTIFACT] | [UNVERIFIED — UNSCHEDULED] recount matched | 5,000 | 12,968 | 2.59 |
+| validation [ARTIFACT] | [UNVERIFIED — UNSCHEDULED] recount matched | 500 | 1,573 | 3.15 |
+| test [ARTIFACT] | [UNVERIFIED — UNSCHEDULED] recount matched | 1,319 | 4,282 | 3.25 |
 
-| Phase | Targets | Rank / alpha |
-| --- | --- | --- |
-| phase1a_cot_nocot [ARTIFACT] | q_proj, k_proj, v_proj, o_proj, gate_proj, up_proj, down_proj | 128 / 32 |
-| phase1b_codec_and_gen [ARTIFACT] | q_proj, k_proj, v_proj, o_proj, gate_proj, up_proj, down_proj | 128 / 32 |
-| phase2a_colar_and_variants [ARTIFACT] | q_proj, v_proj | 128 / 32 |
-| phase2c_token_mtp [ARTIFACT] | q_proj, v_proj | 128 / 32 |
-| m1_codec_colar_gen [ARTIFACT] | q_proj, k_proj, v_proj, o_proj, gate_proj, up_proj, down_proj | 128 / 32 |
+| Test chunking | Review status and scope | CoLaR chunks | C1 chunks | Mean tokens, CoLaR / C1 | Exact token match |
+| --- | --- | --- | --- | --- | --- |
+| c2_cp2 [ARTIFACT] | [UNVERIFIED — UNSCHEDULED] recount matched | 12.69 | 13.97 | 24.93 / 24.93 | 6.29% |
+| c3_cp3 [ARTIFACT] | [UNVERIFIED — UNSCHEDULED] recount matched | 8.63 | 9.97 | 24.93 / 24.93 | 6.29% |
+| c5_cp6 [ARTIFACT] | [UNVERIFIED — UNSCHEDULED] recount matched | 5.39 | 6.47 | 24.93 / 24.93 | 6.29% |
+
+| Phase | Review status and scope | Targets | Rank / alpha |
+| --- | --- | --- | --- |
+| phase1a_cot_nocot [ARTIFACT] | [UNVERIFIED — UNSCHEDULED] configured targets only | q_proj, k_proj, v_proj, o_proj, gate_proj, up_proj, down_proj | 128 / 32 |
+| phase1b_codec_and_gen [ARTIFACT] | [UNVERIFIED — UNSCHEDULED] configured targets only | q_proj, k_proj, v_proj, o_proj, gate_proj, up_proj, down_proj | 128 / 32 |
+| phase2a_colar_and_variants [ARTIFACT] | [UNVERIFIED — UNSCHEDULED] configured targets only | q_proj, v_proj | 128 / 32 |
+| phase2c_token_mtp [ARTIFACT] | [UNVERIFIED — UNSCHEDULED] configured targets only | q_proj, v_proj | 128 / 32 |
+| m1_codec_colar_gen [ARTIFACT] | [UNVERIFIED — UNSCHEDULED] configured targets only | q_proj, k_proj, v_proj, o_proj, gate_proj, up_proj, down_proj | 128 / 32 |
 
 ### 4. C1 identical-token control
 
@@ -124,12 +143,12 @@ A fresh offline CPU recount matched the complete JSON in `outputs/verification_2
 
 **Limits** · Compare each identical-token baseline to its corresponding C1 run. The small differences do not establish an advantage across training seeds.
 
-| Run prefix | Test answer (seed order) | #L | SVAMP | GSM-Hard | Hard parsed | MultiArith |
-| --- | --- | --- | --- | --- | --- | --- |
-| `ta_idtok_colar_c2` [ARTIFACT] | 27.27 ± 0.66% (26.84, 28.20, 26.76) | 12.53 ± 0.67 | 44.78 ± 1.55% | 6.19 ± 0.35% | 1293/815/1255 | 91.11 ± 1.64% |
-| `full_p2a_colar_c1_c2_cp2` [ARTIFACT] | 28.61 ± 0.66% (29.49, 28.43, 27.90) | 13.23 ± 0.33 | 47.78 ± 0.63% | 6.95 ± 0.09% | 1177/1060/1125 | 92.96 ± 1.46% |
-| `ta_idtok_colar_c3` [ARTIFACT] | 19.23 ± 0.31% (19.48, 18.80, 19.41) | 9.26 ± 0.43 | 35.78 ± 0.42% | 4.55 ± 0.45% | 888/1091/1029 | 79.07 ± 1.39% |
-| `full_p2a_colar_c1_c3_cp3` [ARTIFACT] | 19.61 ± 1.02% (20.85, 19.64, 18.35) | 9.42 ± 0.33 | 35.89 ± 2.11% | 4.52 ± 0.18% | 1290/1304/1267 | 73.52 ± 1.14% |
+| Run prefix | Review status and scope | Test answer (seed order) | #L | SVAMP | GSM-Hard | Hard parsed | MultiArith |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| `ta_idtok_colar_c2` [ARTIFACT] | answers, #L and parse counts [REPLACEMENT QUEUED] 1164637, 1164638, 1164639 | 27.27 ± 0.66% (26.84, 28.20, 26.76) | 12.53 ± 0.67 | 44.78 ± 1.55% | 6.19 ± 0.35% | 1293/815/1255 | 91.11 ± 1.64% |
+| `full_p2a_colar_c1_c2_cp2` [ARTIFACT] | answers, #L and parse counts [REPLACEMENT QUEUED] 1164637, 1164638, 1164639 | 28.61 ± 0.66% (29.49, 28.43, 27.90) | 13.23 ± 0.33 | 47.78 ± 0.63% | 6.95 ± 0.09% | 1177/1060/1125 | 92.96 ± 1.46% |
+| `ta_idtok_colar_c3` [ARTIFACT] | answers, #L and parse counts [REPLACEMENT QUEUED] 1164637, 1164638, 1164639 | 19.23 ± 0.31% (19.48, 18.80, 19.41) | 9.26 ± 0.43 | 35.78 ± 0.42% | 4.55 ± 0.45% | 888/1091/1029 | 79.07 ± 1.39% |
+| `full_p2a_colar_c1_c3_cp3` [ARTIFACT] | answers, #L and parse counts [REPLACEMENT QUEUED] 1164637, 1164638, 1164639 | 19.61 ± 1.02% (20.85, 19.64, 18.35) | 9.42 ± 0.33 | 35.89 ± 2.11% | 4.52 ± 0.18% | 1290/1304/1267 | 73.52 ± 1.14% |
 
 ### 5. M1 and M2 codec gates
 
@@ -137,48 +156,48 @@ A fresh offline CPU recount matched the complete JSON in `outputs/verification_2
 
 **Limits** · Answer recovery uses reconstructed gold traces. Separate step scores decide whether generator training is allowed. A failed gate blocks progression even when answer recovery is high. No PAD-sliced replacement is assumed.
 
-| Codec | Dev answer | Test answer | Dev step | Test step | Recorded gate |
-| --- | --- | --- | --- | --- | --- |
-| `local_codec_r1_s0` [ARTIFACT] | 85.00% | 84.15% | 99.85% | 99.95% | PASS |
-| `causal_q_codec_r1_s0` [ARTIFACT] | 100.00% | 100.00% | 100.00% | 99.97% | PASS |
-| `local_codec_r5_s0` [ARTIFACT] | 99.60% | 99.17% | 99.83% | 99.66% | PASS |
-| `m2_res_colar_r5_lam0.02_s0` [ARTIFACT] | 93.00% | 91.51% | 99.90% | 99.92% | PASS |
-| `m2_res_colar_r5_lam0.1_s0` [ARTIFACT] | 93.00% | 91.43% | 99.87% | 99.89% | PASS |
-| `m2_res_colar_r5_lam0.5_s0` [ARTIFACT] | 93.20% | 91.43% | 99.64% | 99.54% | PASS |
-| `m2_compute_aware_b12_4_s0` [ARTIFACT] | 93.20% | 91.43% | 100.00% | 99.87% | PASS |
-| `m2_compute_aware_b12_4_s1` [ARTIFACT] | 93.20% | 91.51% | 100.00% | 99.80% | PASS |
-| `m2_compute_aware_b12_4_s2` [ARTIFACT] | 93.20% | 91.51% | 100.00% | 99.88% | PASS |
-| `surprisal_step_aligned_codec_s0` [ARTIFACT] [POST-PLAN EXTENSION] | 93.20% | 91.51% | 100.00% | 99.85% | PASS |
-| `surprisal_unaligned_codec_s0` [ARTIFACT] [POST-PLAN EXTENSION] | 92.80% | 91.43% | 99.87% | 99.87% | PASS |
-| `surprisal_nl_step_aligned_codec_s0` [ARTIFACT] [POST-PLAN EXTENSION] | 97.00% | 96.66% | 89.31% | 89.70% | **FAIL · BLOCKED** |
-| `tail_surp_s1_aug_s0` [ARTIFACT] [POST-PLAN EXTENSION] | 93.20% | 91.51% | 99.83% | 99.71% | PASS |
-| `tail_surp_s1_nl_s0` [ARTIFACT] [POST-PLAN EXTENSION] | 97.00% | 96.66% | 77.18% | 76.62% | **FAIL · BLOCKED** |
-| `peak_dual_s1_aug_s0` [ARTIFACT] [POST-PLAN EXTENSION] | 93.00% | 91.51% | 99.76% | 99.85% | PASS |
-| `peak_dual_s1_nl_s0` [ARTIFACT] [POST-PLAN EXTENSION] | 97.20% | 96.89% | 53.39% | 54.48% | **FAIL · BLOCKED** |
-| `nl_clause_pd_s1_s0` [ARTIFACT] [POST-PLAN EXTENSION] | 96.80% | 95.68% | 54.72% | 52.19% | **FAIL · BLOCKED** |
-| `ca_codec_b8_8_s0` [ARTIFACT] [POST-PLAN EXTENSION] | 93.20% | 91.58% | 100.00% | 99.97% | PASS |
-| `ca_codec_b8_3_s0` [ARTIFACT] [POST-PLAN EXTENSION] | 93.20% | 91.58% | 100.00% | 99.97% | PASS |
-| `ca_codec_b16_5_s0` [ARTIFACT] [POST-PLAN EXTENSION] | 93.20% | 91.58% | 99.96% | 99.81% | PASS |
+| Codec | Review status and scope | Dev answer | Test answer | Dev step | Test step | Recorded gate |
+| --- | --- | --- | --- | --- | --- | --- |
+| `local_codec_r1_s0` [ARTIFACT] | ceilings [REPLACEMENT QUEUED] 1164635 | 85.00% | 84.15% | 99.85% | 99.95% | PASS |
+| `causal_q_codec_r1_s0` [ARTIFACT] | ceilings [REPLACEMENT QUEUED] 1164635 | 100.00% | 100.00% | 100.00% | 99.97% | PASS |
+| `local_codec_r5_s0` [ARTIFACT] | ceilings [REPLACEMENT QUEUED] 1164636 | 99.60% | 99.17% | 99.83% | 99.66% | PASS |
+| `m2_res_colar_r5_lam0.02_s0` [ARTIFACT] | ceilings [REPLACEMENT QUEUED] 1164636 | 93.00% | 91.51% | 99.90% | 99.92% | PASS |
+| `m2_res_colar_r5_lam0.1_s0` [ARTIFACT] | ceilings [REPLACEMENT QUEUED] 1164636 | 93.00% | 91.43% | 99.87% | 99.89% | PASS |
+| `m2_res_colar_r5_lam0.5_s0` [ARTIFACT] | ceilings [REPLACEMENT QUEUED] 1164636 | 93.20% | 91.43% | 99.64% | 99.54% | PASS |
+| `m2_compute_aware_b12_4_s0` [ARTIFACT] | ceilings [REPLACEMENT QUEUED] 1164640 | 93.20% | 91.43% | 100.00% | 99.87% | PASS |
+| `m2_compute_aware_b12_4_s1` [ARTIFACT] | ceilings [REPLACEMENT QUEUED] 1164641 | 93.20% | 91.51% | 100.00% | 99.80% | PASS |
+| `m2_compute_aware_b12_4_s2` [ARTIFACT] | ceilings [REPLACEMENT QUEUED] 1164642 | 93.20% | 91.51% | 100.00% | 99.88% | PASS |
+| `surprisal_step_aligned_codec_s0` [ARTIFACT] [POST-PLAN EXTENSION] | [UNVERIFIED — UNSCHEDULED] diagnostic | 93.20% | 91.51% | 100.00% | 99.85% | PASS |
+| `surprisal_unaligned_codec_s0` [ARTIFACT] [POST-PLAN EXTENSION] | [UNVERIFIED — UNSCHEDULED] diagnostic | 92.80% | 91.43% | 99.87% | 99.87% | PASS |
+| `surprisal_nl_step_aligned_codec_s0` [ARTIFACT] [POST-PLAN EXTENSION] | [BLOCKED] dev gate failed | 97.00% | 96.66% | 89.31% | 89.70% | **FAIL · BLOCKED** |
+| `tail_surp_s1_aug_s0` [ARTIFACT] [POST-PLAN EXTENSION] | [UNVERIFIED — UNSCHEDULED] diagnostic | 93.20% | 91.51% | 99.83% | 99.71% | PASS |
+| `tail_surp_s1_nl_s0` [ARTIFACT] [POST-PLAN EXTENSION] | [BLOCKED] dev gate failed | 97.00% | 96.66% | 77.18% | 76.62% | **FAIL · BLOCKED** |
+| `peak_dual_s1_aug_s0` [ARTIFACT] [POST-PLAN EXTENSION] | [UNVERIFIED — UNSCHEDULED] diagnostic | 93.00% | 91.51% | 99.76% | 99.85% | PASS |
+| `peak_dual_s1_nl_s0` [ARTIFACT] [POST-PLAN EXTENSION] | [BLOCKED] dev gate failed | 97.20% | 96.89% | 53.39% | 54.48% | **FAIL · BLOCKED** |
+| `nl_clause_pd_s1_s0` [ARTIFACT] [POST-PLAN EXTENSION] | [BLOCKED] dev gate failed | 96.80% | 95.68% | 54.72% | 52.19% | **FAIL · BLOCKED** |
+| `ca_codec_b8_8_s0` [ARTIFACT] [POST-PLAN EXTENSION] | [UNVERIFIED — UNSCHEDULED] diagnostic | 93.20% | 91.58% | 100.00% | 99.97% | PASS |
+| `ca_codec_b8_3_s0` [ARTIFACT] [POST-PLAN EXTENSION] | [UNVERIFIED — UNSCHEDULED] diagnostic | 93.20% | 91.58% | 100.00% | 99.97% | PASS |
+| `ca_codec_b16_5_s0` [ARTIFACT] [POST-PLAN EXTENSION] | [UNVERIFIED — UNSCHEDULED] diagnostic | 93.20% | 91.58% | 99.96% | 99.81% | PASS |
 
 **Flow pilots** · One seed. Phase 1b survives as `outputs/phase1b_gen_r1_s0.txt` only. The local pilot trained in 1087304 [ARTIFACT]. The displayed re-evaluation is from 1109114 [ARTIFACT]. Its 3x result differs from the training log.
 
-| Generator | Test answer | Test ceiling | TF | FR | Latent steps |
-| --- | --- | --- | --- | --- | --- |
-| Phase 1b [PARTIAL] | 4.70% | — | 58.35% | 14.66% | — |
-| Local Flow-AR 1x [ARTIFACT] | 2.58% | 99.95% | 36.01% | 8.04% | 52.84 |
-| Local Flow-AR 3x [ARTIFACT] | 8.87% | 99.95% | 64.05% | 22.04% | 52.84 |
+| Generator | Review status and scope | Test answer | Test ceiling | TF | FR | Latent steps |
+| --- | --- | --- | --- | --- | --- | --- |
+| Phase 1b [PARTIAL] | [UNVERIFIED — UNSCHEDULED] flow pilot | 4.70% | — | 58.35% | 14.66% | — |
+| Local Flow-AR 1x [ARTIFACT] | [UNVERIFIED — UNSCHEDULED] flow pilot | 2.58% | 99.95% | 36.01% | 8.04% | 52.84 |
+| Local Flow-AR 3x [ARTIFACT] | [UNVERIFIED — UNSCHEDULED] flow pilot | 8.87% | 99.95% | 64.05% | 22.04% | 52.84 |
 
 **M1 CoLaR generators** · One seed, final dev answers from the epoch-three logs 1087063 and 1090179 [ARTIFACT]. The causal_q comparison is optional in the plan. Test results use BF16 refresh 1109036 [ARTIFACT]. Historical question truncation limits the comparison.
 
-| Run prefix | Final dev | Test answer (seed order) | #L | SVAMP | GSM-Hard | Hard parsed | MultiArith |
-| --- | --- | --- | --- | --- | --- | --- | --- |
-| `local_colar_gen_r1` [ARTIFACT] | 53.60% | 47.16% | 25.07 | 61.33% | 10.84% | 1193 | 95.56% |
-| `causal_q_colar_gen_r1` [ARTIFACT] | 53.60% | 48.07% | 25.94 | 59.00% | 11.52% | 1242 | 96.11% |
-
-| Run prefix | Test ceiling | TF | FR | StepFull | ProbAll | Valid | Gold steps | Predicted steps |
+| Run prefix | Review status and scope | Final dev | Test answer (seed order) | #L | SVAMP | GSM-Hard | Hard parsed | MultiArith |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| `local_colar_gen_r1` [ARTIFACT] | 99.95% | 85.48% | 49.82% | 34.91% | 19.86% | 80.85% | 4282 | 4130 |
-| `causal_q_colar_gen_r1` [ARTIFACT] | 99.97% | 88.69% | 51.14% | 35.38% | 19.41% | 82.13% | 4282 | 4293 |
+| `local_colar_gen_r1` [ARTIFACT] | answers, #L and parse counts [REPLACEMENT QUEUED] 1164635 | 53.60% | 47.16% | 25.07 | 61.33% | 10.84% | 1193 | 95.56% |
+| `causal_q_colar_gen_r1` [ARTIFACT] | answers, #L and parse counts [REPLACEMENT QUEUED] 1164635 | 53.60% | 48.07% | 25.94 | 59.00% | 11.52% | 1242 | 96.11% |
+
+| Run prefix | Review status and scope | Test ceiling | TF | FR | StepFull | ProbAll | Valid | Gold steps | Predicted steps |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `local_colar_gen_r1` [ARTIFACT] | codec traces [REPLACEMENT QUEUED] 1164635 | 99.95% | 85.48% | 49.82% | 34.91% | 19.86% | 80.85% | 4282 | 4130 |
+| `causal_q_colar_gen_r1` [ARTIFACT] | codec traces [REPLACEMENT QUEUED] 1164635 | 99.97% | 88.69% | 51.14% | 35.38% | 19.41% | 82.13% | 4282 | 4293 |
 
 ### 6. M2 matched latent budget
 
@@ -186,51 +205,51 @@ A fresh offline CPU recount matched the complete JSON in `outputs/verification_2
 
 **Limits** · Compare three-epoch answer quality, latent count and step recovery. Similar latent counts do not establish matched wall time. [UNVERIFIED] Three-epoch faithful CODI has no scheduled replacement.
 
-| Run prefix | Final dev | Test answer (seed order) | #L | SVAMP | GSM-Hard | Hard parsed | MultiArith | ms/ex | KV KB |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| `m2_colar_7mod_c5` [ARTIFACT] | 28.67 ± 0.58% | 25.57 ± 0.24% (25.40, 25.47, 25.85) | 5.80 ± 0.25 | 46.00 ± 0.88% | 5.53 ± 0.35% | 1274/1301/1223 | 83.15 ± 1.16% | 303.71 ± 1.20 | 2602.77 ± 6.18 |
-| `m2_colar_7mod_c4` [ARTIFACT] | 30.80 ± 1.31% | 27.65 ± 0.43% (27.29, 28.13, 27.52) | 7.16 ± 0.29 | 47.44 ± 2.78% | 6.22 ± 0.15% | 1171/1111/1151 | 90.93 ± 1.40% | 336.47 ± 6.92 | 2648.91 ± 9.36 |
-| `m2_colar_ca_b12_4` [ARTIFACT] | 39.07 ± 0.61% | 33.41 ± 1.31% (33.97, 31.92, 34.34) | 6.18 ± 0.07 | 53.78 ± 2.69% | 7.35 ± 0.47% | 1201/1232/1257 | 92.41 ± 1.16% | 307.93 ± 3.29 | 2615.41 ± 2.74 |
-| `m2_local_colar_gen_r5` [ARTIFACT] | 32.40% | 29.04% | 5.69 | 47.67% | 6.90% | 1280 | 87.22% | 308.52 | 2603.84 |
-| `m2_res_colar_gen_r5_lam0.02` [ARTIFACT] | 25.60% | 23.43% | 5.60 | 40.00% | 4.85% | 1263 | 80.56% | — | — |
-| `m2_res_colar_gen_r5_lam0.1` [ARTIFACT] | 24.20% | 24.41% | 5.66 | 40.00% | 5.31% | 1299 | 81.67% | 308.14 | 2602.24 |
-| `m2_res_colar_gen_r5_lam0.5` [ARTIFACT] | 25.40% | 23.05% | 5.63 | 41.00% | 4.85% | 1276 | 83.33% | — | — |
-| `m2_compute_aware_gen_b12_4` [ARTIFACT] | 42.27 ± 0.31% | 35.86 ± 0.46% (36.16, 35.33, 36.09) | 6.45 ± 0.10 | 53.89 ± 2.17% | 8.06 ± 0.12% | 1313/1294/1303 | 92.41 ± 0.32% | 314.25 ± 8.48 | 2624.59 ± 0.51 |
+| Run prefix | Review status and scope | Final dev | Test answer (seed order) | #L | SVAMP | GSM-Hard | Hard parsed | MultiArith | ms/ex | KV KB |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `m2_colar_7mod_c5` [ARTIFACT] | answers, #L and parse counts [REPLACEMENT QUEUED] 1164640, 1164641, 1164642<br>[UNVERIFIED — UNSCHEDULED] timing and KV | 28.67 ± 0.58% | 25.57 ± 0.24% (25.40, 25.47, 25.85) | 5.80 ± 0.25 | 46.00 ± 0.88% | 5.53 ± 0.35% | 1274/1301/1223 | 83.15 ± 1.16% | 303.71 ± 1.20 | 2602.77 ± 6.18 |
+| `m2_colar_7mod_c4` [ARTIFACT] | answers, #L and parse counts [REPLACEMENT QUEUED] 1164640, 1164641, 1164642<br>[UNVERIFIED — UNSCHEDULED] timing and KV | 30.80 ± 1.31% | 27.65 ± 0.43% (27.29, 28.13, 27.52) | 7.16 ± 0.29 | 47.44 ± 2.78% | 6.22 ± 0.15% | 1171/1111/1151 | 90.93 ± 1.40% | 336.47 ± 6.92 | 2648.91 ± 9.36 |
+| `m2_colar_ca_b12_4` [ARTIFACT] | answers, #L and parse counts [REPLACEMENT QUEUED] 1164640, 1164641, 1164642<br>[UNVERIFIED — UNSCHEDULED] timing and KV | 39.07 ± 0.61% | 33.41 ± 1.31% (33.97, 31.92, 34.34) | 6.18 ± 0.07 | 53.78 ± 2.69% | 7.35 ± 0.47% | 1201/1232/1257 | 92.41 ± 1.16% | 307.93 ± 3.29 | 2615.41 ± 2.74 |
+| `m2_local_colar_gen_r5` [ARTIFACT] | answers, #L and parse counts [REPLACEMENT QUEUED] 1164636<br>[UNVERIFIED — UNSCHEDULED] timing and KV | 32.40% | 29.04% | 5.69 | 47.67% | 6.90% | 1280 | 87.22% | 308.52 | 2603.84 |
+| `m2_res_colar_gen_r5_lam0.02` [ARTIFACT] | answers, #L and parse counts [REPLACEMENT QUEUED] 1164636 | 25.60% | 23.43% | 5.60 | 40.00% | 4.85% | 1263 | 80.56% | — | — |
+| `m2_res_colar_gen_r5_lam0.1` [ARTIFACT] | answers, #L and parse counts [REPLACEMENT QUEUED] 1164636<br>[UNVERIFIED — UNSCHEDULED] timing and KV | 24.20% | 24.41% | 5.66 | 40.00% | 5.31% | 1299 | 81.67% | 308.14 | 2602.24 |
+| `m2_res_colar_gen_r5_lam0.5` [ARTIFACT] | answers, #L and parse counts [REPLACEMENT QUEUED] 1164636 | 25.40% | 23.05% | 5.63 | 41.00% | 4.85% | 1276 | 83.33% | — | — |
+| `m2_compute_aware_gen_b12_4` [ARTIFACT] | answers, #L and parse counts [REPLACEMENT QUEUED] 1164640, 1164641, 1164642<br>[UNVERIFIED — UNSCHEDULED] timing and KV | 42.27 ± 0.31% | 35.86 ± 0.46% (36.16, 35.33, 36.09) | 6.45 ± 0.10 | 53.89 ± 2.17% | 8.06 ± 0.12% | 1313/1294/1303 | 92.41 ± 0.32% | 314.25 ± 8.48 | 2624.59 ± 0.51 |
 
-| Run prefix | Test ceiling | TF | FR | StepFull | ProbAll | Valid | Gold steps | Predicted steps |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| `m2_colar_7mod_c5` [ARTIFACT] | 87.21 ± 0.00% | 54.97 ± 0.98% | 33.39 ± 0.43% | 13.50 ± 0.38% | 3.31 ± 0.24% | 30.95 ± 0.17% | 4282/4282/4282 | 3739/3835/3881 |
-| `m2_colar_7mod_c4` [ARTIFACT] | 92.08 ± 0.00% | 65.50 ± 0.43% | 36.42 ± 0.45% | 13.90 ± 0.43% | 3.41 ± 0.33% | 28.93 ± 0.98% | 4282/4282/4282 | 4124/4269/4152 |
-| `m2_colar_ca_b12_4` [ARTIFACT] | 90.03 ± 0.00% | 79.12 ± 0.98% | 39.06 ± 0.45% | 14.57 ± 0.22% | 1.90 ± 0.15% | 32.64 ± 0.59% | 4282/4282/4282 | 4245/4285/4335 |
-| `m2_local_colar_gen_r5` [ARTIFACT] | 99.66% | 58.34% | 35.49% | 20.83% | 7.13% | 45.53% | 4282 | 3679 |
-| `m2_res_colar_gen_r5_lam0.02` [ARTIFACT] | 99.92% | 57.06% | 33.68% | 12.31% | 3.79% | 26.05% | 4282 | 3981 |
-| `m2_res_colar_gen_r5_lam0.1` [ARTIFACT] | 99.89% | 56.85% | 32.25% | 12.63% | 3.79% | 27.06% | 4282 | 4002 |
-| `m2_res_colar_gen_r5_lam0.5` [ARTIFACT] | 99.54% | 53.05% | 29.98% | 9.39% | 2.35% | 22.89% | 4282 | 3989 |
-| `m2_compute_aware_gen_b12_4` [ARTIFACT] | 99.85 ± 0.04% | 88.00 ± 0.98% | 43.79 ± 0.53% | 27.95 ± 0.65% | 13.62 ± 0.52% | 58.51 ± 1.14% | 4282/4282/4282 | 4181/4114/4190 |
+| Run prefix | Review status and scope | Test ceiling | TF | FR | StepFull | ProbAll | Valid | Gold steps | Predicted steps |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `m2_colar_7mod_c5` [ARTIFACT] | [UNVERIFIED — UNSCHEDULED] EOS probe | 87.21 ± 0.00% | 54.97 ± 0.98% | 33.39 ± 0.43% | 13.50 ± 0.38% | 3.31 ± 0.24% | 30.95 ± 0.17% | 4282/4282/4282 | 3739/3835/3881 |
+| `m2_colar_7mod_c4` [ARTIFACT] | [UNVERIFIED — UNSCHEDULED] EOS probe | 92.08 ± 0.00% | 65.50 ± 0.43% | 36.42 ± 0.45% | 13.90 ± 0.43% | 3.41 ± 0.33% | 28.93 ± 0.98% | 4282/4282/4282 | 4124/4269/4152 |
+| `m2_colar_ca_b12_4` [ARTIFACT] | [UNVERIFIED — UNSCHEDULED] EOS probe | 90.03 ± 0.00% | 79.12 ± 0.98% | 39.06 ± 0.45% | 14.57 ± 0.22% | 1.90 ± 0.15% | 32.64 ± 0.59% | 4282/4282/4282 | 4245/4285/4335 |
+| `m2_local_colar_gen_r5` [ARTIFACT] | codec traces [REPLACEMENT QUEUED] 1164636 | 99.66% | 58.34% | 35.49% | 20.83% | 7.13% | 45.53% | 4282 | 3679 |
+| `m2_res_colar_gen_r5_lam0.02` [ARTIFACT] | codec traces [REPLACEMENT QUEUED] 1164636 | 99.92% | 57.06% | 33.68% | 12.31% | 3.79% | 26.05% | 4282 | 3981 |
+| `m2_res_colar_gen_r5_lam0.1` [ARTIFACT] | codec traces [REPLACEMENT QUEUED] 1164636 | 99.89% | 56.85% | 32.25% | 12.63% | 3.79% | 27.06% | 4282 | 4002 |
+| `m2_res_colar_gen_r5_lam0.5` [ARTIFACT] | codec traces [REPLACEMENT QUEUED] 1164636 | 99.54% | 53.05% | 29.98% | 9.39% | 2.35% | 22.89% | 4282 | 3989 |
+| `m2_compute_aware_gen_b12_4` [ARTIFACT] | codec traces [REPLACEMENT QUEUED] 1164640, 1164641, 1164642 | 99.85 ± 0.04% | 88.00 ± 0.98% | 43.79 ± 0.53% | 27.95 ± 0.65% | 13.62 ± 0.52% | 58.51 ± 1.14% | 4282/4282/4282 | 4181/4114/4190 |
 
 **[POST-PLAN EXTENSION]** · Single-seed chunking and budget pilots. Jobs 1121101, 1122503, 1120747, 1120748, 1122500, 1122643 and 1122843 [ARTIFACT]. Earlier non-EOS probes are excluded.
 
-| Run prefix | Final dev | Test answer (seed order) | #L | SVAMP | GSM-Hard | Hard parsed | MultiArith | ms/ex | KV KB |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| `colar_surp_aug_step` [ARTIFACT] | 28.20% | 26.61% | 6.24 | 38.33% | 6.14% | 1304 | 78.33% | 308.64 | 2619.68 |
-| `colar_tail_surp_aug` [ARTIFACT] | 37.20% | 32.83% | 5.96 | 52.67% | 7.35% | 1249 | 92.22% | 309.22 | 2609.76 |
-| `surprisal_step_aligned_gen` [ARTIFACT] | 36.80% | 31.39% | 6.38 | 46.00% | 7.81% | 1310 | 81.11% | 319.42 | 2626.88 |
-| `surprisal_unaligned_gen` [ARTIFACT] | 34.20% | 28.13% | 6.83 | 43.00% | 6.90% | 1101 | 84.44% | 332.63 | 2644.32 |
-| `tail_surp_s2_aug` [ARTIFACT] | 43.20% | 35.56% | 6.40 | 57.00% | 8.34% | 1298 | 92.22% | 347.16 | 2619.68 |
-| `peak_dual_s2_aug` [ARTIFACT] | 39.60% | 33.89% | 6.36 | 55.33% | 8.04% | 1301 | 93.89% | 420.76 | 2621.28 |
-| `ca_gen_b8_8` [ARTIFACT] | 41.40% | 34.50% | 6.60 | 54.67% | 8.19% | 1291 | 92.22% | 275.39 | 2629.12 |
-| `ca_gen_b8_3` [ARTIFACT] | 43.80% | 35.56% | 6.77 | 55.00% | 7.81% | 1312 | 91.11% | 275.91 | 2633.76 |
-| `ca_gen_b16_5` [ARTIFACT] | 40.00% | 34.65% | 6.45 | 55.00% | 8.11% | 1289 | 91.67% | 268.56 | 2621.28 |
+| Run prefix | Review status and scope | Final dev | Test answer (seed order) | #L | SVAMP | GSM-Hard | Hard parsed | MultiArith | ms/ex | KV KB |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `colar_surp_aug_step` [ARTIFACT] | [UNVERIFIED — UNSCHEDULED] diagnostic | 28.20% | 26.61% | 6.24 | 38.33% | 6.14% | 1304 | 78.33% | 308.64 | 2619.68 |
+| `colar_tail_surp_aug` [ARTIFACT] | [UNVERIFIED — UNSCHEDULED] diagnostic | 37.20% | 32.83% | 5.96 | 52.67% | 7.35% | 1249 | 92.22% | 309.22 | 2609.76 |
+| `surprisal_step_aligned_gen` [ARTIFACT] | [UNVERIFIED — UNSCHEDULED] diagnostic | 36.80% | 31.39% | 6.38 | 46.00% | 7.81% | 1310 | 81.11% | 319.42 | 2626.88 |
+| `surprisal_unaligned_gen` [ARTIFACT] | [UNVERIFIED — UNSCHEDULED] diagnostic | 34.20% | 28.13% | 6.83 | 43.00% | 6.90% | 1101 | 84.44% | 332.63 | 2644.32 |
+| `tail_surp_s2_aug` [ARTIFACT] | [UNVERIFIED — UNSCHEDULED] diagnostic | 43.20% | 35.56% | 6.40 | 57.00% | 8.34% | 1298 | 92.22% | 347.16 | 2619.68 |
+| `peak_dual_s2_aug` [ARTIFACT] | [UNVERIFIED — UNSCHEDULED] diagnostic | 39.60% | 33.89% | 6.36 | 55.33% | 8.04% | 1301 | 93.89% | 420.76 | 2621.28 |
+| `ca_gen_b8_8` [ARTIFACT] | [UNVERIFIED — UNSCHEDULED] diagnostic | 41.40% | 34.50% | 6.60 | 54.67% | 8.19% | 1291 | 92.22% | 275.39 | 2629.12 |
+| `ca_gen_b8_3` [ARTIFACT] | [UNVERIFIED — UNSCHEDULED] diagnostic | 43.80% | 35.56% | 6.77 | 55.00% | 7.81% | 1312 | 91.11% | 275.91 | 2633.76 |
+| `ca_gen_b16_5` [ARTIFACT] | [UNVERIFIED — UNSCHEDULED] diagnostic | 40.00% | 34.65% | 6.45 | 55.00% | 8.11% | 1289 | 91.67% | 268.56 | 2621.28 |
 
-| Run prefix | Test ceiling | TF | FR | StepFull | ProbAll | Valid | Gold steps | Predicted steps |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| `surprisal_step_aligned_gen` [ARTIFACT] | 99.85% | 57.36% | 38.76% | 24.03% | 10.39% | 54.68% | 4282 | 3822 |
-| `surprisal_unaligned_gen` [ARTIFACT] | 99.87% | 51.19% | 37.01% | 22.58% | 10.16% | 47.75% | 4282 | 3864 |
-| `tail_surp_s2_aug` [ARTIFACT] | 99.71% | 79.27% | 41.59% | 26.65% | 12.21% | 55.62% | 4282 | 4178 |
-| `peak_dual_s2_aug` [ARTIFACT] | 99.85% | 66.73% | 38.53% | 23.94% | 11.07% | 55.64% | 4282 | 3988 |
-| `ca_gen_b8_8` [ARTIFACT] | 99.97% | 87.57% | 42.89% | 27.25% | 13.65% | 55.80% | 4282 | 4269 |
-| `ca_gen_b8_3` [ARTIFACT] | 99.97% | 86.64% | 43.33% | 28.00% | 13.72% | 58.67% | 4282 | 4128 |
-| `ca_gen_b16_5` [ARTIFACT] | 99.81% | 86.22% | 42.50% | 27.14% | 13.65% | 56.92% | 4282 | 4148 |
+| Run prefix | Review status and scope | Test ceiling | TF | FR | StepFull | ProbAll | Valid | Gold steps | Predicted steps |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `surprisal_step_aligned_gen` [ARTIFACT] | [UNVERIFIED — UNSCHEDULED] diagnostic | 99.85% | 57.36% | 38.76% | 24.03% | 10.39% | 54.68% | 4282 | 3822 |
+| `surprisal_unaligned_gen` [ARTIFACT] | [UNVERIFIED — UNSCHEDULED] diagnostic | 99.87% | 51.19% | 37.01% | 22.58% | 10.16% | 47.75% | 4282 | 3864 |
+| `tail_surp_s2_aug` [ARTIFACT] | [UNVERIFIED — UNSCHEDULED] diagnostic | 99.71% | 79.27% | 41.59% | 26.65% | 12.21% | 55.62% | 4282 | 4178 |
+| `peak_dual_s2_aug` [ARTIFACT] | [UNVERIFIED — UNSCHEDULED] diagnostic | 99.85% | 66.73% | 38.53% | 23.94% | 11.07% | 55.64% | 4282 | 3988 |
+| `ca_gen_b8_8` [ARTIFACT] | [UNVERIFIED — UNSCHEDULED] diagnostic | 99.97% | 87.57% | 42.89% | 27.25% | 13.65% | 55.80% | 4282 | 4269 |
+| `ca_gen_b8_3` [ARTIFACT] | [UNVERIFIED — UNSCHEDULED] diagnostic | 99.97% | 86.64% | 43.33% | 28.00% | 13.72% | 58.67% | 4282 | 4128 |
+| `ca_gen_b16_5` [ARTIFACT] | [UNVERIFIED — UNSCHEDULED] diagnostic | 99.81% | 86.22% | 42.50% | 27.14% | 13.65% | 56.92% | 4282 | 4148 |
 
 ### 7. M3 logic
 
@@ -238,43 +257,43 @@ A fresh offline CPU recount matched the complete JSON in `outputs/verification_2
 
 **Limits** · The shortcut screen only covers tested heuristics. Hold ProsQA comparisons. ProntoQA answers and timing have replacements. Neither task has corrected CODI training queued.
 
-**prontoqa_v2** · Best prompt-only heuristic 52.38% on 800 test items. PASS.
+[UNVERIFIED — UNSCHEDULED] **prontoqa_v2** · Best prompt-only heuristic 52.38% on 800 test items. PASS.
 
-| Run prefix | Test answer (seed order) | #L | ms/ex | KV KB |
-| --- | --- | --- | --- | --- |
-| `m3_prontoqa_v2_cot_15ep` [ARTIFACT] · [replay](#active-replacements) | 99.79 ± 0.07% (99.75, 99.88, 99.75) | — | — | — |
-| `m3_prontoqa_v2_nocot_15ep` [ARTIFACT] · [replay](#active-replacements) | 95.96 ± 1.13% (95.12, 97.25, 95.50) | — | — | — |
-| `m3_prontoqa_v2_mtp_c5_15ep` [ARTIFACT] · [replay](#active-replacements) | 99.79 ± 0.07% (99.88, 99.75, 99.75) | 17.17 ± 0.01 | — | — |
-| `m3_prontoqa_v2_colar7_15ep` [ARTIFACT] · [replay](#active-replacements) | 99.58 ± 0.26% (99.38, 99.88, 99.50) | 17.03 ± 0.06 | — | — |
-| `m3_prontoqa_v2_colar_ca_b12_4_15ep` [ARTIFACT] · [replay](#active-replacements) | 99.08 ± 0.69% (99.12, 98.38, 99.75) | 14.51 ± 0.04 | — | — |
-| `m3_prontoqa_v2_rap_gen_15ep` [ARTIFACT] · [replay](#active-replacements) | 99.67 ± 0.19% (99.50, 99.88, 99.62) | 16.54 ± 0.01 | — | — |
-| `m3_prontoqa_v2_rb_gen_15ep` [ARTIFACT] · [replay](#active-replacements) | 99.88 ± 0.00% (99.88, 99.88, 99.88) | 14.54 ± 0.00 | — | — |
+| Run prefix | Review status and scope | Test answer (seed order) | #L | ms/ex | KV KB |
+| --- | --- | --- | --- | --- | --- |
+| `m3_prontoqa_v2_cot_15ep` [ARTIFACT] · [replay](#active-replacements) | test [REPLACEMENT QUEUED] 1163743, 1163744, 1163745<br>timing and KV [REPLACEMENT QUEUED] 1163747 | 99.79 ± 0.07% (99.75, 99.88, 99.75) | — | — | — |
+| `m3_prontoqa_v2_nocot_15ep` [ARTIFACT] · [replay](#active-replacements) | test [REPLACEMENT QUEUED] 1163743, 1163744, 1163745<br>timing and KV [REPLACEMENT QUEUED] 1163747 | 95.96 ± 1.13% (95.12, 97.25, 95.50) | — | — | — |
+| `m3_prontoqa_v2_mtp_c5_15ep` [ARTIFACT] · [replay](#active-replacements) | test and #L [REPLACEMENT QUEUED] 1163743, 1163744, 1163745<br>timing and KV [REPLACEMENT QUEUED] 1163747 | 99.79 ± 0.07% (99.88, 99.75, 99.75) | 17.17 ± 0.01 | — | — |
+| `m3_prontoqa_v2_colar7_15ep` [ARTIFACT] · [replay](#active-replacements) | test and #L [REPLACEMENT QUEUED] 1163743, 1163744, 1163745<br>timing and KV [REPLACEMENT QUEUED] 1163747 | 99.58 ± 0.26% (99.38, 99.88, 99.50) | 17.03 ± 0.06 | — | — |
+| `m3_prontoqa_v2_colar_ca_b12_4_15ep` [ARTIFACT] · [replay](#active-replacements) | test and #L [REPLACEMENT QUEUED] 1163743, 1163744, 1163745<br>timing and KV [REPLACEMENT QUEUED] 1163747 | 99.08 ± 0.69% (99.12, 98.38, 99.75) | 14.51 ± 0.04 | — | — |
+| `m3_prontoqa_v2_rap_gen_15ep` [ARTIFACT] · [replay](#active-replacements) | test and #L [REPLACEMENT QUEUED] 1163743, 1163744, 1163745<br>timing and KV [REPLACEMENT QUEUED] 1163747 | 99.67 ± 0.19% (99.50, 99.88, 99.62) | 16.54 ± 0.01 | — | — |
+| `m3_prontoqa_v2_rb_gen_15ep` [ARTIFACT] · [replay](#active-replacements) | test and #L [REPLACEMENT QUEUED] 1163743, 1163744, 1163745<br>timing and KV [REPLACEMENT QUEUED] 1163747 | 99.88 ± 0.00% (99.88, 99.88, 99.88) | 14.54 ± 0.00 | — | — |
 
-| Run prefix | Test ceiling | TF | FR | StepFull | ProbAll | Valid | Gold steps | Predicted steps |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| `m3_prontoqa_v2_colar7_15ep` [ARTIFACT] | 97.61 ± 0.00% | 96.21 ± 0.84% | 81.94 ± 4.44% | 81.94 ± 4.44% | 36.75 ± 5.29% | 97.26 ± 0.13% | 8800/8800/8800 | 8537/8659/8633 |
-| `m3_prontoqa_v2_colar_ca_b12_4_15ep` [ARTIFACT] | 94.94 ± 0.00% | 90.17 ± 3.37% | 84.91 ± 4.02% | 84.91 ± 4.02% | 41.04 ± 13.27% | 97.01 ± 1.23% | 8800/8800/8800 | 8714/8689/8638 |
-| `m3_prontoqa_v2_rap_gen_15ep` [ARTIFACT] | 100.00 ± 0.00% | 99.72 ± 0.06% | 98.89 ± 0.27% | 98.89 ± 0.27% | 92.83 ± 0.64% | 99.89 ± 0.05% | 8800/8800/8800 | 8796/8797/8793 |
-| `m3_prontoqa_v2_rb_gen_15ep` [ARTIFACT] | 100.00 ± 0.00% | 99.78 ± 0.14% | 99.55 ± 0.16% | 99.55 ± 0.16% | 97.75 ± 0.98% | 99.99 ± 0.01% | 8800/8800/8800 | 8800/8801/8798 |
+| Run prefix | Review status and scope | Test ceiling | TF | FR | StepFull | ProbAll | Valid | Gold steps | Predicted steps |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `m3_prontoqa_v2_colar7_15ep` [ARTIFACT] | [UNVERIFIED — UNSCHEDULED] EOS probe | 97.61 ± 0.00% | 96.21 ± 0.84% | 81.94 ± 4.44% | 81.94 ± 4.44% | 36.75 ± 5.29% | 97.26 ± 0.13% | 8800/8800/8800 | 8537/8659/8633 |
+| `m3_prontoqa_v2_colar_ca_b12_4_15ep` [ARTIFACT] | [UNVERIFIED — UNSCHEDULED] EOS probe | 94.94 ± 0.00% | 90.17 ± 3.37% | 84.91 ± 4.02% | 84.91 ± 4.02% | 41.04 ± 13.27% | 97.01 ± 1.23% | 8800/8800/8800 | 8714/8689/8638 |
+| `m3_prontoqa_v2_rap_gen_15ep` [ARTIFACT] | codec traces [REPLACEMENT QUEUED] 1163743, 1163744, 1163745 | 100.00 ± 0.00% | 99.72 ± 0.06% | 98.89 ± 0.27% | 98.89 ± 0.27% | 92.83 ± 0.64% | 99.89 ± 0.05% | 8800/8800/8800 | 8796/8797/8793 |
+| `m3_prontoqa_v2_rb_gen_15ep` [ARTIFACT] | codec traces [REPLACEMENT QUEUED] 1163743, 1163744, 1163745 | 100.00 ± 0.00% | 99.78 ± 0.14% | 99.55 ± 0.16% | 99.55 ± 0.16% | 97.75 ± 0.98% | 99.99 ± 0.01% | 8800/8800/8800 | 8800/8801/8798 |
 
-**prosqa** · Best prompt-only heuristic 66.20% on 500 test items. **FAIL · diagnostic only**.
+[BLOCKED] **prosqa** · Best prompt-only heuristic 66.20% on 500 test items. **FAIL · diagnostic only**.
 
-| Run prefix | Test answer (seed order) | #L | ms/ex | KV KB |
-| --- | --- | --- | --- | --- |
-| `m3_prosqa_cot_15ep` [ARTIFACT] · HOLD | 96.53 ± 0.61% (97.20, 96.40, 96.00) | — | 1023.75 ± 31.76 | 11880.96 ± 37.00 |
-| `m3_prosqa_nocot_15ep` [ARTIFACT] · HOLD | 99.87 ± 0.12% (100.00, 99.80, 99.80) | — | 183.32 ± 0.42 | 10719.04 ± 0.00 |
-| `m3_prosqa_mtp_c5_15ep` [ARTIFACT] · HOLD | 96.27 ± 1.22% (95.20, 96.00, 97.60) | 8.33 ± 0.40 | 433.60 ± 2.76 | 12120.00 ± 17.08 |
-| `m3_prosqa_colar7_15ep` [ARTIFACT] · HOLD | 94.27 ± 1.29% (92.80, 94.80, 95.20) | 7.46 ± 0.18 | 390.28 ± 9.85 | 11104.80 ± 12.24 |
-| `m3_prosqa_colar_ca_b12_4_15ep` [ARTIFACT] · HOLD | 95.60 ± 1.06% (94.80, 96.80, 95.20) | 8.71 ± 0.25 | 446.57 ± 26.20 | 11162.40 ± 29.66 |
-| `m3_prosqa_rap_gen_15ep` [ARTIFACT] · HOLD | 97.00 ± 1.11% (95.80, 98.00, 97.20) | 7.35 ± 0.21 | 403.15 ± 9.35 | 11103.36 ± 10.43 |
-| `m3_prosqa_rb_gen_15ep` [ARTIFACT] · HOLD | 96.60 ± 1.06% (97.00, 95.40, 97.40) | 8.09 ± 0.35 | 414.22 ± 16.72 | 11119.95 ± 19.99 |
+| Run prefix | Review status and scope | Test answer (seed order) | #L | ms/ex | KV KB |
+| --- | --- | --- | --- | --- | --- |
+| `m3_prosqa_cot_15ep` [ARTIFACT] · HOLD | [BLOCKED] shortcut failure | 96.53 ± 0.61% (97.20, 96.40, 96.00) | — | 1023.75 ± 31.76 | 11880.96 ± 37.00 |
+| `m3_prosqa_nocot_15ep` [ARTIFACT] · HOLD | [BLOCKED] shortcut failure | 99.87 ± 0.12% (100.00, 99.80, 99.80) | — | 183.32 ± 0.42 | 10719.04 ± 0.00 |
+| `m3_prosqa_mtp_c5_15ep` [ARTIFACT] · HOLD | [BLOCKED] shortcut failure | 96.27 ± 1.22% (95.20, 96.00, 97.60) | 8.33 ± 0.40 | 433.60 ± 2.76 | 12120.00 ± 17.08 |
+| `m3_prosqa_colar7_15ep` [ARTIFACT] · HOLD | [BLOCKED] shortcut failure | 94.27 ± 1.29% (92.80, 94.80, 95.20) | 7.46 ± 0.18 | 390.28 ± 9.85 | 11104.80 ± 12.24 |
+| `m3_prosqa_colar_ca_b12_4_15ep` [ARTIFACT] · HOLD | [BLOCKED] shortcut failure | 95.60 ± 1.06% (94.80, 96.80, 95.20) | 8.71 ± 0.25 | 446.57 ± 26.20 | 11162.40 ± 29.66 |
+| `m3_prosqa_rap_gen_15ep` [ARTIFACT] · HOLD | [BLOCKED] shortcut failure | 97.00 ± 1.11% (95.80, 98.00, 97.20) | 7.35 ± 0.21 | 403.15 ± 9.35 | 11103.36 ± 10.43 |
+| `m3_prosqa_rb_gen_15ep` [ARTIFACT] · HOLD | [BLOCKED] shortcut failure | 96.60 ± 1.06% (97.00, 95.40, 97.40) | 8.09 ± 0.35 | 414.22 ± 16.72 | 11119.95 ± 19.99 |
 
-| Run prefix | Test ceiling | TF | FR | StepFull | ProbAll | Valid | Gold steps | Predicted steps |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| `m3_prosqa_colar7_15ep` [ARTIFACT] | 95.86 ± 0.00% | 87.13 ± 0.26% | 61.14 ± 1.55% | 60.00 ± 1.82% | 34.47 ± 1.21% | 91.40 ± 0.59% | 1891/1891/1891 | 2160/2173/2198 |
-| `m3_prosqa_colar_ca_b12_4_15ep` [ARTIFACT] | 98.18 ± 0.02% | 84.33 ± 0.34% | 67.69 ± 1.28% | 66.84 ± 1.18% | 28.00 ± 0.40% | 97.22 ± 0.15% | 1891/1891/1891 | 2179/2170/2173 |
-| `m3_prosqa_rap_gen_15ep` [ARTIFACT] | 100.00 ± 0.00% | 87.89 ± 0.36% | 70.51 ± 0.37% | 70.23 ± 0.42% | 58.87 ± 1.33% | 99.60 ± 0.19% | 1891/1891/1891 | 1971/2083/1987 |
-| `m3_prosqa_rb_gen_15ep` [ARTIFACT] | 100.00 ± 0.00% | 89.03 ± 0.85% | 72.85 ± 0.56% | 72.22 ± 0.34% | 63.07 ± 0.83% | 99.68 ± 0.21% | 1891/1891/1891 | 2079/1915/2069 |
+| Run prefix | Review status and scope | Test ceiling | TF | FR | StepFull | ProbAll | Valid | Gold steps | Predicted steps |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `m3_prosqa_colar7_15ep` [ARTIFACT] | [BLOCKED] shortcut failure | 95.86 ± 0.00% | 87.13 ± 0.26% | 61.14 ± 1.55% | 60.00 ± 1.82% | 34.47 ± 1.21% | 91.40 ± 0.59% | 1891/1891/1891 | 2160/2173/2198 |
+| `m3_prosqa_colar_ca_b12_4_15ep` [ARTIFACT] | [BLOCKED] shortcut failure | 98.18 ± 0.02% | 84.33 ± 0.34% | 67.69 ± 1.28% | 66.84 ± 1.18% | 28.00 ± 0.40% | 97.22 ± 0.15% | 1891/1891/1891 | 2179/2170/2173 |
+| `m3_prosqa_rap_gen_15ep` [ARTIFACT] | [BLOCKED] shortcut failure | 100.00 ± 0.00% | 87.89 ± 0.36% | 70.51 ± 0.37% | 70.23 ± 0.42% | 58.87 ± 1.33% | 99.60 ± 0.19% | 1891/1891/1891 | 1971/2083/1987 |
+| `m3_prosqa_rb_gen_15ep` [ARTIFACT] | [BLOCKED] shortcut failure | 100.00 ± 0.00% | 89.03 ± 0.85% | 72.85 ± 0.56% | 72.22 ± 0.34% | 63.07 ± 0.83% | 99.68 ± 0.21% | 1891/1891/1891 | 2079/1915/2069 |
 
 ### 8. M3 GSM8K-Aug
 
@@ -284,22 +303,22 @@ A fresh offline CPU recount matched the complete JSON in `outputs/verification_2
 
 **[PARTIAL] Reused files.** Job 1154743 failed during ProntoQA proof formatting after saving No-CoT ID and M3 GSM-Hard results. The successful follow-up reused them. The [replacement jobs](#active-replacements) cover these cells. Do not cite them as fresh runs.
 
-| Run prefix | Test answer (seed order) | #L | SVAMP | GSM-Hard | Hard parsed | MultiArith | GSM-Symbolic¹ | ms/ex | KV KB |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| `m3_cot_10ep` [ARTIFACT] · [replay](#active-replacements) | 56.79 ± 0.95% (56.86, 55.80, 57.70) | — | 63.11 ± 2.17% | 14.35 ± 0.09% [PARTIAL] | 1318/1316/1316 | 98.15 ± 1.79% | 45.77 ± 2.33% | 695.77 ± 10.72 | 2987.52 ± 13.47 |
-| `m3_nocot_10ep` [PARTIAL] · [replay](#active-replacements) | 28.05 ± 0.27% (27.98, 27.82, 28.35) | — | 43.44 ± 1.35% | 6.37 ± 0.67% [PARTIAL] | 1310/1310/1314 | 57.59 ± 2.25% | 12.70 ± 0.46% | 102.80 ± 1.80 | 2176.21 ± 2.06 |
-| `m3_mtp_c5_10ep` [ARTIFACT] · [replay](#active-replacements) | 40.66 ± 0.80% (40.79, 39.80, 41.39) | 5.68 ± 0.06 | 56.56 ± 1.84% | 9.45 ± 0.56% [PARTIAL] | 1304/1298/1306 | 93.33 ± 2.55% | 27.56 ± 0.61% | 245.06 ± 3.56 | 3226.40 ± 9.31 |
-| `m3_colar7_10ep` [ARTIFACT] · [replay](#active-replacements) | 33.74 ± 0.50% (34.27, 33.66, 33.28) | 5.75 ± 0.23 | 51.44 ± 0.51% | 7.73 ± 0.27% [PARTIAL] | 1214/1282/1195 | 86.67 ± 3.09% | 17.27 ± 1.05% | 256.91 ± 4.15 | 2602.56 ± 4.56 |
-| `m3_colar_ca_b12_4_10ep` [ARTIFACT] · [replay](#active-replacements) | 39.93 ± 0.31% (40.26, 39.65, 39.88) | 6.32 ± 0.05 | 54.56 ± 1.64% | 8.90 ± 0.29% [PARTIAL] | 1193/1224/1180 | 94.26 ± 2.63% | 24.87 ± 0.76% | 256.67 ± 3.33 | 2621.12 ± 2.96 |
-| `m3_colar7_c4_10ep` [ARTIFACT] · [replay](#active-replacements) | 35.10 ± 0.72% (34.27, 35.56, 35.48) | 6.77 ± 0.06 | 53.00 ± 2.85% | 8.29 ± 0.23% [PARTIAL] | 1125/1132/1196 | 94.81 ± 1.79% | 21.63 ± 1.35% | 271.69 ± 6.02 | 2638.40 ± 4.90 |
-| `m3_route_b_10ep` [ARTIFACT] · [replay](#active-replacements) | 42.00 ± 0.77% (41.85, 41.32, 42.84) | 6.48 ± 0.03 | 55.89 ± 3.60% | 9.63 ± 0.39% [PARTIAL] | 1315/1304/1307 | 97.04 ± 0.85% | 27.65 ± 0.80% | 267.42 ± 1.82 | 2626.72 ± 2.26 |
+| Run prefix | Review status and scope | Test answer (seed order) | #L | SVAMP | GSM-Hard | Hard parsed | MultiArith | GSM-Symbolic¹ | ms/ex | KV KB |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `m3_cot_10ep` [ARTIFACT] · [replay](#active-replacements) | test, OOD and parse counts [REPLACEMENT QUEUED] 1163740, 1163741, 1163742<br>timing and KV [REPLACEMENT QUEUED] 1163746<br>[UNVERIFIED — UNSCHEDULED] GSM-Symbolic | 56.79 ± 0.95% (56.86, 55.80, 57.70) | — | 63.11 ± 2.17% | 14.35 ± 0.09% [PARTIAL] | 1318/1316/1316 | 98.15 ± 1.79% | 45.77 ± 2.33% | 695.77 ± 10.72 | 2987.52 ± 13.47 |
+| `m3_nocot_10ep` [PARTIAL] · [replay](#active-replacements) | test, OOD and parse counts [REPLACEMENT QUEUED] 1163023, 1163740, 1163741, 1163742<br>timing and KV [REPLACEMENT QUEUED] 1163746<br>[UNVERIFIED — UNSCHEDULED] GSM-Symbolic | 28.05 ± 0.27% (27.98, 27.82, 28.35) | — | 43.44 ± 1.35% | 6.37 ± 0.67% [PARTIAL] | 1310/1310/1314 | 57.59 ± 2.25% | 12.70 ± 0.46% | 102.80 ± 1.80 | 2176.21 ± 2.06 |
+| `m3_mtp_c5_10ep` [ARTIFACT] · [replay](#active-replacements) | test, OOD and parse counts and #L [REPLACEMENT QUEUED] 1163740, 1163741, 1163742<br>timing and KV [REPLACEMENT QUEUED] 1163746<br>[UNVERIFIED — UNSCHEDULED] GSM-Symbolic | 40.66 ± 0.80% (40.79, 39.80, 41.39) | 5.68 ± 0.06 | 56.56 ± 1.84% | 9.45 ± 0.56% [PARTIAL] | 1304/1298/1306 | 93.33 ± 2.55% | 27.56 ± 0.61% | 245.06 ± 3.56 | 3226.40 ± 9.31 |
+| `m3_colar7_10ep` [ARTIFACT] · [replay](#active-replacements) | test, OOD and parse counts and #L [REPLACEMENT QUEUED] 1163023, 1163740, 1163741, 1163742<br>timing and KV [REPLACEMENT QUEUED] 1163746<br>[UNVERIFIED — UNSCHEDULED] GSM-Symbolic | 33.74 ± 0.50% (34.27, 33.66, 33.28) | 5.75 ± 0.23 | 51.44 ± 0.51% | 7.73 ± 0.27% [PARTIAL] | 1214/1282/1195 | 86.67 ± 3.09% | 17.27 ± 1.05% | 256.91 ± 4.15 | 2602.56 ± 4.56 |
+| `m3_colar_ca_b12_4_10ep` [ARTIFACT] · [replay](#active-replacements) | test, OOD and parse counts and #L [REPLACEMENT QUEUED] 1163740, 1163741, 1163742<br>timing and KV [REPLACEMENT QUEUED] 1163746<br>[UNVERIFIED — UNSCHEDULED] GSM-Symbolic | 39.93 ± 0.31% (40.26, 39.65, 39.88) | 6.32 ± 0.05 | 54.56 ± 1.64% | 8.90 ± 0.29% [PARTIAL] | 1193/1224/1180 | 94.26 ± 2.63% | 24.87 ± 0.76% | 256.67 ± 3.33 | 2621.12 ± 2.96 |
+| `m3_colar7_c4_10ep` [ARTIFACT] · [replay](#active-replacements) | test, OOD and parse counts and #L [REPLACEMENT QUEUED] 1163740, 1163741, 1163742<br>timing and KV [REPLACEMENT QUEUED] 1163746<br>[UNVERIFIED — UNSCHEDULED] GSM-Symbolic | 35.10 ± 0.72% (34.27, 35.56, 35.48) | 6.77 ± 0.06 | 53.00 ± 2.85% | 8.29 ± 0.23% [PARTIAL] | 1125/1132/1196 | 94.81 ± 1.79% | 21.63 ± 1.35% | 271.69 ± 6.02 | 2638.40 ± 4.90 |
+| `m3_route_b_10ep` [ARTIFACT] · [replay](#active-replacements) | test, OOD and parse counts and #L [REPLACEMENT QUEUED] 1163023, 1163740, 1163741, 1163742<br>timing and KV [REPLACEMENT QUEUED] 1163746<br>[UNVERIFIED — UNSCHEDULED] GSM-Symbolic | 42.00 ± 0.77% (41.85, 41.32, 42.84) | 6.48 ± 0.03 | 55.89 ± 3.60% | 9.63 ± 0.39% [PARTIAL] | 1315/1304/1307 | 97.04 ± 0.85% | 27.65 ± 0.80% | 267.42 ± 1.82 | 2626.72 ± 2.26 |
 
-| Run prefix | Test ceiling | TF | FR | StepFull | ProbAll | Valid | Gold steps | Predicted steps |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| `m3_colar7_10ep` [ARTIFACT] | 87.21 ± 0.00% | 60.16 ± 0.71% | 38.47 ± 0.52% | 17.69 ± 0.41% | 5.10 ± 0.74% | 37.79 ± 0.03% | 4282/4282/4282 | 3983/4014/3909 |
-| `m3_colar_ca_b12_4_10ep` [ARTIFACT] | 90.03 ± 0.00% | 80.68 ± 0.98% | 43.76 ± 0.24% | 17.72 ± 0.88% | 2.40 ± 0.34% | 39.01 ± 1.01% | 4282/4282/4282 | 4243/4322/4314 |
-| `m3_colar7_c4_10ep` [ARTIFACT] | 92.08 ± 0.00% | 69.27 ± 0.34% | 40.98 ± 0.84% | 18.00 ± 0.68% | 5.26 ± 0.32% | 38.83 ± 0.33% | 4282/4282/4282 | 4198/4161/4161 |
-| `m3_route_b_10ep` [ARTIFACT] | 99.85 ± 0.04% | 89.53 ± 0.36% | 46.05 ± 0.32% | 31.25 ± 0.37% | 17.16 ± 0.57% | 69.96 ± 0.38% | 4282/4282/4282 | 4212/4191/4189 |
+| Run prefix | Review status and scope | Test ceiling | TF | FR | StepFull | ProbAll | Valid | Gold steps | Predicted steps |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `m3_colar7_10ep` [ARTIFACT] | [UNVERIFIED — UNSCHEDULED] EOS probe | 87.21 ± 0.00% | 60.16 ± 0.71% | 38.47 ± 0.52% | 17.69 ± 0.41% | 5.10 ± 0.74% | 37.79 ± 0.03% | 4282/4282/4282 | 3983/4014/3909 |
+| `m3_colar_ca_b12_4_10ep` [ARTIFACT] | [UNVERIFIED — UNSCHEDULED] EOS probe | 90.03 ± 0.00% | 80.68 ± 0.98% | 43.76 ± 0.24% | 17.72 ± 0.88% | 2.40 ± 0.34% | 39.01 ± 1.01% | 4282/4282/4282 | 4243/4322/4314 |
+| `m3_colar7_c4_10ep` [ARTIFACT] | [UNVERIFIED — UNSCHEDULED] EOS probe | 92.08 ± 0.00% | 69.27 ± 0.34% | 40.98 ± 0.84% | 18.00 ± 0.68% | 5.26 ± 0.32% | 38.83 ± 0.33% | 4282/4282/4282 | 4198/4161/4161 |
+| `m3_route_b_10ep` [ARTIFACT] | codec traces [REPLACEMENT QUEUED] 1163741, 1163742<br>[UNVERIFIED — UNSCHEDULED] seed 0 traces | 99.85 ± 0.04% | 89.53 ± 0.36% | 46.05 ± 0.32% | 31.25 ± 0.37% | 17.16 ± 0.57% | 69.96 ± 0.38% | 4282/4282/4282 | 4212/4191/4189 |
 
 ¹ [POST-PLAN EXTENSION] GSM-Symbolic accuracy over 5,000 items per seed from `outputs/gsm_symbolic_eval/gsm_symbolic_merged_m3_sched.json`. Jobs 1160257, 1160258, 1160259 and 1160260 [ARTIFACT]. Excluded from replacement coverage.
 
@@ -309,10 +328,10 @@ A fresh offline CPU recount matched the complete JSON in `outputs/verification_2
 
 **Limits** · Token-exact chunk recovery conditions on availability or a clean prefix. The conditional rates cannot be read as full-trace accuracy.
 
-| Chunk | Gold | Ceiling | TF | FR present (n) | FR clean prefix (n) |
-| --- | --- | --- | --- | --- | --- |
-| expr [ARTIFACT] | 4291 | 99.39% | 47.45% | 35.77% (3908) | 52.24% (2121) |
-| res [ARTIFACT] | 4285 | 99.98% | 93.68% | 46.62% (3891) | 95.85% (1109) |
+| Chunk | Review status and scope | Gold | Ceiling | TF | FR present (n) | FR clean prefix (n) |
+| --- | --- | --- | --- | --- | --- | --- |
+| expr [ARTIFACT] | [UNVERIFIED — UNSCHEDULED] diagnostic | 4291 | 99.39% | 47.45% | 35.77% (3908) | 52.24% (2121) |
+| res [ARTIFACT] | [UNVERIFIED — UNSCHEDULED] diagnostic | 4285 | 99.98% | 93.68% | 46.62% (3891) | 95.85% (1109) |
 
 ### 8b. Error overlap [POST-PLAN EXTENSION]
 
@@ -320,11 +339,11 @@ A fresh offline CPU recount matched the complete JSON in `outputs/verification_2
 
 **Limits** · Each example contributes once to a seed pair. Pair agreement cannot establish independence.
 
-| Pair A/B | Both correct | Only A wrong | Only B wrong | Both wrong |
-| --- | --- | --- | --- | --- |
-| s0_vs_s1 [ARTIFACT] | 441 | 105 | 110 | 663 |
-| s0_vs_s2 [ARTIFACT] | 437 | 126 | 114 | 642 |
-| s1_vs_s2 [ARTIFACT] | 435 | 128 | 111 | 645 |
+| Pair A/B | Review status and scope | Both correct | Only A wrong | Only B wrong | Both wrong |
+| --- | --- | --- | --- | --- | --- |
+| s0_vs_s1 [ARTIFACT] | [UNVERIFIED — UNSCHEDULED] diagnostic | 441 | 105 | 110 | 663 |
+| s0_vs_s2 [ARTIFACT] | [UNVERIFIED — UNSCHEDULED] diagnostic | 437 | 126 | 114 | 642 |
+| s1_vs_s2 [ARTIFACT] | [UNVERIFIED — UNSCHEDULED] diagnostic | 435 | 128 | 111 | 645 |
 
 ### 8c. Paired fallback [POST-PLAN EXTENSION]
 
@@ -332,11 +351,11 @@ A fresh offline CPU recount matched the complete JSON in `outputs/verification_2
 
 **Limits** · This pairs Route B and CoT by training seed. The check uses extracted Route B answers and raw CoT text. Coverage alone cannot predict the accuracy or latency of switching to CoT for flagged answers.
 
-| Seed | Accepted | Flagged | Empirical cascade | CoT |
-| --- | --- | --- | --- | --- |
-| s0 [ARTIFACT] | 621 | 698 | 54.13% | 56.86% |
-| s1 [ARTIFACT] | 589 | 730 | 55.57% | 55.80% |
-| s2 [ARTIFACT] | 634 | 685 | 55.04% | 57.70% |
+| Seed | Review status and scope | Accepted | Flagged | Empirical cascade | CoT |
+| --- | --- | --- | --- | --- | --- |
+| s0 [ARTIFACT] | [UNVERIFIED — UNSCHEDULED] diagnostic | 621 | 698 | 54.13% | 56.86% |
+| s1 [ARTIFACT] | [UNVERIFIED — UNSCHEDULED] diagnostic | 589 | 730 | 55.57% | 55.80% |
+| s2 [ARTIFACT] | [UNVERIFIED — UNSCHEDULED] diagnostic | 634 | 685 | 55.04% | 57.70% |
 
 ### 8d. Single-slot causal interventions [POST-PLAN EXTENSION]
 
@@ -344,16 +363,16 @@ A fresh offline CPU recount matched the complete JSON in `outputs/verification_2
 
 **Limits** · Flip rates count interventions, including repeat interventions on one problem. A changed answer alone cannot show faithful reasoning.
 
-| Model | Intervention | n | Flip | Right to wrong | Wrong to right |
-| --- | --- | --- | --- | --- | --- |
-| gsm8k_cot [ARTIFACT] | mean_step | 4324 | 36.26% | 33.44% | 2.82% |
-| gsm8k_cot [ARTIFACT] | zero | 4324 | 22.11% | 18.55% | 3.56% |
-| gsm8k_route_b [ARTIFACT] | mean_step | 8532 | 36.17% | 34.92% | 1.25% |
-| gsm8k_route_b [ARTIFACT] | zero | 8532 | 33.73% | 32.28% | 1.45% |
-| gsm8k_colar_ca [ARTIFACT] | mean_step | 8300 | 34.83% | 33.60% | 1.23% |
-| gsm8k_colar_ca [ARTIFACT] | zero | 8300 | 25.58% | 23.52% | 2.06% |
-| gsm8k_colar_c5 [ARTIFACT] | mean_step | 7585 | 27.01% | 26.12% | 0.90% |
-| gsm8k_colar_c5 [ARTIFACT] | zero | 7585 | 21.69% | 19.35% | 2.33% |
+| Model | Review status and scope | Intervention | n | Flip | Right to wrong | Wrong to right |
+| --- | --- | --- | --- | --- | --- | --- |
+| gsm8k_cot [ARTIFACT] | [UNVERIFIED — UNSCHEDULED] diagnostic | mean_step | 4324 | 36.26% | 33.44% | 2.82% |
+| gsm8k_cot [ARTIFACT] | [UNVERIFIED — UNSCHEDULED] diagnostic | zero | 4324 | 22.11% | 18.55% | 3.56% |
+| gsm8k_route_b [ARTIFACT] | [UNVERIFIED — UNSCHEDULED] diagnostic | mean_step | 8532 | 36.17% | 34.92% | 1.25% |
+| gsm8k_route_b [ARTIFACT] | [UNVERIFIED — UNSCHEDULED] diagnostic | zero | 8532 | 33.73% | 32.28% | 1.45% |
+| gsm8k_colar_ca [ARTIFACT] | [UNVERIFIED — UNSCHEDULED] diagnostic | mean_step | 8300 | 34.83% | 33.60% | 1.23% |
+| gsm8k_colar_ca [ARTIFACT] | [UNVERIFIED — UNSCHEDULED] diagnostic | zero | 8300 | 25.58% | 23.52% | 2.06% |
+| gsm8k_colar_c5 [ARTIFACT] | [UNVERIFIED — UNSCHEDULED] diagnostic | mean_step | 7585 | 27.01% | 26.12% | 0.90% |
+| gsm8k_colar_c5 [ARTIFACT] | [UNVERIFIED — UNSCHEDULED] diagnostic | zero | 7585 | 21.69% | 19.35% | 2.33% |
 
 ### 8e. Multi-slot redundancy [POST-PLAN EXTENSION]
 
@@ -361,21 +380,21 @@ A fresh offline CPU recount matched the complete JSON in `outputs/verification_2
 
 **Limits** · Variance shares use the balanced six-slot subset. Interventions use the full split (GSM8K 1,319 or ProsQA 500). The ProsQA shortcut caveat applies throughout.
 
-| Model | n by seed | Time | Instance | Residual |
-| --- | --- | --- | --- | --- |
-| gsm8k_route_b [ARTIFACT] | 419/420/382 | 16.87 ± 2.84% | 25.01 ± 0.66% | 58.11 ± 2.22% |
-| gsm8k_colar_ca [ARTIFACT] | 415/420/419 | 40.48 ± 1.13% | 21.94 ± 0.32% | 37.59 ± 0.81% |
-| gsm8k_colar_c5 [ARTIFACT] | 207/218/198 | 20.83 ± 0.63% | 24.88 ± 0.83% | 54.29 ± 0.20% |
-| prosqa_route_b [ARTIFACT] | 182/190/191 | 19.42 ± 1.81% | 16.16 ± 0.42% | 64.42 ± 1.41% |
-| prosqa_colar_ca [ARTIFACT] | 193/176/182 | 37.43 ± 0.64% | 14.41 ± 0.25% | 48.16 ± 0.53% |
+| Model | Review status and scope | n by seed | Time | Instance | Residual |
+| --- | --- | --- | --- | --- | --- |
+| gsm8k_route_b [ARTIFACT] | [UNVERIFIED — UNSCHEDULED] diagnostic | 419/420/382 | 16.87 ± 2.84% | 25.01 ± 0.66% | 58.11 ± 2.22% |
+| gsm8k_colar_ca [ARTIFACT] | [UNVERIFIED — UNSCHEDULED] diagnostic | 415/420/419 | 40.48 ± 1.13% | 21.94 ± 0.32% | 37.59 ± 0.81% |
+| gsm8k_colar_c5 [ARTIFACT] | [UNVERIFIED — UNSCHEDULED] diagnostic | 207/218/198 | 20.83 ± 0.63% | 24.88 ± 0.83% | 54.29 ± 0.20% |
+| prosqa_route_b [ARTIFACT] | [BLOCKED] shortcut failure | 182/190/191 | 19.42 ± 1.81% | 16.16 ± 0.42% | 64.42 ± 1.41% |
+| prosqa_colar_ca [ARTIFACT] | [BLOCKED] shortcut failure | 193/176/182 | 37.43 ± 0.64% | 14.41 ± 0.25% | 48.16 ± 0.53% |
 
-| Model | Base | Strip | Val | Val matched | Train | Train matched | Zero | Zero matched |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| gsm8k_route_b [ARTIFACT] · regraded | 41.80 ± 0.64% | 5.66 ± 0.12% | 1.67 ± 0.59% | 1.77 ± 0.52% | 1.42 ± 0.53% | 1.59 ± 0.27% | 2.02 ± 0.42% | 2.22 ± 0.19% |
-| gsm8k_colar_ca [ARTIFACT] · regraded | 40.01 ± 0.12% | 5.31 ± 0.45% | 2.12 ± 0.53% | 2.00 ± 0.73% | 1.92 ± 0.73% | 1.52 ± 0.38% | 2.12 ± 0.33% | 2.20 ± 0.53% |
-| gsm8k_colar_c5 [ARTIFACT] · regraded | 33.79 ± 0.82% | 5.26 ± 0.64% | 1.67 ± 0.50% | 1.87 ± 0.27% | 1.31 ± 0.09% | 1.09 ± 0.29% | 2.35 ± 0.20% | 3.03 ± 0.46% |
-| prosqa_route_b [ARTIFACT] · regraded | 96.53 ± 1.36% | 40.40 ± 15.95% | 43.93 ± 4.00% | 36.93 ± 4.73% | 39.20 ± 5.25% | 37.00 ± 6.61% | 30.73 ± 30.60% | 55.67 ± 21.77% |
-| prosqa_colar_ca [ARTIFACT] · regraded | 96.00 ± 0.72% | 2.07 ± 1.62% | 25.13 ± 16.15% | 26.20 ± 13.71% | 28.40 ± 9.31% | 25.27 ± 13.49% | 1.00 ± 1.73% | 0.20 ± 0.20% |
+| Model | Review status and scope | Base | Strip | Val | Val matched | Train | Train matched | Zero | Zero matched |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| gsm8k_route_b [ARTIFACT] · regraded | [UNVERIFIED — UNSCHEDULED] diagnostic | 41.80 ± 0.64% | 5.66 ± 0.12% | 1.67 ± 0.59% | 1.77 ± 0.52% | 1.42 ± 0.53% | 1.59 ± 0.27% | 2.02 ± 0.42% | 2.22 ± 0.19% |
+| gsm8k_colar_ca [ARTIFACT] · regraded | [UNVERIFIED — UNSCHEDULED] diagnostic | 40.01 ± 0.12% | 5.31 ± 0.45% | 2.12 ± 0.53% | 2.00 ± 0.73% | 1.92 ± 0.73% | 1.52 ± 0.38% | 2.12 ± 0.33% | 2.20 ± 0.53% |
+| gsm8k_colar_c5 [ARTIFACT] · regraded | [UNVERIFIED — UNSCHEDULED] diagnostic | 33.79 ± 0.82% | 5.26 ± 0.64% | 1.67 ± 0.50% | 1.87 ± 0.27% | 1.31 ± 0.09% | 1.09 ± 0.29% | 2.35 ± 0.20% | 3.03 ± 0.46% |
+| prosqa_route_b [ARTIFACT] · regraded | [BLOCKED] shortcut failure | 96.53 ± 1.36% | 40.40 ± 15.95% | 43.93 ± 4.00% | 36.93 ± 4.73% | 39.20 ± 5.25% | 37.00 ± 6.61% | 30.73 ± 30.60% | 55.67 ± 21.77% |
+| prosqa_colar_ca [ARTIFACT] · regraded | [BLOCKED] shortcut failure | 96.00 ± 0.72% | 2.07 ± 1.62% | 25.13 ± 16.15% | 26.20 ± 13.71% | 28.40 ± 9.31% | 25.27 ± 13.49% | 1.00 ± 1.73% | 0.20 ± 0.20% |
 
 ### 8f. Semantic edits and gradient diagnostics [POST-PLAN EXTENSION]
 
@@ -383,22 +402,22 @@ A fresh offline CPU recount matched the complete JSON in `outputs/verification_2
 
 **Limits** · Uptake uses eligible edits. Counterfactual outcomes use unique target cases. Gradient dimensions describe the cached trajectory only. Other diagnostic slices remain unverified.
 
-| Seed | Eligible | Unique target | Local uptake | Faithful answer | Copied operand error |
-| --- | --- | --- | --- | --- | --- |
-| s0 [ARTIFACT] | 419 | 398 | 98.09% | 74.12% | 24.62% |
-| s1 [ARTIFACT] | 411 | 392 | 97.08% | 74.74% | 23.47% |
-| s2 [ARTIFACT] | 428 | 407 | 97.43% | 73.22% | 24.57% |
+| Seed | Review status and scope | Eligible | Unique target | Local uptake | Faithful answer | Copied operand error |
+| --- | --- | --- | --- | --- | --- | --- |
+| s0 [ARTIFACT] | [UNVERIFIED — UNSCHEDULED] diagnostic | 419 | 398 | 98.09% | 74.12% | 24.62% |
+| s1 [ARTIFACT] | [UNVERIFIED — UNSCHEDULED] diagnostic | 411 | 392 | 97.08% | 74.74% | 23.47% |
+| s2 [ARTIFACT] | [UNVERIFIED — UNSCHEDULED] diagnostic | 428 | 407 | 97.43% | 73.22% | 24.57% |
 
-| Model | Job | Space | n at L=6 | Width | Mean dimensions at 95% gold gradient energy |
-| --- | --- | --- | --- | --- | --- |
-| gsm8k_route_b [ARTIFACT] | 1160926 | pre_proj | 412 | 256 | 49.17 |
-| gsm8k_route_b [ARTIFACT] | 1160926 | post_proj | 412 | 2048 | 129.83 |
-| gsm8k_colar_ca [ARTIFACT] | 1160927 | post_proj | 423 | 2048 | 75.33 |
-| gsm8k_colar_c5 [ARTIFACT] | 1160927 | post_proj | 203 | 2048 | 69.50 |
-| prosqa_route_b [ARTIFACT] | 1160546 | pre_proj | 182 | 256 | 2.67 |
-| prosqa_route_b [ARTIFACT] | 1160546 | post_proj | 182 | 2048 | 2.67 |
-| prosqa_colar_ca [ARTIFACT] | 1160546 | post_proj | 187 | 2048 | 1.83 |
-| prosqa_colar_c5 [ARTIFACT] | 1160546 | post_proj | 94 | 2048 | 2.00 |
+| Model | Review status and scope | Job | Space | n at L=6 | Width | Mean dimensions at 95% gold gradient energy |
+| --- | --- | --- | --- | --- | --- | --- |
+| gsm8k_route_b [ARTIFACT] | [UNVERIFIED — UNSCHEDULED] diagnostic | 1160926 | pre_proj | 412 | 256 | 49.17 |
+| gsm8k_route_b [ARTIFACT] | [UNVERIFIED — UNSCHEDULED] diagnostic | 1160926 | post_proj | 412 | 2048 | 129.83 |
+| gsm8k_colar_ca [ARTIFACT] | [UNVERIFIED — UNSCHEDULED] diagnostic | 1160927 | post_proj | 423 | 2048 | 75.33 |
+| gsm8k_colar_c5 [ARTIFACT] | [UNVERIFIED — UNSCHEDULED] diagnostic | 1160927 | post_proj | 203 | 2048 | 69.50 |
+| prosqa_route_b [ARTIFACT] | [BLOCKED] shortcut failure | 1160546 | pre_proj | 182 | 256 | 2.67 |
+| prosqa_route_b [ARTIFACT] | [BLOCKED] shortcut failure | 1160546 | post_proj | 182 | 2048 | 2.67 |
+| prosqa_colar_ca [ARTIFACT] | [BLOCKED] shortcut failure | 1160546 | post_proj | 187 | 2048 | 1.83 |
+| prosqa_colar_c5 [ARTIFACT] | [BLOCKED] shortcut failure | 1160546 | post_proj | 94 | 2048 | 2.00 |
 
 ## Active replacements
 
@@ -450,7 +469,7 @@ Each row checks saved weights at bs=1. New outputs go under `outputs/review_froz
 
 | Task | Frozen models | Status |
 | --- | --- | --- |
-| unified | Unified probe (c=1, 2, 3, 5) | [RUNNING — 1164634] |
+| unified | Unified probe (c=1, 2, 3, 5) | [COMPLETED — 1164634] |
 | m1-0 | `local_colar_gen_r1_s0`, `causal_q_colar_gen_r1_s0` | [PENDING — 1164635] |
 | residual-0 | `m2_local_colar_gen_r5_s0`, `m2_res_colar_gen_r5_lam0.02_s0`, `m2_res_colar_gen_r5_lam0.1_s0`, `m2_res_colar_gen_r5_lam0.5_s0` | [PENDING — 1164636] |
 | c1-0 | `ta_idtok_colar_c2_s0`, `full_p2a_colar_c1_c2_cp2_s0`, `ta_idtok_colar_c3_s0`, `full_p2a_colar_c1_c3_cp3_s0` | [PENDING — 1164637] |
@@ -463,7 +482,7 @@ Each row checks saved weights at bs=1. New outputs go under `outputs/review_froz
 ### Measurement scope
 
 - Full test answer accuracy counts correct answers over all examples, including parse failures. GSM8K-Aug has 1,319 examples and ProntoQA v2 has 800. OOD math covers SVAMP (300), GSM-Hard (1,319) and MultiArith (180, duplicates retained). Use the current numeric Decimal grader and normalized text matching for logic. Preserve raw predictions and report parse counts.
-- Frozen non-CODI models use greedy A100 BF16 bs=1. The paired replay also runs bs=32 on the three seed-zero cells assigned to it. Each non-CODI timing job covers its listed methods and seeds on one full A100 BF16 using the same 200-example prefix, synchronized bs=1.
+- M3 frozen non-CODI models use greedy A100 BF16 bs=1. The paired replay also runs bs=32 on the three seed-zero cells assigned to it. Each non-CODI timing job covers its listed methods and seeds on one full A100 BF16 using the same 200-example prefix, synchronized bs=1.
 - CODI uses fixed final weights after ten epochs, A100 BF16, microbatch 8, effective batch 128, evaluation batch 32 and a separate bs=1 timing pass. The EOS probe uses a 40 GB A100 slice, 20,000 updates and batch 16. Review StepFull, ProbAll and Valid on the full test denominator.
 - For every promoted mean report all three training seeds and sample SD (ddof=1). Keep ceiling, TF, free-running, error types, latent count, KV and both timing modes with the comparison. None can be inferred from answer accuracy.
 
@@ -475,13 +494,15 @@ Panel SHA-256 `9182f0426b87bd98b9a1b3db27de025c5b35a42945d9b4cce8824c4296b5b3e4`
 
 Frozen evaluation SHA-256 `1ead5dec674932646ce316897b216f86bafb45c6556e69a8d5e46f50e188a48b`
 
+Probe comparison SHA-256 `456f7e851edb80591d4c26c0440c77100daf7336ea85b912abfe593a49b82fe1`
+
 BBH replay SHA-256 `dcbc9829eabb1a024761c7a1b9403ea16c06f9281e39234961796d5655384233`
 
 BBH input manifest SHA-256 `8b1caa7c7573bd018c46daf13b238ab6d5c53766ef0ef5b120c89faaf798c498`
 
 Prediction review SHA-256 `55ca71225cee9300dfaaad1ac852c374b60f8ce471014c9f087ba94f66d28b71`
 
-Metric sources SHA-256 `73da434df408e1cef7fdc9760ca0dd7cc2c75ee34621ecc2d424f6a30966559d`
+Metric sources SHA-256 `a218e9c457f8b49938a38a2ba16c072e8d64f7f74bc17e74dac4ae567ca1c927`
 
 The ten epoch allocations for each seed form a single training run. Each subsequent epoch and probe requires the prior job to finish successfully. The [protocol](docs/codi_protocol.md) lists output paths, gates and review steps.
 
@@ -527,7 +548,7 @@ The ten epoch allocations for each seed form a single training run. Each subsequ
 - [PENDING — 1163745] `panel/prontoqa-2`
 - [PENDING — 1163746] `panel/timing-gsm8k`
 - [PENDING — 1163747] `panel/timing-prontoqa`
-- [RUNNING — 1164634] `frozen/unified`
+- [COMPLETED — 1164634] `frozen/unified`
 - [PENDING — 1164635] `frozen/m1-0`
 - [PENDING — 1164636] `frozen/residual-0`
 - [PENDING — 1164637] `frozen/c1-0`
@@ -554,6 +575,7 @@ The ten epoch allocations for each seed form a single training run. Each subsequ
 
 ## Recent Changelog
 
+- 2026-12-28. Updated the [unified probe replay](#unified-probe-replay) and added metric-specific review status to the recorded tables. Kept both sets of probe measurements.
 - 2026-12-28. Added a separate frozen synthetic evaluation and checked single-slot transitions and semantic label denominators. Registered inference-only replays of earlier panels.
 - 2026-12-28. Regraded historical predictions and checked paired fallback decisions. The original GSM-Hard and multi-slot rows remain in the archive at revision `fcd77a0`.
 - 2026-12-28. Restored disk-derived Tables 1–8 and selected 8a–8f diagnostics. Separated artifact checks, current replay reviews and unscheduled gaps. Preserved the complete earlier log and its original claim ledger in the archive.

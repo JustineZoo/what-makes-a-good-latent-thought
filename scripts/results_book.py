@@ -11,7 +11,7 @@ if __package__:
 else:
     import current_runs as run, replay_panel as panel, result_evidence as evidence
 
-from scripts import frozen_eval as frozen, check_synthetic as synthetic
+from scripts import frozen_eval as frozen, check_synthetic as synthetic, result_status as review
 
 CURRENT = tuple(t for t in run.TASKS if t != "timing")
 HISTORY = "72a2f496e4f1ec5d0106628ed700ca3172ef3f83218fc03afa45647a6f81593d"
@@ -120,8 +120,10 @@ def render(jobs, diagnostics, *, document=None):
         return " | ".join(tag(t) for t in tasks)
 
     jobs = dict(jobs)
+    probe_job = run.read(review.PROBE_RECORD)["job"]
     for k, jid in frozen.registration().items():
-        jobs.setdefault(k, ("PENDING", jid))
+        initial = "COMPLETED" if k == frozen.PROBE and jid == probe_job else "PENDING"
+        jobs.setdefault(k, (initial, jid))
     approved = reviewed_answers(jobs, run.read(Path("configs/reviewed_answers.json")), disk=False)
     claims = (["**Only these frozen-weight answer replays have been reviewed.** "
                "Report accuracy on the full split (A100 BF16 bs=1). The seed order is 0, 1, 2. "
@@ -134,13 +136,22 @@ def render(jobs, diagnostics, *, document=None):
         "# Results Log", "",
         "## Claim Ledger", "",
         *claims,
+        "**How to read the status column.** Only explicitly reviewed cells in the claim ledger can be "
+        "cited as current. All other displayed scores are historical or diagnostic. An artifact tag "
+        "describes the source. A PASS in a gate column describes that gate alone.", "",
+        "- **Replacement queued** and **verification in progress** identify pending and running jobs "
+        "for the named measures. Follow the job IDs in the register for split and seed coverage.",
+        "- **Unverified — unscheduled** means no active replacement or review job for that scope. "
+        "Rescoring and independent reruns can support a calculation while the original implementation remains unverified.",
+        "- **Blocked** means that a failed gate, shortcut or unresolved disagreement prevents reuse. "
+        "No job can promote its own result by finishing.", "",
         "Start with the [recorded measurements](#recorded-measurements) for the original experiments. "
         "Use the [per-seed replacement register](#active-replacements) for the current implementation. "
         "Check the [queue](#current-queue-snapshot-2026-12-28) for dependencies.", "",
         "| Scope | Evidence and interpretation | Current status |",
         "| --- | --- | --- |",
         "| Tables 1–4 | Probe recovery, depth controls, data audit and C1 measurements | "
-        "[PARTIAL] Original evaluator revisions unverified. See the [CPU replication](#frozen-bbh-replay) and [frozen evaluations](#earlier-frozen-weight-replays). |",
+        "[PARTIAL] [Table 1 mismatch](#unified-probe-replay). Original evaluator revisions unverified. See the [CPU replication](#frozen-bbh-replay) and [frozen evaluations](#earlier-frozen-weight-replays). |",
         "| Tables 5–6 | M1 recovery and generator accuracy measure different stages. "
         "M2 compares generators at similar latent counts. | [PARTIAL] Historical pilots. "
         "The recorded failed reconstruction gates remain blocked. |",
@@ -151,13 +162,14 @@ def render(jobs, diagnostics, *, document=None):
         "[GSM8K v2 jobs](#active-replacements). No pooled v1 or legacy comparison. |",
         "| Tables 8a–8f | Exploratory diagnostic subsets | [POST-PLAN EXTENSION] "
         "Other slices remain [archived](results_log_archive.md#pre-certification-snapshot-1624a13) and unverified. |", "",
-        *synthetic.render(),
+        *review.probe_table(jobs),
+        review.annotate("\n".join(synthetic.render()), jobs),
         "**Diagnostic checks.** Table 8d counts changes in correctness, including repeated interventions "
         "on one problem. A wrong answer changing to another wrong answer contributes zero flips. "
         "The verifier pairs the cached baseline and extracted counterfactual answer at each slot. "
         "For Table 8f it recounts local uptake over eligible edits and outcome labels over edits "
         "with unique targets. It cannot independently establish the semantic validity of those labels.", "",
-        evidence.snapshot(document).rstrip(), "",
+        review.annotate(evidence.snapshot(review.raw_document(document)), jobs).rstrip(), "",
         "## Active replacements", "",
         "Each cell names its producing job. COMPLETED alone means review is still required. Check the [queue](#current-queue-snapshot-2026-12-28) "
         "for prerequisites. Hold three-seed comparisons until all inputs pass the evidence review. "
@@ -201,7 +213,7 @@ def render(jobs, diagnostics, *, document=None):
         "GSM8K-Aug has 1,319 examples and ProntoQA v2 has 800. OOD math covers SVAMP (300), "
         "GSM-Hard (1,319) and MultiArith (180, duplicates retained). Use the current numeric Decimal "
         "grader and normalized text matching for logic. Preserve raw predictions and report parse counts.",
-        "- Frozen non-CODI models use greedy A100 BF16 bs=1. The paired replay also runs bs=32 on "
+        "- M3 frozen non-CODI models use greedy A100 BF16 bs=1. The paired replay also runs bs=32 on "
         "the three seed-zero cells assigned to it. Each non-CODI timing job covers its listed methods "
         "and seeds on one full A100 BF16 using the same 200-example prefix, synchronized bs=1.",
         "- CODI uses fixed final weights after ten epochs, A100 BF16, microbatch 8, effective batch 128, "
@@ -214,6 +226,7 @@ def render(jobs, diagnostics, *, document=None):
         "Implementation SHA-256 `" + run.fingerprint() + "`",
         "","Panel SHA-256 `" + panel.fingerprint() + "`",
         "","Frozen evaluation SHA-256 `" + frozen.fingerprint() + "`",
+        "","Probe comparison SHA-256 `" + run.sha_file(review.PROBE_RECORD) + "`",
         "","BBH replay SHA-256 `" + run.sha_file(synthetic.REPORT) + "`",
         "","BBH input manifest SHA-256 `" + run.sha_file(synthetic.PINS) + "`",
         "","Prediction review SHA-256 `" + run.sha_file(frozen.grade.RECORDS) + "`",
@@ -250,6 +263,8 @@ def render(jobs, diagnostics, *, document=None):
         "- Treat figures, previously distributed reports, drafts and public summaries as historical until "
         "regenerated from approved cells. External checkpoints and anonymous packaging await release review.",
         "", "## Recent Changelog", "",
+        "- 2026-12-28. Updated the [unified probe replay](#unified-probe-replay) and added "
+        "metric-specific review status to the recorded tables. Kept both sets of probe measurements.",
         "- 2026-12-28. Added a separate frozen synthetic evaluation and checked single-slot "
         "transitions and semantic label denominators. Registered inference-only replays of earlier panels.",
         "- 2026-12-28. Regraded historical predictions and checked paired fallback decisions. "

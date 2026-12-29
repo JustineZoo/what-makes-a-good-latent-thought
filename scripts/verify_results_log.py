@@ -548,12 +548,35 @@ def _extract_pending_jids(active_text: str) -> List[Tuple[int, str]]:
     return uniq
 
 
+def _historical_rows(text: str, *, pending_only: bool = False) -> str:
+    """Exclude replacement IDs only from the historical artifact/log-pair lookup.
+
+    The active register still checks every producing job. The generated document
+    check rejects missing or substituted IDs, labels, assignments and metrics.
+    """
+    state = "REPLACEMENT QUEUED" if pending_only else "REPLACEMENT QUEUED|VERIFICATION IN PROGRESS"
+    ids = re.compile(r"\[(?:" + state + r")\] 1\d{6}\b(?:, 1\d{6}\b)*")
+    lines = []
+    in_table = False
+    for line in text.splitlines(keepends=True):
+        if not line.startswith("| "):
+            in_table = False
+        elif " | Review status and scope | " in line:
+            in_table = True
+        elif in_table and line.count("|") >= 3:
+            columns = line.split("|")
+            columns[2] = ids.sub("", columns[2])
+            line = "|".join(columns)
+        lines.append(line)
+    return "".join(lines)
+
+
 def _extract_certified_jids(active_text: str) -> List[Tuple[int, str]]:
     """Collect (lineno, jobid) pairs on table rows/clauses explicitly tagged [CERTIFIED]."""
     no_comments = _strip_html_comments(active_text)
     found: List[Tuple[int, str]] = []
     seen: Set[Tuple[int, str]] = set()
-    for lineno, line in enumerate(no_comments.splitlines(), 1):
+    for lineno, line in enumerate(_historical_rows(no_comments).splitlines(), 1):
         for claim in re.finditer(r"\b(1\d{6})\b[`* ,():-]*COMPLETED\b", line, re.I):
             found.append((lineno, claim[1]))
         if "[CERTIFIED]" not in line and "[ARTIFACT]" not in line:
@@ -757,7 +780,8 @@ def main(argv: List[str] | None = None) -> int:
     log_text = active_text
     if production and args.check_sacct:
         # A pending allocation has no stdout yet. Verify its submitted script via Slurm.
-        log_text = re.sub(r"\[PENDING — 1\d{6}\]", "", active_text)
+        log_text = _historical_rows(active_text, pending_only=True)
+        log_text = re.sub(r"\[PENDING — 1\d{6}\]", "", log_text)
         log_text = re.sub(r"\b1\d{6} was cancelled\b", "", log_text)
     slurm_errs, slurm_checked, slurm_missing = check_local_slurm_logs(log_text, repo_root)
     errors.extend(slurm_errs)

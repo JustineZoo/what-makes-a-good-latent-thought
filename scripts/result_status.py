@@ -1,0 +1,193 @@
+"""Attach review scope without changing the historical extractor pinned to live jobs."""
+from __future__ import annotations
+
+from collections import defaultdict
+from pathlib import Path
+import re
+
+from scripts import current_runs as run, frozen_eval as frozen, replay_panel as panel, result_evidence as evidence
+
+UNSCHEDULED = "[UNVERIFIED — UNSCHEDULED]"
+BLOCKED = "[BLOCKED]"
+QUEUED = "[REPLACEMENT QUEUED]"
+RUNNING = "[VERIFICATION IN PROGRESS]"
+COLUMN = "Review status and scope"
+PROBE_RECORD = Path("configs/unified_replay.json")
+PROBE_METRICS = ("reconstruction_ceiling_lower_bound", "teacher_forced", "free_running")
+
+
+def probe_record():
+    """Read both evaluations, retaining the exact rates before display rounding."""
+    d = frozen.directory(frozen.PROBE)
+    receipt = run.read(d / "unified.json")
+    before = run.read(Path("outputs/track_a_unified_probe/unified_probe_metrics.json"))
+    after = {}
+    original = {}
+    for c in frozen.FACTORS:
+        for target, metrics in ((original, before[f"c={c}"]), (after, run.read(d / f"probe{c}.json"))):
+            frozen.validate_probe(metrics, c)
+            target[str(c)] = [metrics[k]["step_exact_accuracy"] for k in PROBE_METRICS]
+    return dict(job=receipt["job"], implementation=receipt["implementation"], original=original, replay=after,
+                receipt_sha256=run.sha_file(d / "unified.json"))
+
+
+def check_probe():
+    record = run.read(PROBE_RECORD)
+    run.require(probe_record() == record, "probe comparison differs from disk")
+    log = Path(f"logs/freeze_unified_{record['job']}.out").read_text()
+    run.require("gpu=Tesla V100-PCIE-16GB dtype=FP16" in log and
+                "Namespace(task='unified', batch_size=1," in log, "probe execution metadata mismatch")
+    d = frozen.directory(frozen.PROBE)
+    paths = [d / "unified.json", *(d / f"probe{c}.json" for c in frozen.FACTORS)]
+    pins = {s.split("  ", 1)[1] for s in Path("configs/metric_sources.sha256").read_text().splitlines()}
+    run.require(all(str(p) in pins for p in paths), "untracked probe artifacts")
+
+
+def probe_table(jobs):
+    data = run.read(PROBE_RECORD)
+    status, jid = jobs[frozen.PROBE]
+    run.require(jid == data["job"] and status == "COMPLETED" and data["implementation"] == frozen.fingerprint(),
+                "recorded probe completion or implementation mismatch")
+    lines = ["### Unified probe replay", "",
+             f"{BLOCKED} Table 1 still needs reconciliation. Job {jid} completed with exit 0:0. "
+             "The frozen replay used a V100 FP16 backbone, FP32 decoder and bs=1. Each score is "
+             "mean step exactness over 1,301 nonempty GSM8K traces out of 1,319, with one probe per factor. "
+             "The reconstruction scores are lower bounds. Each pair shows original → replay. "
+             "The original batch and dtype remain unverified. These differences cannot be attributed "
+             "to batching alone.", "",
+             "Compare `outputs/track_a_unified_probe/unified_probe_metrics.json` with "
+             "`outputs/review_frozen_unified/` and the [unrounded rates](configs/unified_replay.json).", "",
+             "| Factor | Review status and scope | Reconstruction | Teacher-forced | Free-running |",
+             "| --- | --- | --- | --- | --- |"]
+    for c in frozen.FACTORS:
+        pairs = zip(data["original"][str(c)], data["replay"][str(c)], strict=True)
+        cells = [f"{evidence.rate(old):.2%} → {evidence.rate(new):.2%}" for old, new in pairs]
+        run.require(len(cells) == 3, "missing probe measure")
+        lines.append(f"| {c} | {BLOCKED} · unresolved difference | " + " | ".join(cells) + " |")
+    return lines + [""]
+
+
+def work(jobs, tasks, scope):
+    """Show all producing jobs for this scope, including partially completed cohorts."""
+    states = defaultdict(list)
+    for task in dict.fromkeys(tasks):
+        if task not in jobs:
+            return f"{UNSCHEDULED} {scope}"
+        state, jid = jobs[task]
+        states[state].append(jid)
+    run.require(states and set(states) <= {"PENDING", "RUNNING", "COMPLETED"}, "invalid replay assignment")
+    labels = {"PENDING": QUEUED, "RUNNING": RUNNING, "COMPLETED": UNSCHEDULED + " review due after"}
+    return scope + " " + " · ".join(labels[s] + " " + ", ".join(ids) for s, ids in states.items())
+
+
+def row_status(jobs, heading, header, cells):
+    first, second = header[:2]
+    label = cells[0].split(" ", 1)[0].strip("`")
+    if first == "Compression":
+        if jobs[frozen.PROBE] == ("COMPLETED", run.read(PROBE_RECORD)["job"]):
+            return f"{BLOCKED} [probe mismatch](#unified-probe-replay)"
+        return work(jobs, [frozen.PROBE], "probe")
+    if "prosqa" in label.lower():
+        return f"{BLOCKED} shortcut failure"
+    if first == "Codec":
+        if "FAIL" in cells[-1]:
+            return f"{BLOCKED} dev gate failed"
+        tasks = [t for t in frozen.TASKS for g in frozen.groups(t)
+                 if any(p.parent.name == label for p in frozen.paths(t, g)[1:2])]
+        if tasks:
+            return work(jobs, tasks, "ceilings")
+    if first == "Run prefix":
+        traces = second == "Test ceiling"
+        tasks = [t for t in frozen.TASKS if label in frozen.groups(t)]
+        if tasks:
+            if traces and len(frozen.paths(tasks[0], label)) == 1:
+                return f"{UNSCHEDULED} EOS probe"
+            scope = "codec traces" if traces else "answers, #L and parse counts"
+            status = work(jobs, tasks, scope)
+            if "ms/ex" in header and cells[-2] != "—":
+                status += f"<br>{UNSCHEDULED} timing and KV"
+            return status
+        if label.startswith("m3_"):
+            logic = label.startswith("m3_prontoqa_v2_")
+            ds = "prontoqa" if logic else "gsm8k"
+            family = label.removeprefix("m3_prontoqa_v2_" if logic else "m3_").removesuffix(
+                "_15ep" if logic else "_10ep")
+            panels = [f"{ds}-{s}" for s in range(3)]
+            run.require(family in panel.families(panels[0]), f"unknown M3 family {label}")
+            if traces:
+                if family not in ("route_b", "rap_gen", "rb_gen"):
+                    return f"{UNSCHEDULED} EOS probe"
+                tasks = [t for t in panels if ds in panel.splits(t, family)]
+                status = work(jobs, tasks, "codec traces")
+                if len(tasks) < 3:
+                    status += f"<br>{UNSCHEDULED} seed 0 traces"
+                return status
+            tasks = panels.copy()
+            if not logic and family in panel.REPLAY:
+                tasks.insert(0, "replay")
+            scope = "test" if logic else "test, OOD and parse counts"
+            if cells[2] != "—":
+                scope += " and #L"
+            status = work(jobs, tasks, scope)
+            status += "<br>" + work(jobs, ["timing-" + ds], "timing and KV")
+            if not logic:
+                status += f"<br>{UNSCHEDULED} GSM-Symbolic"
+            return status
+        run.require(label in evidence.EXTRA, f"unmapped run {label}")
+    if first == "System":
+        return f"{UNSCHEDULED} independent replay only"
+    if heading.startswith("### 3."):
+        return f"{UNSCHEDULED} " + ("configured targets only" if first == "Phase" else "recount matched")
+    if first == "Split" and second == "Files":
+        return f"{UNSCHEDULED} rescoring only"
+    if first == "Generator":
+        return f"{UNSCHEDULED} flow pilot"
+    if heading.startswith("### 8") or label in evidence.EXTRA or first == "Codec":
+        return f"{UNSCHEDULED} diagnostic"
+    raise ValueError(f"unmapped measurement {heading} {label}")
+
+
+def annotate(text, jobs):
+    """Insert one generated column into every measurement table. Preserve the raw cells."""
+    result, heading, header = [], "", None
+    for line in text.splitlines(keepends=True):
+        if line.startswith("### "):
+            heading = line.strip()
+        if not line.startswith("| "):
+            header = None
+            if line.startswith(("**prontoqa_v2**", "**prosqa**")):
+                line = (BLOCKED if line.startswith("**prosqa") else UNSCHEDULED) + " " + line
+            result.append(line)
+            continue
+        cells = [x.strip() for x in line.split("|")[1:-1]]
+        if header is None:
+            header, status = cells, COLUMN
+        elif cells[0] == "---":
+            status = "---"
+        else:
+            status = row_status(jobs, heading, header, cells)
+        left, right = line.split(" | ", 1)
+        result.append(f"{left} | {status} | {right}")
+    return "".join(result)
+
+
+def raw_document(text=None):
+    """Recover the exact signed measurement block for the pinned historical verifier.
+
+    check_document independently regenerates the removed labels and compares the full document.
+    """
+    if text is None:
+        text = Path("results_log.md").read_text()
+    block = evidence.section(text)
+    raw, labeled = [], False
+    for line in block.splitlines(keepends=True):
+        if not line.startswith("| "):
+            labeled = False
+            line = re.sub(r"^\[(?:BLOCKED|UNVERIFIED — UNSCHEDULED)\] (?=\*\*(?:prosqa|prontoqa_v2)\*\*)", "", line)
+        else:
+            labeled = labeled or f" | {COLUMN} | " in line
+            if labeled:
+                first, _, rest = line.split(" | ", 2)
+                line = first + " | " + rest
+        raw.append(line)
+    return text.replace(block, "".join(raw))

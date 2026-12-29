@@ -10,7 +10,8 @@ from scripts.verify_results_log import check_local_slurm_logs
 
 def test_displayed_tables_are_bound_and_distinct_from_current_claims():
     text = Path("results_log.md").read_text()
-    block = evidence.snapshot(text)
+    block = evidence.section(text)
+    evidence.snapshot(book.review.raw_document(text))
     assert all(f"### {n}." in block for n in (*range(1, 9), *("8" + c for c in "abcdef")))
     assert "m3_route_b_10ep" in block and "m3_nocot_10ep" in block
     assert " [PARTIAL] · [replay]" in block
@@ -25,7 +26,7 @@ def test_displayed_tables_are_bound_and_distinct_from_current_claims():
 
 
 def test_snapshot_cannot_substitute_for_disk(monkeypatch, tmp_path):
-    block = evidence.snapshot()
+    block = evidence.snapshot(book.review.raw_document())
     text = block + evidence.END
     monkeypatch.setattr(evidence, "rebuild", lambda root, sources: block + "bad")
     with pytest.raises(ValueError, match="disagree"):
@@ -43,7 +44,7 @@ def test_snapshot_cannot_substitute_for_disk(monkeypatch, tmp_path):
 
 
 def test_snapshot_hash_is_for_the_full_rendered_block():
-    assert hashlib.sha256(evidence.snapshot().encode()).hexdigest() == evidence.DIGEST
+    assert hashlib.sha256(evidence.snapshot(book.review.raw_document()).encode()).hexdigest() == evidence.DIGEST
 
 
 @pytest.mark.parametrize("gate", [None, 1, "true", False])

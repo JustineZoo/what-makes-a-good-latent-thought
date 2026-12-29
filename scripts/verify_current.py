@@ -158,7 +158,8 @@ def check(text, states=None, source_only=False, staged=False, preparing=False):
     run.require(replay == run.read(book.synthetic.REPORT), "synthetic replay mismatch")
     pins = {s.split("  ", 1)[1] for s in Path("configs/metric_sources.sha256").read_text().splitlines()}
     run.require(checked | set(replay["files"]) <= pins, "untracked raw diagnostics")
-    book.evidence.check_disk(text)
+    book.review.check_probe()
+    book.evidence.check_disk(book.review.raw_document(text))
     errors.extend(check_headlines(history))
     book.reviewed_answers(register, run.read(Path("configs/reviewed_answers.json")), disk=True)
     if states is None:
@@ -295,8 +296,8 @@ def citation_blockers(text):
         reasons.append(f"{pending} registered jobs unfinished")
     if expected - reviews.keys():
         reasons.append(f"{len(expected - reviews.keys())} unreviewed three-seed answer cells")
-    if "[ARTIFACT]" in book.evidence.section(text) or "[PARTIAL]" in text:
+    if book.review.UNSCHEDULED in text or "[ARTIFACT]" in book.evidence.section(text) or "[PARTIAL]" in text:
         reasons.append("historical tables still lack full execution evidence")
     if "BLOCKED" in text:
-        reasons.append("blocked gates or shortcut failures remain")
+        reasons.append("failed gates, shortcut failures or unresolved replay differences remain")
     return ["[citation] " + reason for reason in reasons]
