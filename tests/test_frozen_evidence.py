@@ -71,3 +71,25 @@ def test_no_unregistered_frozen_job(monkeypatch):
     with pytest.raises(ValueError):
         gate.verify_submission("c1-0", frozen.fingerprint(), "sbatch run_current.sbatch c1-0 bad",
                                Path(frozen.WRAPPER).read_text(), None)
+
+
+def test_packed_synthetic_masks_and_padding():
+    from scripts.check_synthetic import validate
+    row = dict(prompts="1"*64, answers="2"*64, predictions="3"*64, n=1,
+               correct=1, correct_mask="80", reconstructed=2000, reconstruction_n=2048)
+    validate(row)
+    for wrong in (dict(correct=0), dict(n=2048), dict(correct_mask="01"), dict(reconstructed=2049)):
+        with pytest.raises(ValueError):
+            validate(dict(row, **wrong))
+
+
+def test_semantic_edit_denominators():
+    from scripts.check_diagnostics import check_semantic
+    rows = [dict(idx=i, t=1, has_unique_y_cf=i == 0,
+                 semantic_edit=dict(outcome_class="faithful_e2e", local_operand_uptake=i == 0))
+            for i in range(2)]
+    report = dict(n_eligible=2, n_unique_y_cf=1, local_uptake_semantic=.5, faithful_e2e_rate=1., oce_rate=0.)
+    check_semantic(rows, report)
+    for wrong in (dict(n_unique_y_cf=2), dict(faithful_e2e_rate=.5), dict(local_uptake_semantic=1.)):
+        with pytest.raises(ValueError):
+            check_semantic(rows, dict(report, **wrong))

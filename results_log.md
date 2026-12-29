@@ -8,12 +8,29 @@ Start with the [recorded measurements](#recorded-measurements) for the original 
 
 | Scope | Evidence and interpretation | Current status |
 | --- | --- | --- |
-| Tables 1–4 | Probe recovery, depth controls, data audit and C1 measurements | [PARTIAL] Original evaluator revisions unverified. No new synthetic work scheduled. |
+| Tables 1–4 | Probe recovery, depth controls, data audit and C1 measurements | [PARTIAL] Original evaluator revisions unverified. See the [CPU replication](#frozen-bbh-replay) and [frozen evaluations](#earlier-frozen-weight-replays). |
 | Tables 5–6 | M1 recovery and generator accuracy measure different stages. M2 compares generators at similar latent counts. | [PARTIAL] Historical pilots. The recorded failed reconstruction gates remain blocked. |
 | Tables 7–8 | ProntoQA v2 and GSM8K frozen-weight answers and timing | [Replacement jobs by measure](#active-replacements). Historical probes remain separate. |
 | ProsQA | Prompt-only shortcuts exceeded the audit threshold | BLOCKED for reasoning claims. |
 | CODI | Protocol v2 changes filtering, teacher passes, accumulation and decoding | [GSM8K v2 jobs](#active-replacements). No pooled v1 or legacy comparison. |
 | Tables 8a–8f | Exploratory diagnostic subsets | [POST-PLAN EXTENSION] Other slices remain [archived](results_log_archive.md#pre-certification-snapshot-1624a13) and unverified. |
+
+### Frozen BBH replay
+
+Table 2 follow-up on CPU FP32 with [weight hashes](configs/bbh_inputs.sha256) and [counts by training and evaluation seed](configs/bbh_replay.json). Each training seed pools three equal batches of 2,048 examples. Values show mean accuracy and population SD (ddof=0) over s0, s1 and s2. Depth 8 also lists each seed. A dash means the depth was outside the recorded panel.
+
+| System | Depth 1 | Depth 2 | Depth 4 | Depth 8 |
+| --- | --- | --- | --- | --- |
+| AR [ARTIFACT] | 100.00 ± 0.00% | 100.00 ± 0.00% | 99.77 ± 0.23% | 1.95 ± 0.24% (2.23, 1.64, 1.97) |
+| Larger head [ARTIFACT] | 99.77 ± 0.17% | 99.96 ± 0.03% | 78.41 ± 5.35% | 2.45 ± 0.20% (2.33, 2.73, 2.28) |
+| Two passes [ARTIFACT] | 100.00 ± 0.00% | 100.00 ± 0.00% | 99.69 ± 0.21% | 1.78 ± 0.06% (1.79, 1.86, 1.71) |
+| C3a T=1 [ARTIFACT] | — | — | 98.22 ± 2.49% | 60.89 ± 12.42% (44.21, 64.49, 73.97) |
+| C3a T=4 [ARTIFACT] | — | — | 99.11 ± 1.22% | 80.52 ± 10.74% (65.74, 84.86, 90.95) |
+| C3a T=16 [ARTIFACT] | — | — | 99.14 ± 1.16% | 78.82 ± 10.38% (64.76, 82.19, 89.50) |
+
+Evaluation seeds 12345, 12346 and 12347 restart at each depth. The replay retains compressed correctness masks in `outputs/verification_20261228_1919/bbh/`. Each checkpoint and refinement setting also has a separate bs=1 smoke example, excluded from the rates. Sampling noise and seed order limit comparison to the historical runs. This is an independent evaluation of the saved weights.
+
+**Diagnostic checks.** Table 8d counts changes in correctness, including repeated interventions on one problem. A wrong answer changing to another wrong answer contributes zero flips. The verifier pairs the cached baseline and extracted counterfactual answer at each slot. For Table 8f it recounts local uptake over eligible edits and outcome labels over edits with unique targets. It cannot independently establish the semantic validity of those labels.
 
 ## Recorded measurements
 
@@ -433,7 +450,7 @@ Each row checks saved weights at bs=1. New outputs go under `outputs/review_froz
 
 | Task | Frozen models | Status |
 | --- | --- | --- |
-| unified | Unified probe (c=1, 2, 3, 5) | [PENDING — 1164634] |
+| unified | Unified probe (c=1, 2, 3, 5) | [RUNNING — 1164634] |
 | m1-0 | `local_colar_gen_r1_s0`, `causal_q_colar_gen_r1_s0` | [PENDING — 1164635] |
 | residual-0 | `m2_local_colar_gen_r5_s0`, `m2_res_colar_gen_r5_lam0.02_s0`, `m2_res_colar_gen_r5_lam0.1_s0`, `m2_res_colar_gen_r5_lam0.5_s0` | [PENDING — 1164636] |
 | c1-0 | `ta_idtok_colar_c2_s0`, `full_p2a_colar_c1_c2_cp2_s0`, `ta_idtok_colar_c3_s0`, `full_p2a_colar_c1_c3_cp3_s0` | [PENDING — 1164637] |
@@ -458,9 +475,13 @@ Panel SHA-256 `9182f0426b87bd98b9a1b3db27de025c5b35a42945d9b4cce8824c4296b5b3e4`
 
 Frozen evaluation SHA-256 `1ead5dec674932646ce316897b216f86bafb45c6556e69a8d5e46f50e188a48b`
 
+BBH replay SHA-256 `dcbc9829eabb1a024761c7a1b9403ea16c06f9281e39234961796d5655384233`
+
+BBH input manifest SHA-256 `8b1caa7c7573bd018c46daf13b238ab6d5c53766ef0ef5b120c89faaf798c498`
+
 Prediction review SHA-256 `55ca71225cee9300dfaaad1ac852c374b60f8ce471014c9f087ba94f66d28b71`
 
-Metric sources SHA-256 `388fcaa7777e5427dd22f5a6ca6f19fff8856c05404824eb03488e4bdff6367e`
+Metric sources SHA-256 `73da434df408e1cef7fdc9760ca0dd7cc2c75ee34621ecc2d424f6a30966559d`
 
 The ten epoch allocations for each seed form a single training run. Each subsequent epoch and probe requires the prior job to finish successfully. The [protocol](docs/codi_protocol.md) lists output paths, gates and review steps.
 
@@ -506,7 +527,7 @@ The ten epoch allocations for each seed form a single training run. Each subsequ
 - [PENDING — 1163745] `panel/prontoqa-2`
 - [PENDING — 1163746] `panel/timing-gsm8k`
 - [PENDING — 1163747] `panel/timing-prontoqa`
-- [PENDING — 1164634] `frozen/unified`
+- [RUNNING — 1164634] `frozen/unified`
 - [PENDING — 1164635] `frozen/m1-0`
 - [PENDING — 1164636] `frozen/residual-0`
 - [PENDING — 1164637] `frozen/c1-0`
@@ -533,6 +554,7 @@ The ten epoch allocations for each seed form a single training run. Each subsequ
 
 ## Recent Changelog
 
+- 2026-12-28. Added a separate frozen synthetic evaluation and checked single-slot transitions and semantic label denominators. Registered inference-only replays of earlier panels.
 - 2026-12-28. Regraded historical predictions and checked paired fallback decisions. The original GSM-Hard and multi-slot rows remain in the archive at revision `fcd77a0`.
 - 2026-12-28. Restored disk-derived Tables 1–8 and selected 8a–8f diagnostics. Separated artifact checks, current replay reviews and unscheduled gaps. Preserved the complete earlier log and its original claim ledger in the archive.
 - 2026-12-28. Archived the previous log verbatim at revision `1624a13`. ProsQA v1 job 1153446 COMPLETED with exit 0:0 at the epoch budget boundary. Its continuations remain cancelled. The allocation did not produce a fixed-final result. See `logs/psq_codif_s0a_1153446.out`.

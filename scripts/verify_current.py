@@ -152,6 +152,12 @@ def check(text, states=None, source_only=False, staged=False, preparing=False):
                 run.require(Path(name).is_file(), f"missing frozen input {name}")
     if source_only:
         return errors
+    from scripts import check_diagnostics
+    checked = check_diagnostics.check()
+    replay = book.synthetic.collect()
+    run.require(replay == run.read(book.synthetic.REPORT), "synthetic replay mismatch")
+    pins = {s.split("  ", 1)[1] for s in Path("configs/metric_sources.sha256").read_text().splitlines()}
+    run.require(checked | set(replay["files"]) <= pins, "untracked raw diagnostics")
     book.evidence.check_disk(text)
     errors.extend(check_headlines(history))
     book.reviewed_answers(register, run.read(Path("configs/reviewed_answers.json")), disk=True)

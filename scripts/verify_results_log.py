@@ -625,6 +625,8 @@ def check_checkpoint_sha256(repo_root: Path, *, source_only: bool = False) -> Tu
     errs = []
     expected = {}
     manifests = ("verified_checkpoints.sha256", "replay_inputs.sha256")
+    if (repo_root / "run_frozen_eval.sbatch").exists():
+        manifests += ("frozen_inputs.sha256",)
     for name in manifests:
         manifest = repo_root / "configs" / name
         if not manifest.exists():
@@ -643,6 +645,12 @@ def check_checkpoint_sha256(repo_root: Path, *, source_only: bool = False) -> Tu
 
     def digest(rel):
         path = repo_root / rel
+        if rel.startswith("colar/"):
+            if __package__:
+                from .current_runs import MODEL
+            else:
+                from current_runs import MODEL
+            path = Path(MODEL).parents[2] / rel[6:]
         if not path.is_file():
             return None
         with path.open("rb") as f:

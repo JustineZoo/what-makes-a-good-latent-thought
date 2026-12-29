@@ -11,7 +11,7 @@ if __package__:
 else:
     import current_runs as run, replay_panel as panel, result_evidence as evidence
 
-from scripts import frozen_eval as frozen
+from scripts import frozen_eval as frozen, check_synthetic as synthetic
 
 CURRENT = tuple(t for t in run.TASKS if t != "timing")
 HISTORY = "72a2f496e4f1ec5d0106628ed700ca3172ef3f83218fc03afa45647a6f81593d"
@@ -140,7 +140,7 @@ def render(jobs, diagnostics, *, document=None):
         "| Scope | Evidence and interpretation | Current status |",
         "| --- | --- | --- |",
         "| Tables 1–4 | Probe recovery, depth controls, data audit and C1 measurements | "
-        "[PARTIAL] Original evaluator revisions unverified. No new synthetic work scheduled. |",
+        "[PARTIAL] Original evaluator revisions unverified. See the [CPU replication](#frozen-bbh-replay) and [frozen evaluations](#earlier-frozen-weight-replays). |",
         "| Tables 5–6 | M1 recovery and generator accuracy measure different stages. "
         "M2 compares generators at similar latent counts. | [PARTIAL] Historical pilots. "
         "The recorded failed reconstruction gates remain blocked. |",
@@ -151,6 +151,12 @@ def render(jobs, diagnostics, *, document=None):
         "[GSM8K v2 jobs](#active-replacements). No pooled v1 or legacy comparison. |",
         "| Tables 8a–8f | Exploratory diagnostic subsets | [POST-PLAN EXTENSION] "
         "Other slices remain [archived](results_log_archive.md#pre-certification-snapshot-1624a13) and unverified. |", "",
+        *synthetic.render(),
+        "**Diagnostic checks.** Table 8d counts changes in correctness, including repeated interventions "
+        "on one problem. A wrong answer changing to another wrong answer contributes zero flips. "
+        "The verifier pairs the cached baseline and extracted counterfactual answer at each slot. "
+        "For Table 8f it recounts local uptake over eligible edits and outcome labels over edits "
+        "with unique targets. It cannot independently establish the semantic validity of those labels.", "",
         evidence.snapshot(document).rstrip(), "",
         "## Active replacements", "",
         "Each cell names its producing job. COMPLETED alone means review is still required. Check the [queue](#current-queue-snapshot-2026-12-28) "
@@ -208,6 +214,8 @@ def render(jobs, diagnostics, *, document=None):
         "Implementation SHA-256 `" + run.fingerprint() + "`",
         "","Panel SHA-256 `" + panel.fingerprint() + "`",
         "","Frozen evaluation SHA-256 `" + frozen.fingerprint() + "`",
+        "","BBH replay SHA-256 `" + run.sha_file(synthetic.REPORT) + "`",
+        "","BBH input manifest SHA-256 `" + run.sha_file(synthetic.PINS) + "`",
         "","Prediction review SHA-256 `" + run.sha_file(frozen.grade.RECORDS) + "`",
         "","Metric sources SHA-256 `" + run.sha_file(Path("configs/metric_sources.sha256")) + "`", "",
         "The ten epoch allocations for each seed form a single training run. Each subsequent epoch "
@@ -242,6 +250,8 @@ def render(jobs, diagnostics, *, document=None):
         "- Treat figures, previously distributed reports, drafts and public summaries as historical until "
         "regenerated from approved cells. External checkpoints and anonymous packaging await release review.",
         "", "## Recent Changelog", "",
+        "- 2026-12-28. Added a separate frozen synthetic evaluation and checked single-slot "
+        "transitions and semantic label denominators. Registered inference-only replays of earlier panels.",
         "- 2026-12-28. Regraded historical predictions and checked paired fallback decisions. "
         "The original GSM-Hard and multi-slot rows remain in the archive at revision `fcd77a0`.",
         "- 2026-12-28. Restored disk-derived Tables 1–8 and selected 8a–8f diagnostics. "
