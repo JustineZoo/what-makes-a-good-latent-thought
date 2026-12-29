@@ -427,6 +427,22 @@ Each cell names its producing job. COMPLETED alone means review is still require
 | GSM8K-Aug test, OOD math, latency and KV | CODI v2 | [PENDING — 1163033] | [PENDING — 1163044] | [PENDING — 1163055] |
 | GSM8K-Aug EOS probe | CODI v2 | [PENDING — 1163034] | [PENDING — 1163045] | [PENDING — 1163056] |
 
+### Earlier frozen-weight replays
+
+Each row checks saved weights at bs=1. New outputs go under `outputs/review_frozen_<task>/`. The V100 FP16 backbone uses the four existing FP32 unified probes on nonempty traces. The A100 BF16 panels use validation, test and all three math OOD splits. Codec panels recompute validation and test ceilings plus test TF and FR. These jobs cannot repair a historical training defect.
+
+| Task | Frozen models | Status |
+| --- | --- | --- |
+| unified | Unified probe (c=1, 2, 3, 5) | [PENDING — 1164634] |
+| m1-0 | `local_colar_gen_r1_s0`, `causal_q_colar_gen_r1_s0` | [PENDING — 1164635] |
+| residual-0 | `m2_local_colar_gen_r5_s0`, `m2_res_colar_gen_r5_lam0.02_s0`, `m2_res_colar_gen_r5_lam0.1_s0`, `m2_res_colar_gen_r5_lam0.5_s0` | [PENDING — 1164636] |
+| c1-0 | `ta_idtok_colar_c2_s0`, `full_p2a_colar_c1_c2_cp2_s0`, `ta_idtok_colar_c3_s0`, `full_p2a_colar_c1_c3_cp3_s0` | [PENDING — 1164637] |
+| c1-1 | `ta_idtok_colar_c2_s1`, `full_p2a_colar_c1_c2_cp2_s1`, `ta_idtok_colar_c3_s1`, `full_p2a_colar_c1_c3_cp3_s1` | [PENDING — 1164638] |
+| c1-2 | `ta_idtok_colar_c2_s2`, `full_p2a_colar_c1_c2_cp2_s2`, `ta_idtok_colar_c3_s2`, `full_p2a_colar_c1_c3_cp3_s2` | [PENDING — 1164639] |
+| m2-0 | `m2_colar_7mod_c5_s0`, `m2_colar_7mod_c4_s0`, `m2_colar_ca_b12_4_s0`, `m2_compute_aware_gen_b12_4_s0` | [PENDING — 1164640] |
+| m2-1 | `m2_colar_7mod_c5_s1`, `m2_colar_7mod_c4_s1`, `m2_colar_ca_b12_4_s1`, `m2_compute_aware_gen_b12_4_s1` | [PENDING — 1164641] |
+| m2-2 | `m2_colar_7mod_c5_s2`, `m2_colar_7mod_c4_s2`, `m2_colar_ca_b12_4_s2`, `m2_compute_aware_gen_b12_4_s2` | [PENDING — 1164642] |
+
 ### Measurement scope
 
 - Full test answer accuracy counts correct answers over all examples, including parse failures. GSM8K-Aug has 1,319 examples and ProntoQA v2 has 800. OOD math covers SVAMP (300), GSM-Hard (1,319) and MultiArith (180, duplicates retained). Use the current numeric Decimal grader and normalized text matching for logic. Preserve raw predictions and report parse counts.
@@ -490,6 +506,15 @@ The ten epoch allocations for each seed form a single training run. Each subsequ
 - [PENDING — 1163745] `panel/prontoqa-2`
 - [PENDING — 1163746] `panel/timing-gsm8k`
 - [PENDING — 1163747] `panel/timing-prontoqa`
+- [PENDING — 1164634] `frozen/unified`
+- [PENDING — 1164635] `frozen/m1-0`
+- [PENDING — 1164636] `frozen/residual-0`
+- [PENDING — 1164637] `frozen/c1-0`
+- [PENDING — 1164638] `frozen/c1-1`
+- [PENDING — 1164639] `frozen/c1-2`
+- [PENDING — 1164640] `frozen/m2-0`
+- [PENDING — 1164641] `frozen/m2-1`
+- [PENDING — 1164642] `frozen/m2-2`
 
 ## Outstanding work outside active comparisons
 
