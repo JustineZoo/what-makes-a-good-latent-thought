@@ -41,8 +41,9 @@ def test_corruption_and_disappearing_tasks():
 def test_no_automatic_promotion():
     jobs = {k: ("COMPLETED", j) for k, (_, j) in plan().items()}
     text = document(jobs)
-    assert "VERIFIED — CURRENT" not in text
-    assert "No numerical claim" in text
+    assert "[VERIFIED — CURRENT] gsm8k" not in text
+    assert "No M3 answer" in text
+    assert "[REVIEW DUE]" in text
     assert "[COMPLETED — 1300000]" in text
     assert "COMPLETED alone" in text
     assert book.evidence.snapshot(book.review.raw_document()) in book.review.raw_document(text)

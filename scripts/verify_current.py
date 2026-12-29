@@ -11,7 +11,7 @@ if __package__:
 else:
     import current_runs as run, results_book as book, replay_panel as panel
 
-from scripts import frozen_eval as frozen
+from scripts import frozen_eval as frozen, review_metrics as metrics
 
 
 def output(*cmd):
@@ -162,6 +162,9 @@ def check(text, states=None, source_only=False, staged=False, preparing=False):
     book.evidence.check_disk(book.review.raw_document(text))
     errors.extend(check_headlines(history))
     book.reviewed_answers(register, run.read(Path("configs/reviewed_answers.json")), disk=True)
+    reviews = metrics.approvals(register, disk=True)
+    if "data" in reviews["cpu"] and (states or {}).get(metrics.AUDIT_JOB) != "COMPLETED":
+        errors.append("[data] recount needs successful Slurm exit")
     if states is None:
         return errors + ["[scheduler] use --check-sacct for a live check or --source-only for structural checks"]
     for jid, status in diagnostics.items():
@@ -215,7 +218,13 @@ def check(text, states=None, source_only=False, staged=False, preparing=False):
             elif submissions[jid].split()[-3:] != [module.WRAPPER, task, sha]:
                 errors.append(f"[implementation] {jid} stale completed submission")
             if status != "PENDING":
-                log = next(Path("logs").glob(f"*_{jid}.out")).read_text()
+                files = list(Path("logs").glob(f"*_{jid}.out"))
+                run.require(len(files) == 1, "ambiguous or missing stdout")
+                log = files[0].read_text()
+                err = files[0].with_suffix(".err").read_text()
+                run.require(not re.search(r"Traceback \(most recent call last\)|OutOfMemoryError|CUDA out of memory|"
+                                          r"slurmstepd: error:|\b(?:nan|inf)\b", err + "\n" + log, re.I),
+                            "errors or nonfinite values in execution logs")
                 run.require(f"IMPLEMENTATION {task} {sha}" in log, f"missing start fingerprint for {jid}")
                 dtype = "FP16" if task == frozen.PROBE else "BF16"
                 run.require("gpu=" in log and f"dtype={dtype} job={jid}" in log, "wrong device banner")
@@ -296,6 +305,9 @@ def citation_blockers(text):
         reasons.append(f"{pending} registered jobs unfinished")
     if expected - reviews.keys():
         reasons.append(f"{len(expected - reviews.keys())} unreviewed three-seed answer cells")
+    remaining = [s for s, state in metrics.inventory(jobs) if state != "reviewed" and s.kind != "answer"]
+    if remaining:
+        reasons.append(f"{len(remaining)} additional unreviewed metric groups")
     if book.review.UNSCHEDULED in text or "[ARTIFACT]" in book.evidence.section(text) or "[PARTIAL]" in text:
         reasons.append("historical tables still lack full execution evidence")
     if "BLOCKED" in text:

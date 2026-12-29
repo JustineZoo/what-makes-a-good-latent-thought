@@ -2,7 +2,20 @@
 
 ## Claim Ledger
 
-**No numerical claim has completed the current three-seed replay review.**
+**No M3 answer has completed the three-seed review.**
+
+**[VERIFIED — CURRENT] GSM8K-Aug nonempty step counts.** CPU recount, job 1164501 ([evidence](configs/reviewed_metrics.json), `outputs/verification_20261228_1919/track_a/outputs/track_a_data_audit.json`). The verifier counts nonblank steps over all rows in the offline split, retaining duplicates and zero-step rows. The training prefix overlaps the training split. This covers counts only. Counts do not establish token identity or trained LoRA targets.
+
+- `train_full` gives 1,001,846 steps over 385,620 examples (2.60 per example).
+- `train_5000` gives 12,968 steps over 5,000 examples (2.59 per example).
+- `validation` gives 1,573 steps over 500 examples (3.15 per example).
+- `test` gives 4,282 steps over 1,319 examples (3.25 per example).
+
+**[VERIFIED — CURRENT] [Frozen BBH replay](#frozen-bbh-replay) only.** The CPU replay reproduced the saved masks and prediction hashes. Accuracy requires the full five-object state after the last swap. Intermediate states are excluded. The three positions identify distinct checkpoint files. Their training seed and update count are absent from the weights. Do not infer training provenance, historical GPU parity or transfer.
+
+**Historical calculations checked separately.** The CPU review covers the [saved prediction checks](#saved-prediction-checks), Table 8c paired decisions, Table 8d correctness transitions, Table 8e regraded intervention decisions and Table 8f edit-label counts only. Original implementations and causal interpretations remain unverified.
+
+The [review register](configs/reviewed_metrics.json) separates CPU checks, pilot results and three-seed cohorts. [REVIEW DUE] means all producers finished and a decision is outstanding. A reviewed replacement applies only to the named measure in the ledger. Historical cells retain their original values.
 
 **How to read the status column.** Only explicitly reviewed cells in the claim ledger can be cited as current. All other displayed scores are historical or diagnostic. An artifact tag describes the source. A PASS in a gate column describes that gate alone.
 
@@ -36,16 +49,16 @@ Compare `outputs/track_a_unified_probe/unified_probe_metrics.json` with `outputs
 
 ### Frozen BBH replay
 
-Table 2 follow-up on CPU FP32 with [weight hashes](configs/bbh_inputs.sha256) and [counts by training and evaluation seed](configs/bbh_replay.json). Each training seed pools three equal batches of 2,048 examples. Values show mean accuracy and population SD (ddof=0) over s0, s1 and s2. Depth 8 also lists each seed. A dash means the depth was outside the recorded panel.
+Table 2 follow-up on CPU FP32 with [weight hashes](configs/bbh_inputs.sha256) and [counts by checkpoint and evaluation seed](configs/bbh_replay.json). Each checkpoint pools three equal batches of 2,048 examples. Values show mean accuracy and population SD (ddof=0) across checkpoints labeled s0, s1 and s2. Depth 8 also lists each checkpoint. A dash means the depth was outside the recorded panel.
 
 | System | Review status and scope | Depth 1 | Depth 2 | Depth 4 | Depth 8 |
 | --- | --- | --- | --- | --- | --- |
-| AR [ARTIFACT] | [UNVERIFIED — UNSCHEDULED] independent replay only | 100.00 ± 0.00% | 100.00 ± 0.00% | 99.77 ± 0.23% | 1.95 ± 0.24% (2.23, 1.64, 1.97) |
-| Larger head [ARTIFACT] | [UNVERIFIED — UNSCHEDULED] independent replay only | 99.77 ± 0.17% | 99.96 ± 0.03% | 78.41 ± 5.35% | 2.45 ± 0.20% (2.33, 2.73, 2.28) |
-| Two passes [ARTIFACT] | [UNVERIFIED — UNSCHEDULED] independent replay only | 100.00 ± 0.00% | 100.00 ± 0.00% | 99.69 ± 0.21% | 1.78 ± 0.06% (1.79, 1.86, 1.71) |
-| C3a T=1 [ARTIFACT] | [UNVERIFIED — UNSCHEDULED] independent replay only | — | — | 98.22 ± 2.49% | 60.89 ± 12.42% (44.21, 64.49, 73.97) |
-| C3a T=4 [ARTIFACT] | [UNVERIFIED — UNSCHEDULED] independent replay only | — | — | 99.11 ± 1.22% | 80.52 ± 10.74% (65.74, 84.86, 90.95) |
-| C3a T=16 [ARTIFACT] | [UNVERIFIED — UNSCHEDULED] independent replay only | — | — | 99.14 ± 1.16% | 78.82 ± 10.38% (64.76, 82.19, 89.50) |
+| AR [ARTIFACT] | [VERIFIED — CURRENT] frozen weights only | 100.00 ± 0.00% | 100.00 ± 0.00% | 99.77 ± 0.23% | 1.95 ± 0.24% (2.23, 1.64, 1.97) |
+| Larger head [ARTIFACT] | [VERIFIED — CURRENT] frozen weights only | 99.77 ± 0.17% | 99.96 ± 0.03% | 78.41 ± 5.35% | 2.45 ± 0.20% (2.33, 2.73, 2.28) |
+| Two passes [ARTIFACT] | [VERIFIED — CURRENT] frozen weights only | 100.00 ± 0.00% | 100.00 ± 0.00% | 99.69 ± 0.21% | 1.78 ± 0.06% (1.79, 1.86, 1.71) |
+| C3a T=1 [ARTIFACT] | [VERIFIED — CURRENT] frozen weights only | — | — | 98.22 ± 2.49% | 60.89 ± 12.42% (44.21, 64.49, 73.97) |
+| C3a T=4 [ARTIFACT] | [VERIFIED — CURRENT] frozen weights only | — | — | 99.11 ± 1.22% | 80.52 ± 10.74% (65.74, 84.86, 90.95) |
+| C3a T=16 [ARTIFACT] | [VERIFIED — CURRENT] frozen weights only | — | — | 99.14 ± 1.16% | 78.82 ± 10.38% (64.76, 82.19, 89.50) |
 
 Evaluation seeds 12345, 12346 and 12347 restart at each depth. The replay retains compressed correctness masks in `outputs/verification_20261228_1919/bbh/`. Each checkpoint and refinement setting also has a separate bs=1 smoke example, excluded from the rates. Sampling noise and seed order limit comparison to the historical runs. This is an independent evaluation of the saved weights.
 
@@ -61,14 +74,14 @@ The [per-file record](configs/recorded_predictions.json) gives hashes, previous 
 
 | Split | Review status and scope | Files | Records | Decisions changed | Files with changed parse counts | Net parsed change |
 | --- | --- | --- | --- | --- | --- | --- |
-| gsm8k_intervention | [UNVERIFIED — UNSCHEDULED] rescoring only | 72 | 94,968 | 52 | — | — |
-| gsm_hard | [UNVERIFIED — UNSCHEDULED] rescoring only | 60 | 79,140 | 1 | 54 | -861 |
-| multiarith | [UNVERIFIED — UNSCHEDULED] rescoring only | 6 | 1,080 | 0 | — | — |
+| gsm8k_intervention | [UNVERIFIED — UNSCHEDULED] execution · decisions recounted | 72 | 94,968 | 52 | — | — |
+| gsm_hard | [UNVERIFIED — UNSCHEDULED] execution · decisions recounted | 60 | 79,140 | 1 | 54 | -861 |
+| multiarith | [UNVERIFIED — UNSCHEDULED] execution · decisions recounted | 6 | 1,080 | 0 | — | — |
 | prosqa_intervention | [BLOCKED] shortcut failure | 48 | 24,000 | 0 | — | — |
-| svamp | [UNVERIFIED — UNSCHEDULED] rescoring only | 6 | 1,800 | 0 | — | — |
-| symbolic | [UNVERIFIED — UNSCHEDULED] rescoring only | 21 | 105,000 | 0 | 18 | -327 |
-| test | [UNVERIFIED — UNSCHEDULED] rescoring only | 6 | 7,914 | 0 | — | — |
-| validation | [UNVERIFIED — UNSCHEDULED] rescoring only | 6 | 3,000 | 0 | — | — |
+| svamp | [UNVERIFIED — UNSCHEDULED] execution · decisions recounted | 6 | 1,800 | 0 | — | — |
+| symbolic | [UNVERIFIED — UNSCHEDULED] execution · decisions recounted | 21 | 105,000 | 0 | 18 | -327 |
+| test | [UNVERIFIED — UNSCHEDULED] execution · decisions recounted | 6 | 7,914 | 0 | — | — |
+| validation | [UNVERIFIED — UNSCHEDULED] execution · decisions recounted | 6 | 3,000 | 0 | — | — |
 
 GSM-Hard uses exact Decimal equality. The optional causal_q s0 prediction at index 461 contains malformed grouping. The current parser gives 152/1,319 correct and 1,242 parsed. The previous values are archived. Other answer panels use the task grader. Only CoT and No-CoT have full saved validation, test, SVAMP and MultiArith checks here.
 
@@ -101,12 +114,12 @@ TF and FR are step-exact scores. StepFull uses gold steps, ProbAll uses problems
 
 | System | Review status and scope | Depth 1 | Depth 2 | Depth 4 | Depth 8 |
 | --- | --- | --- | --- | --- | --- |
-| AR [ARTIFACT] | [UNVERIFIED — UNSCHEDULED] independent replay only | 100.00 ± 0.00% | 100.00 ± 0.00% | 99.79 ± 0.17% | 2.10 ± 0.55% (2.25, 1.37, 2.69) |
-| Larger head [ARTIFACT] | [UNVERIFIED — UNSCHEDULED] independent replay only | 99.82 ± 0.12% | 99.97 ± 0.01% | 78.78 ± 4.73% | 2.62 ± 0.41% (2.08, 2.73, 3.06) |
-| Two passes [ARTIFACT] | [UNVERIFIED — UNSCHEDULED] independent replay only | 100.00 ± 0.00% | 100.00 ± 0.00% | 99.71 ± 0.17% | 1.94 ± 0.24% (1.61, 2.18, 2.03) |
-| C3a T=1 [ARTIFACT] | [UNVERIFIED — UNSCHEDULED] independent replay only | — | — | 98.18 ± 2.56% (94.56, 99.97, 100.00) | 61.22 ± 12.24% (44.60, 65.32, 73.73) |
-| C3a T=4 [ARTIFACT] | [UNVERIFIED — UNSCHEDULED] independent replay only | — | — | 99.02 ± 1.34% (97.12, 99.97, 99.97) | 80.83 ± 11.14% (65.62, 84.90, 91.98) |
-| C3a T=16 [ARTIFACT] | [UNVERIFIED — UNSCHEDULED] independent replay only | — | — | 99.16 ± 1.15% (97.54, 99.97, 99.97) | 79.02 ± 10.67% (64.58, 82.44, 90.04) |
+| AR [ARTIFACT] | [UNVERIFIED — UNSCHEDULED] original run · [separate CPU replay](#frozen-bbh-replay) | 100.00 ± 0.00% | 100.00 ± 0.00% | 99.79 ± 0.17% | 2.10 ± 0.55% (2.25, 1.37, 2.69) |
+| Larger head [ARTIFACT] | [UNVERIFIED — UNSCHEDULED] original run · [separate CPU replay](#frozen-bbh-replay) | 99.82 ± 0.12% | 99.97 ± 0.01% | 78.78 ± 4.73% | 2.62 ± 0.41% (2.08, 2.73, 3.06) |
+| Two passes [ARTIFACT] | [UNVERIFIED — UNSCHEDULED] original run · [separate CPU replay](#frozen-bbh-replay) | 100.00 ± 0.00% | 100.00 ± 0.00% | 99.71 ± 0.17% | 1.94 ± 0.24% (1.61, 2.18, 2.03) |
+| C3a T=1 [ARTIFACT] | [UNVERIFIED — UNSCHEDULED] original run · [separate CPU replay](#frozen-bbh-replay) | — | — | 98.18 ± 2.56% (94.56, 99.97, 100.00) | 61.22 ± 12.24% (44.60, 65.32, 73.73) |
+| C3a T=4 [ARTIFACT] | [UNVERIFIED — UNSCHEDULED] original run · [separate CPU replay](#frozen-bbh-replay) | — | — | 99.02 ± 1.34% (97.12, 99.97, 99.97) | 80.83 ± 11.14% (65.62, 84.90, 91.98) |
+| C3a T=16 [ARTIFACT] | [UNVERIFIED — UNSCHEDULED] original run · [separate CPU replay](#frozen-bbh-replay) | — | — | 99.16 ± 1.15% (97.54, 99.97, 99.97) | 79.02 ± 10.67% (64.58, 82.44, 90.04) |
 
 ### 3. Data and LoRA audit
 
@@ -118,10 +131,10 @@ A fresh offline CPU recount matched the complete JSON in `outputs/verification_2
 
 | Split | Review status and scope | Examples | Steps | Steps per example |
 | --- | --- | --- | --- | --- |
-| train_full [ARTIFACT] | [UNVERIFIED — UNSCHEDULED] recount matched | 385,620 | 1,001,846 | 2.60 |
-| train_5000 [ARTIFACT] | [UNVERIFIED — UNSCHEDULED] recount matched | 5,000 | 12,968 | 2.59 |
-| validation [ARTIFACT] | [UNVERIFIED — UNSCHEDULED] recount matched | 500 | 1,573 | 3.15 |
-| test [ARTIFACT] | [UNVERIFIED — UNSCHEDULED] recount matched | 1,319 | 4,282 | 3.25 |
+| train_full [ARTIFACT] | [Reviewed replacement](#claim-ledger) step recount | 385,620 | 1,001,846 | 2.60 |
+| train_5000 [ARTIFACT] | [Reviewed replacement](#claim-ledger) step recount | 5,000 | 12,968 | 2.59 |
+| validation [ARTIFACT] | [Reviewed replacement](#claim-ledger) step recount | 500 | 1,573 | 3.15 |
+| test [ARTIFACT] | [Reviewed replacement](#claim-ledger) step recount | 1,319 | 4,282 | 3.25 |
 
 | Test chunking | Review status and scope | CoLaR chunks | C1 chunks | Mean tokens, CoLaR / C1 | Exact token match |
 | --- | --- | --- | --- | --- | --- |
@@ -353,9 +366,9 @@ A fresh offline CPU recount matched the complete JSON in `outputs/verification_2
 
 | Seed | Review status and scope | Accepted | Flagged | Empirical cascade | CoT |
 | --- | --- | --- | --- | --- | --- |
-| s0 [ARTIFACT] | [UNVERIFIED — UNSCHEDULED] diagnostic | 621 | 698 | 54.13% | 56.86% |
-| s1 [ARTIFACT] | [UNVERIFIED — UNSCHEDULED] diagnostic | 589 | 730 | 55.57% | 55.80% |
-| s2 [ARTIFACT] | [UNVERIFIED — UNSCHEDULED] diagnostic | 634 | 685 | 55.04% | 57.70% |
+| s0 [ARTIFACT] | [UNVERIFIED — UNSCHEDULED] diagnostic · [scope of recount](#claim-ledger) | 621 | 698 | 54.13% | 56.86% |
+| s1 [ARTIFACT] | [UNVERIFIED — UNSCHEDULED] diagnostic · [scope of recount](#claim-ledger) | 589 | 730 | 55.57% | 55.80% |
+| s2 [ARTIFACT] | [UNVERIFIED — UNSCHEDULED] diagnostic · [scope of recount](#claim-ledger) | 634 | 685 | 55.04% | 57.70% |
 
 ### 8d. Single-slot causal interventions [POST-PLAN EXTENSION]
 
@@ -365,14 +378,14 @@ A fresh offline CPU recount matched the complete JSON in `outputs/verification_2
 
 | Model | Review status and scope | Intervention | n | Flip | Right to wrong | Wrong to right |
 | --- | --- | --- | --- | --- | --- | --- |
-| gsm8k_cot [ARTIFACT] | [UNVERIFIED — UNSCHEDULED] diagnostic | mean_step | 4324 | 36.26% | 33.44% | 2.82% |
-| gsm8k_cot [ARTIFACT] | [UNVERIFIED — UNSCHEDULED] diagnostic | zero | 4324 | 22.11% | 18.55% | 3.56% |
-| gsm8k_route_b [ARTIFACT] | [UNVERIFIED — UNSCHEDULED] diagnostic | mean_step | 8532 | 36.17% | 34.92% | 1.25% |
-| gsm8k_route_b [ARTIFACT] | [UNVERIFIED — UNSCHEDULED] diagnostic | zero | 8532 | 33.73% | 32.28% | 1.45% |
-| gsm8k_colar_ca [ARTIFACT] | [UNVERIFIED — UNSCHEDULED] diagnostic | mean_step | 8300 | 34.83% | 33.60% | 1.23% |
-| gsm8k_colar_ca [ARTIFACT] | [UNVERIFIED — UNSCHEDULED] diagnostic | zero | 8300 | 25.58% | 23.52% | 2.06% |
-| gsm8k_colar_c5 [ARTIFACT] | [UNVERIFIED — UNSCHEDULED] diagnostic | mean_step | 7585 | 27.01% | 26.12% | 0.90% |
-| gsm8k_colar_c5 [ARTIFACT] | [UNVERIFIED — UNSCHEDULED] diagnostic | zero | 7585 | 21.69% | 19.35% | 2.33% |
+| gsm8k_cot [ARTIFACT] | [UNVERIFIED — UNSCHEDULED] diagnostic · [scope of recount](#claim-ledger) | mean_step | 4324 | 36.26% | 33.44% | 2.82% |
+| gsm8k_cot [ARTIFACT] | [UNVERIFIED — UNSCHEDULED] diagnostic · [scope of recount](#claim-ledger) | zero | 4324 | 22.11% | 18.55% | 3.56% |
+| gsm8k_route_b [ARTIFACT] | [UNVERIFIED — UNSCHEDULED] diagnostic · [scope of recount](#claim-ledger) | mean_step | 8532 | 36.17% | 34.92% | 1.25% |
+| gsm8k_route_b [ARTIFACT] | [UNVERIFIED — UNSCHEDULED] diagnostic · [scope of recount](#claim-ledger) | zero | 8532 | 33.73% | 32.28% | 1.45% |
+| gsm8k_colar_ca [ARTIFACT] | [UNVERIFIED — UNSCHEDULED] diagnostic · [scope of recount](#claim-ledger) | mean_step | 8300 | 34.83% | 33.60% | 1.23% |
+| gsm8k_colar_ca [ARTIFACT] | [UNVERIFIED — UNSCHEDULED] diagnostic · [scope of recount](#claim-ledger) | zero | 8300 | 25.58% | 23.52% | 2.06% |
+| gsm8k_colar_c5 [ARTIFACT] | [UNVERIFIED — UNSCHEDULED] diagnostic · [scope of recount](#claim-ledger) | mean_step | 7585 | 27.01% | 26.12% | 0.90% |
+| gsm8k_colar_c5 [ARTIFACT] | [UNVERIFIED — UNSCHEDULED] diagnostic · [scope of recount](#claim-ledger) | zero | 7585 | 21.69% | 19.35% | 2.33% |
 
 ### 8e. Multi-slot redundancy [POST-PLAN EXTENSION]
 
@@ -382,17 +395,17 @@ A fresh offline CPU recount matched the complete JSON in `outputs/verification_2
 
 | Model | Review status and scope | n by seed | Time | Instance | Residual |
 | --- | --- | --- | --- | --- | --- |
-| gsm8k_route_b [ARTIFACT] | [UNVERIFIED — UNSCHEDULED] diagnostic | 419/420/382 | 16.87 ± 2.84% | 25.01 ± 0.66% | 58.11 ± 2.22% |
-| gsm8k_colar_ca [ARTIFACT] | [UNVERIFIED — UNSCHEDULED] diagnostic | 415/420/419 | 40.48 ± 1.13% | 21.94 ± 0.32% | 37.59 ± 0.81% |
-| gsm8k_colar_c5 [ARTIFACT] | [UNVERIFIED — UNSCHEDULED] diagnostic | 207/218/198 | 20.83 ± 0.63% | 24.88 ± 0.83% | 54.29 ± 0.20% |
+| gsm8k_route_b [ARTIFACT] | [UNVERIFIED — UNSCHEDULED] diagnostic · [scope of recount](#claim-ledger) | 419/420/382 | 16.87 ± 2.84% | 25.01 ± 0.66% | 58.11 ± 2.22% |
+| gsm8k_colar_ca [ARTIFACT] | [UNVERIFIED — UNSCHEDULED] diagnostic · [scope of recount](#claim-ledger) | 415/420/419 | 40.48 ± 1.13% | 21.94 ± 0.32% | 37.59 ± 0.81% |
+| gsm8k_colar_c5 [ARTIFACT] | [UNVERIFIED — UNSCHEDULED] diagnostic · [scope of recount](#claim-ledger) | 207/218/198 | 20.83 ± 0.63% | 24.88 ± 0.83% | 54.29 ± 0.20% |
 | prosqa_route_b [ARTIFACT] | [BLOCKED] shortcut failure | 182/190/191 | 19.42 ± 1.81% | 16.16 ± 0.42% | 64.42 ± 1.41% |
 | prosqa_colar_ca [ARTIFACT] | [BLOCKED] shortcut failure | 193/176/182 | 37.43 ± 0.64% | 14.41 ± 0.25% | 48.16 ± 0.53% |
 
 | Model | Review status and scope | Base | Strip | Val | Val matched | Train | Train matched | Zero | Zero matched |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| gsm8k_route_b [ARTIFACT] · regraded | [UNVERIFIED — UNSCHEDULED] diagnostic | 41.80 ± 0.64% | 5.66 ± 0.12% | 1.67 ± 0.59% | 1.77 ± 0.52% | 1.42 ± 0.53% | 1.59 ± 0.27% | 2.02 ± 0.42% | 2.22 ± 0.19% |
-| gsm8k_colar_ca [ARTIFACT] · regraded | [UNVERIFIED — UNSCHEDULED] diagnostic | 40.01 ± 0.12% | 5.31 ± 0.45% | 2.12 ± 0.53% | 2.00 ± 0.73% | 1.92 ± 0.73% | 1.52 ± 0.38% | 2.12 ± 0.33% | 2.20 ± 0.53% |
-| gsm8k_colar_c5 [ARTIFACT] · regraded | [UNVERIFIED — UNSCHEDULED] diagnostic | 33.79 ± 0.82% | 5.26 ± 0.64% | 1.67 ± 0.50% | 1.87 ± 0.27% | 1.31 ± 0.09% | 1.09 ± 0.29% | 2.35 ± 0.20% | 3.03 ± 0.46% |
+| gsm8k_route_b [ARTIFACT] · regraded | [UNVERIFIED — UNSCHEDULED] diagnostic · [scope of recount](#claim-ledger) | 41.80 ± 0.64% | 5.66 ± 0.12% | 1.67 ± 0.59% | 1.77 ± 0.52% | 1.42 ± 0.53% | 1.59 ± 0.27% | 2.02 ± 0.42% | 2.22 ± 0.19% |
+| gsm8k_colar_ca [ARTIFACT] · regraded | [UNVERIFIED — UNSCHEDULED] diagnostic · [scope of recount](#claim-ledger) | 40.01 ± 0.12% | 5.31 ± 0.45% | 2.12 ± 0.53% | 2.00 ± 0.73% | 1.92 ± 0.73% | 1.52 ± 0.38% | 2.12 ± 0.33% | 2.20 ± 0.53% |
+| gsm8k_colar_c5 [ARTIFACT] · regraded | [UNVERIFIED — UNSCHEDULED] diagnostic · [scope of recount](#claim-ledger) | 33.79 ± 0.82% | 5.26 ± 0.64% | 1.67 ± 0.50% | 1.87 ± 0.27% | 1.31 ± 0.09% | 1.09 ± 0.29% | 2.35 ± 0.20% | 3.03 ± 0.46% |
 | prosqa_route_b [ARTIFACT] · regraded | [BLOCKED] shortcut failure | 96.53 ± 1.36% | 40.40 ± 15.95% | 43.93 ± 4.00% | 36.93 ± 4.73% | 39.20 ± 5.25% | 37.00 ± 6.61% | 30.73 ± 30.60% | 55.67 ± 21.77% |
 | prosqa_colar_ca [ARTIFACT] · regraded | [BLOCKED] shortcut failure | 96.00 ± 0.72% | 2.07 ± 1.62% | 25.13 ± 16.15% | 26.20 ± 13.71% | 28.40 ± 9.31% | 25.27 ± 13.49% | 1.00 ± 1.73% | 0.20 ± 0.20% |
 
@@ -404,16 +417,16 @@ A fresh offline CPU recount matched the complete JSON in `outputs/verification_2
 
 | Seed | Review status and scope | Eligible | Unique target | Local uptake | Faithful answer | Copied operand error |
 | --- | --- | --- | --- | --- | --- | --- |
-| s0 [ARTIFACT] | [UNVERIFIED — UNSCHEDULED] diagnostic | 419 | 398 | 98.09% | 74.12% | 24.62% |
-| s1 [ARTIFACT] | [UNVERIFIED — UNSCHEDULED] diagnostic | 411 | 392 | 97.08% | 74.74% | 23.47% |
-| s2 [ARTIFACT] | [UNVERIFIED — UNSCHEDULED] diagnostic | 428 | 407 | 97.43% | 73.22% | 24.57% |
+| s0 [ARTIFACT] | [UNVERIFIED — UNSCHEDULED] diagnostic · [scope of recount](#claim-ledger) | 419 | 398 | 98.09% | 74.12% | 24.62% |
+| s1 [ARTIFACT] | [UNVERIFIED — UNSCHEDULED] diagnostic · [scope of recount](#claim-ledger) | 411 | 392 | 97.08% | 74.74% | 23.47% |
+| s2 [ARTIFACT] | [UNVERIFIED — UNSCHEDULED] diagnostic · [scope of recount](#claim-ledger) | 428 | 407 | 97.43% | 73.22% | 24.57% |
 
 | Model | Review status and scope | Job | Space | n at L=6 | Width | Mean dimensions at 95% gold gradient energy |
 | --- | --- | --- | --- | --- | --- | --- |
-| gsm8k_route_b [ARTIFACT] | [UNVERIFIED — UNSCHEDULED] diagnostic | 1160926 | pre_proj | 412 | 256 | 49.17 |
-| gsm8k_route_b [ARTIFACT] | [UNVERIFIED — UNSCHEDULED] diagnostic | 1160926 | post_proj | 412 | 2048 | 129.83 |
-| gsm8k_colar_ca [ARTIFACT] | [UNVERIFIED — UNSCHEDULED] diagnostic | 1160927 | post_proj | 423 | 2048 | 75.33 |
-| gsm8k_colar_c5 [ARTIFACT] | [UNVERIFIED — UNSCHEDULED] diagnostic | 1160927 | post_proj | 203 | 2048 | 69.50 |
+| gsm8k_route_b [ARTIFACT] | [UNVERIFIED — UNSCHEDULED] diagnostic · [scope of recount](#claim-ledger) | 1160926 | pre_proj | 412 | 256 | 49.17 |
+| gsm8k_route_b [ARTIFACT] | [UNVERIFIED — UNSCHEDULED] diagnostic · [scope of recount](#claim-ledger) | 1160926 | post_proj | 412 | 2048 | 129.83 |
+| gsm8k_colar_ca [ARTIFACT] | [UNVERIFIED — UNSCHEDULED] diagnostic · [scope of recount](#claim-ledger) | 1160927 | post_proj | 423 | 2048 | 75.33 |
+| gsm8k_colar_c5 [ARTIFACT] | [UNVERIFIED — UNSCHEDULED] diagnostic · [scope of recount](#claim-ledger) | 1160927 | post_proj | 203 | 2048 | 69.50 |
 | prosqa_route_b [ARTIFACT] | [BLOCKED] shortcut failure | 1160546 | pre_proj | 182 | 256 | 2.67 |
 | prosqa_route_b [ARTIFACT] | [BLOCKED] shortcut failure | 1160546 | post_proj | 182 | 2048 | 2.67 |
 | prosqa_colar_ca [ARTIFACT] | [BLOCKED] shortcut failure | 1160546 | post_proj | 187 | 2048 | 1.83 |
@@ -421,7 +434,7 @@ A fresh offline CPU recount matched the complete JSON in `outputs/verification_2
 
 ## Active replacements
 
-Each cell names its producing job. COMPLETED alone means review is still required. Check the [queue](#current-queue-snapshot-2026-12-28) for prerequisites. Hold three-seed comparisons until all inputs pass the evidence review. The answer replay evaluates frozen weights and cannot establish which training code created them.
+Each cell names its producing job. COMPLETED alone records execution. See the ledger for decisions. Check the [queue](#current-queue-snapshot-2026-12-28) for prerequisites. Hold three-seed comparisons until all inputs pass the evidence review. The answer replay evaluates frozen weights and cannot establish which training code created them.
 
 | Dataset and measure | Method | Seed 0 | Seed 1 | Seed 2 |
 | --- | --- | --- | --- | --- |
@@ -500,9 +513,15 @@ BBH replay SHA-256 `dcbc9829eabb1a024761c7a1b9403ea16c06f9281e39234961796d565538
 
 BBH input manifest SHA-256 `8b1caa7c7573bd018c46daf13b238ab6d5c53766ef0ef5b120c89faaf798c498`
 
+Review decisions SHA-256 `da16ff1b12c8bbcae9477a1d1e2396fd7996c3e2000d501c7065161cc6f55f0d`
+
+Answer decisions SHA-256 `ca3d163bab055381827226140568f3bef7eaac187cebd76878e0b63e9e442356`
+
 Prediction review SHA-256 `55ca71225cee9300dfaaad1ac852c374b60f8ce471014c9f087ba94f66d28b71`
 
 Metric sources SHA-256 `a218e9c457f8b49938a38a2ba16c072e8d64f7f74bc17e74dac4ae567ca1c927`
+
+CODI v2 OOD metrics are summaries. The registered evaluator saves raw answers for GSM8K test only. Keep OOD answer claims unverified until a separate prediction export permits independent grading. The paired Route B seed-zero evaluation does not include TF or ceiling. Its three-seed trace comparison therefore stays unverified.
 
 The ten epoch allocations for each seed form a single training run. Each subsequent epoch and probe requires the prior job to finish successfully. The [protocol](docs/codi_protocol.md) lists output paths, gates and review steps.
 
@@ -575,6 +594,7 @@ The ten epoch allocations for each seed form a single training run. Each subsequ
 
 ## Recent Changelog
 
+- 2026-12-28. Added metric-specific review decisions and separated CPU recounts from training claims.
 - 2026-12-28. Updated the [unified probe replay](#unified-probe-replay) and added metric-specific review status to the recorded tables. Kept both sets of probe measurements.
 - 2026-12-28. Added a separate frozen synthetic evaluation and checked single-slot transitions and semantic label denominators. Registered inference-only replays of earlier panels.
 - 2026-12-28. Regraded historical predictions and checked paired fallback decisions. The original GSM-Hard and multi-slot rows remain in the archive at revision `fcd77a0`.

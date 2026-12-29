@@ -29,10 +29,11 @@ def validate(row):
             "invalid replay hash")
 
 
-def collect(root=Path(".")):
+def collect(root=Path("."), *, replay_dir=None):
     inputs = {f"outputs/{k}.pt" for _, names in checkpoint_names() for k in names} | {"outputs/ae_bbh_r32_k8.pt"}
     pins = [line.split("  ", 1) for line in PINS.read_text().splitlines()]
-    require({k for h, k in pins} == inputs and len(pins) == len(inputs), "wrong BBH input set")
+    require({k for h, k in pins} == inputs and len(pins) == len(inputs)
+            and len({h for h, k in pins}) == len(inputs), "wrong or repeated BBH inputs")
     for h, k in pins:
         with (root / k).open("rb") as f:
             require(hashlib.file_digest(f, "sha256").hexdigest() == h, f"changed input {k}")
@@ -43,7 +44,7 @@ def collect(root=Path(".")):
         depths = (8, 4) if refine else (8, 4, 2, 1)
         for name in names:
             path = ROOT / (name + ".jsonl")
-            content = (root / path).read_bytes()
+            content = ((root / path) if replay_dir is None else (replay_dir / path.name)).read_bytes()
             raw[str(path)] = hashlib.sha256(content).hexdigest()
             trials = {}
             for line in content.splitlines():
@@ -68,14 +69,23 @@ def collect(root=Path(".")):
                 reconstruction={str(d): [examples[d, s, 2048][2] for s in SEEDS] for d in (1, 2, 4, 8)})
 
 
+def compare_repeat(weights_root, replay_dir):
+    """Check a separately executed replay, including all single-example smoke rows."""
+    reference = json.loads(REPORT.read_text())
+    names = {Path(path).name for path in reference["files"]}
+    require({p.name for p in replay_dir.glob("*.jsonl")} == names, "incomplete repeat")
+    require(collect(weights_root, replay_dir=replay_dir) == reference, "repeat differs from saved evidence")
+    return {name: hashlib.sha256((replay_dir / name).read_bytes()).hexdigest() for name in sorted(names)}
+
+
 def render():
     data = json.loads(REPORT.read_text())
     lines = ["### Frozen BBH replay", "",
              "Table 2 follow-up on CPU FP32 with [weight hashes](configs/bbh_inputs.sha256) and "
-             "[counts by training and evaluation seed](configs/bbh_replay.json). "
-             "Each training seed pools three equal batches of 2,048 examples. "
-             "Values show mean accuracy and population SD (ddof=0) over s0, s1 and s2. "
-             "Depth 8 also lists each seed. A dash means the depth was outside the recorded panel.", "",
+             "[counts by checkpoint and evaluation seed](configs/bbh_replay.json). "
+             "Each checkpoint pools three equal batches of 2,048 examples. "
+             "Values show mean accuracy and population SD (ddof=0) across checkpoints labeled s0, s1 and s2. "
+             "Depth 8 also lists each checkpoint. A dash means the depth was outside the recorded panel.", "",
              "| System | Depth 1 | Depth 2 | Depth 4 | Depth 8 |", "| --- | --- | --- | --- | --- |"]
     for label, result in data["scores"].items():
         values = [summary([sum(x)/6144 for x in result[d]], population=True, seeds=d == "8")

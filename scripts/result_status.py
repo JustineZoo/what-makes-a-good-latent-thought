@@ -5,6 +5,7 @@ from collections import defaultdict
 from pathlib import Path
 import re
 
+from scripts import review_metrics as metrics
 from scripts import current_runs as run, frozen_eval as frozen, replay_panel as panel, result_evidence as evidence
 
 UNSCHEDULED = "[UNVERIFIED — UNSCHEDULED]"
@@ -76,11 +77,29 @@ def work(jobs, tasks, scope):
         state, jid = jobs[task]
         states[state].append(jid)
     run.require(states and set(states) <= {"PENDING", "RUNNING", "COMPLETED"}, "invalid replay assignment")
-    labels = {"PENDING": QUEUED, "RUNNING": RUNNING, "COMPLETED": UNSCHEDULED + " review due after"}
+    if set(states) == {"COMPLETED"}:
+        return f"{scope} {metrics.DUE} " + ", ".join(states["COMPLETED"])
+    labels = {"PENDING": QUEUED, "RUNNING": RUNNING, "COMPLETED": "completed input"}
     return scope + " " + " · ".join(labels[s] + " " + ", ".join(ids) for s, ids in states.items())
 
 
-def row_status(jobs, heading, header, cells):
+def scoped(jobs, decisions, family, kinds, tasks, label, split=None):
+    """Retire only the reviewed measure. Preserve separate producers for other splits."""
+    accepted = set(decisions.get("metrics", {})) | {"answer/" + k for k in decisions.get("answers", {})}
+    scopes = [s for s in metrics.catalog() if s.family == family and s.kind in kinds
+              and (s.split != "prontoqa" if split is None else s.split == split)]
+    if not any(s.key in accepted for s in scopes):
+        return work(jobs, tasks, label)
+    pieces = []
+    for s in scopes:
+        name = f"{s.split} {s.kind}"
+        pieces.append(f"{metrics.LINK} {name}" if s.key in accepted else work(jobs, s.tasks, name))
+    return "<br>".join(pieces)
+
+
+def row_status(jobs, heading, header, cells, decisions=None):
+    decisions = decisions or {}
+    cpu = decisions.get("cpu", {})
     first, second = header[:2]
     label = cells[0].split(" ", 1)[0].strip("`")
     if first == "Compression":
@@ -95,7 +114,12 @@ def row_status(jobs, heading, header, cells):
         tasks = [t for t in frozen.TASKS for g in frozen.groups(t)
                  if any(p.parent.name == label for p in frozen.paths(t, g)[1:2])]
         if tasks:
-            return work(jobs, tasks, "ceilings")
+            group = next(g for g in frozen.groups(tasks[0])
+                         if any(p.parent.name == label for p in frozen.paths(tasks[0], g)[1:2]))
+            cohort = [t for t in frozen.TASKS if group in frozen.groups(t)]
+            if len(cohort) > 1 and all(jobs[t][0] == "COMPLETED" for t in tasks):
+                tasks = cohort
+            return scoped(jobs, decisions, group, {"gate", "ceiling"}, tasks, "ceilings")
     if first == "Run prefix":
         traces = second == "Test ceiling"
         tasks = [t for t in frozen.TASKS if label in frozen.groups(t)]
@@ -103,7 +127,7 @@ def row_status(jobs, heading, header, cells):
             if traces and len(frozen.paths(tasks[0], label)) == 1:
                 return f"{UNSCHEDULED} EOS probe"
             scope = "codec traces" if traces else "answers, #L and parse counts"
-            status = work(jobs, tasks, scope)
+            status = scoped(jobs, decisions, label, {"trace"} if traces else {"frozen", "length"}, tasks, scope)
             if "ms/ex" in header and cells[-2] != "—":
                 status += f"<br>{UNSCHEDULED} timing and KV"
             return status
@@ -118,7 +142,7 @@ def row_status(jobs, heading, header, cells):
                 if family not in ("route_b", "rap_gen", "rb_gen"):
                     return f"{UNSCHEDULED} EOS probe"
                 tasks = [t for t in panels if ds in panel.splits(t, family)]
-                status = work(jobs, tasks, "codec traces")
+                status = scoped(jobs, decisions, family, {"trace"}, tasks, "codec traces", ds)
                 if len(tasks) < 3:
                     status += f"<br>{UNSCHEDULED} seed 0 traces"
                 return status
@@ -128,16 +152,28 @@ def row_status(jobs, heading, header, cells):
             scope = "test" if logic else "test, OOD and parse counts"
             if cells[2] != "—":
                 scope += " and #L"
-            status = work(jobs, tasks, scope)
-            status += "<br>" + work(jobs, ["timing-" + ds], "timing and KV")
+            split = ds if logic else None
+            status = scoped(jobs, decisions, family, {"answer", "length"}, tasks, scope, split)
+            status += "<br>" + scoped(jobs, decisions, family, {"timing"}, ["timing-" + ds], "timing and KV", ds)
             if not logic:
                 status += f"<br>{UNSCHEDULED} GSM-Symbolic"
             return status
         run.require(label in evidence.EXTRA, f"unmapped run {label}")
     if first == "System":
+        if "bbh" in cpu:
+            if heading.startswith("### Frozen BBH"):
+                return metrics.CURRENT + " frozen weights only"
+            return f"{UNSCHEDULED} original run · [separate CPU replay](#frozen-bbh-replay)"
         return f"{UNSCHEDULED} independent replay only"
     if heading.startswith("### 3."):
+        if first == "Split" and "data" in cpu:
+            return metrics.LINK + " step recount"
         return f"{UNSCHEDULED} " + ("configured targets only" if first == "Phase" else "recount matched")
+    if "recounts" in cpu:
+        if first == "Split" and second == "Files":
+            return f"{UNSCHEDULED} execution · decisions recounted"
+        if heading.startswith(("### 8c.", "### 8d.", "### 8e.", "### 8f.")):
+            return f"{UNSCHEDULED} diagnostic · [scope of recount](#claim-ledger)"
     if first == "Split" and second == "Files":
         return f"{UNSCHEDULED} rescoring only"
     if first == "Generator":
@@ -147,7 +183,7 @@ def row_status(jobs, heading, header, cells):
     raise ValueError(f"unmapped measurement {heading} {label}")
 
 
-def annotate(text, jobs):
+def annotate(text, jobs, decisions=None):
     """Insert one generated column into every measurement table. Preserve the raw cells."""
     result, heading, header = [], "", None
     for line in text.splitlines(keepends=True):
@@ -165,7 +201,7 @@ def annotate(text, jobs):
         elif cells[0] == "---":
             status = "---"
         else:
-            status = row_status(jobs, heading, header, cells)
+            status = row_status(jobs, heading, header, cells, decisions)
         left, right = line.split(" | ", 1)
         result.append(f"{left} | {status} | {right}")
     return "".join(result)

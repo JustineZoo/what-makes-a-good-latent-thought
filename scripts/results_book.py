@@ -11,6 +11,7 @@ if __package__:
 else:
     import current_runs as run, replay_panel as panel, result_evidence as evidence
 
+from scripts import review_metrics as metrics
 from scripts import frozen_eval as frozen, check_synthetic as synthetic, result_status as review
 
 CURRENT = tuple(t for t in run.TASKS if t != "timing")
@@ -47,32 +48,18 @@ def read_register(text, preparing=False):
 def reviewed_answers(jobs, reviews, *, disk):
     """Require an explicit review bound to all three receipts, then recompute the answer cell."""
     rows = []
+    allowed = {s.key.removeprefix("answer/"): s for s in metrics.catalog() if s.kind == "answer"}
     for key, seeds in sorted(reviews.items()):
-        split, family = key.split("/")
-        run.require(split in panel.SIZES and len(seeds) == 3, "unknown split or missing seed")
-        base = "prontoqa" if split == "prontoqa" else "gsm8k"
-        n = panel.SIZES[split]
+        run.require(key in allowed, "unregistered answer scope")
+        scope = allowed[key]
+        metrics.check_record(scope, jobs, seeds, disk)
+        split, family, n = scope.split, scope.family, scope.n
         sources, values, parsed = [], [], []
         for seed, review in enumerate(seeds):
-            task = f"{base}-{seed}"
-            run.require(family in panel.families(task), "wrong model or split")
-            name = f"{family}_{split}"
-            if split not in panel.splits(task, family):
-                task, name = "replay", f"{family}_bs1"
-            status, jid = jobs[task]
-            module = run if task == "replay" else panel
-            d = module.directory(task)
-            run.require(status == "COMPLETED" and jid == review["job"] and
-                        re.fullmatch("[0-9a-f]{64}", review["receipt_sha256"]) and
-                        review["implementation"] == module.fingerprint(), "unreviewed or stale launch")
-            total, count = review["correct"], review["parsed"]
-            run.require(type(total) is int and type(count) is int and 0 <= total <= count <= n,
-                        "invalid prediction counts")
-            if disk:
-                run.require(run.sha_file(d / f"{task}.json") == review["receipt_sha256"], "receipt changed")
-                run.require(run.read(d / (name + ".json"))["answer_accuracy"] == total / n,
-                            "review and raw counts disagree")
-                run.require(rescore(d / (name + ".jsonl"), split, n) == (total, count), "regrade mismatch")
+            task = scope.tasks[seed]
+            name = f"{family}_bs1" if task == "replay" else f"{family}_{split}"
+            _, d = scope.source(seed)
+            jid, total, count = review["job"], review["correct"], review["parsed"]
             values.append(total)
             parsed.append(str(count))
             sources.append(f"{jid} `{d}/{name}.jsonl`")
@@ -124,18 +111,25 @@ def render(jobs, diagnostics, *, document=None):
     for k, jid in frozen.registration().items():
         initial = "COMPLETED" if k == frozen.PROBE and jid == probe_job else "PENDING"
         jobs.setdefault(k, (initial, jid))
-    approved = reviewed_answers(jobs, run.read(Path("configs/reviewed_answers.json")), disk=False)
-    claims = (["**Only these frozen-weight answer replays have been reviewed.** "
+    decisions = metrics.approvals(jobs)
+    answers = run.read(metrics.ANSWERS)
+    approved = reviewed_answers(jobs, answers, disk=False)
+    decisions["answers"] = answers
+    claims = (["**Reviewed M3 frozen-weight answer replays.** "
                "Report accuracy on the full split (A100 BF16 bs=1). The seed order is 0, 1, 2. "
                "Parsed counts use finite numeric extraction or a terminal Boolean for logic. "
                "These checks do not certify training provenance or comparative efficiency.", "",
                "| Split | Model | Mean ± training-seed SD | Correct | Parsed | Jobs and raw predictions |",
                "| --- | --- | --- | --- | --- | --- |", *approved, ""] if approved else
-              ["**No numerical claim has completed the current three-seed replay review.**", ""])
+              ["**No M3 answer has completed the three-seed review.**", ""])
     lines = [
         "# Results Log", "",
         "## Claim Ledger", "",
-        *claims,
+        *claims, *metrics.ledger(decisions),
+        "The [review register](configs/reviewed_metrics.json) separates CPU checks, pilot results and "
+        "three-seed cohorts. [REVIEW DUE] means all producers finished and a decision is outstanding. "
+        "A reviewed replacement applies only to the named measure in the ledger. Historical cells retain "
+        "their original values.", "",
         "**How to read the status column.** Only explicitly reviewed cells in the claim ledger can be "
         "cited as current. All other displayed scores are historical or diagnostic. An artifact tag "
         "describes the source. A PASS in a gate column describes that gate alone.", "",
@@ -163,15 +157,15 @@ def render(jobs, diagnostics, *, document=None):
         "| Tables 8a–8f | Exploratory diagnostic subsets | [POST-PLAN EXTENSION] "
         "Other slices remain [archived](results_log_archive.md#pre-certification-snapshot-1624a13) and unverified. |", "",
         *review.probe_table(jobs),
-        review.annotate("\n".join(synthetic.render()), jobs),
+        review.annotate("\n".join(synthetic.render()), jobs, decisions),
         "**Diagnostic checks.** Table 8d counts changes in correctness, including repeated interventions "
         "on one problem. A wrong answer changing to another wrong answer contributes zero flips. "
         "The verifier pairs the cached baseline and extracted counterfactual answer at each slot. "
         "For Table 8f it recounts local uptake over eligible edits and outcome labels over edits "
         "with unique targets. It cannot independently establish the semantic validity of those labels.", "",
-        review.annotate(evidence.snapshot(review.raw_document(document)), jobs).rstrip(), "",
+        review.annotate(evidence.snapshot(review.raw_document(document)), jobs, decisions).rstrip(), "",
         "## Active replacements", "",
-        "Each cell names its producing job. COMPLETED alone means review is still required. Check the [queue](#current-queue-snapshot-2026-12-28) "
+        "Each cell names its producing job. COMPLETED alone records execution. See the ledger for decisions. Check the [queue](#current-queue-snapshot-2026-12-28) "
         "for prerequisites. Hold three-seed comparisons until all inputs pass the evidence review. "
         "The answer replay evaluates frozen weights and cannot establish which training code created them.", "",
         "| Dataset and measure | Method | Seed 0 | Seed 1 | Seed 2 |",
@@ -229,8 +223,14 @@ def render(jobs, diagnostics, *, document=None):
         "","Probe comparison SHA-256 `" + run.sha_file(review.PROBE_RECORD) + "`",
         "","BBH replay SHA-256 `" + run.sha_file(synthetic.REPORT) + "`",
         "","BBH input manifest SHA-256 `" + run.sha_file(synthetic.PINS) + "`",
+        "","Review decisions SHA-256 `" + run.sha_file(metrics.REVIEWS) + "`",
+        "","Answer decisions SHA-256 `" + run.sha_file(metrics.ANSWERS) + "`",
         "","Prediction review SHA-256 `" + run.sha_file(frozen.grade.RECORDS) + "`",
         "","Metric sources SHA-256 `" + run.sha_file(Path("configs/metric_sources.sha256")) + "`", "",
+        "CODI v2 OOD metrics are summaries. The registered evaluator saves raw answers for GSM8K test only. "
+        "Keep OOD answer claims unverified until a separate prediction export permits independent grading. "
+        "The paired Route B seed-zero evaluation does not include TF or ceiling. Its three-seed trace "
+        "comparison therefore stays unverified.", "",
         "The ten epoch allocations for each seed form a single training run. Each subsequent epoch "
         "and probe requires the prior job to finish successfully. The [protocol](docs/codi_protocol.md) "
         "lists output paths, gates and review steps.", "",
@@ -263,6 +263,7 @@ def render(jobs, diagnostics, *, document=None):
         "- Treat figures, previously distributed reports, drafts and public summaries as historical until "
         "regenerated from approved cells. External checkpoints and anonymous packaging await release review.",
         "", "## Recent Changelog", "",
+        "- 2026-12-28. Added metric-specific review decisions and separated CPU recounts from training claims.",
         "- 2026-12-28. Updated the [unified probe replay](#unified-probe-replay) and added "
         "metric-specific review status to the recorded tables. Kept both sets of probe measurements.",
         "- 2026-12-28. Added a separate frozen synthetic evaluation and checked single-slot "

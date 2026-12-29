@@ -23,7 +23,8 @@ def test_status_coverage_and_unchanged_snapshot():
             header = False
         elif not line.startswith("| ---"):
             assert any(tag in line.split("|")[2] for tag in (
-                status.UNSCHEDULED, status.QUEUED, status.RUNNING, status.BLOCKED))
+                status.UNSCHEDULED, status.QUEUED, status.RUNNING, status.BLOCKED,
+                status.metrics.CURRENT, status.metrics.LINK, status.metrics.DUE))
     assert book.evidence.snapshot(status.raw_document(text))
     assert "seed 0 traces" in block and "GSM-Symbolic" in block
 
@@ -43,7 +44,8 @@ def test_pending_running_and_completed_are_scoped():
     value = status.work(states, tasks, "test")
     assert status.QUEUED + " 1210001" in value
     assert status.RUNNING + " 1210002" in value
-    assert status.UNSCHEDULED in value and "review due" in value and "VERIFIED — CURRENT" not in value
+    assert "completed input 1210003" in value and status.metrics.DUE not in value
+    assert status.metrics.DUE in status.work(states, ["t2"], "test")
     assert status.UNSCHEDULED in status.work(states, ["unmapped"], "unknown")
     with pytest.raises(ValueError):
         status.work({"t0": ("FAILED", "1210001")}, ["t0"], "test")

@@ -1,0 +1,35 @@
+{
+  "cpu": {
+    "data": {
+      "source": "7158e8c9645732fc3f176c23f1c0860c6ae9112f7204045ab1144f6344c6b080",
+      "job": "1164501",
+      "counts": {
+        "train_full": [
+          385620,
+          1001846
+        ],
+        "train_5000": [
+          5000,
+          12968
+        ],
+        "validation": [
+          500,
+          1573
+        ],
+        "test": [
+          1319,
+          4282
+        ]
+      },
+      "files": "9f5767b05ecf3f1b793d6c9618f2cbaa721f67c33323bab34973cd42b5ddbc4b"
+    },
+    "recounts": {
+      "source": "e752f3f8214d6cdb1b187d897289f795d662ba2bcf40a600bf1bba4ce327b59d"
+    },
+    "bbh": {
+      "source": "a269eca9653d953f4b32920d74fd3a9064cf9523d57bb21e21944c9bd9c840d9",
+      "repeat": "8ea7417649a94d5a97bac730ca5b6e0fd3c7f405d21c1c3da3561c0a448d7226"
+    }
+  },
+  "metrics": {}
+}

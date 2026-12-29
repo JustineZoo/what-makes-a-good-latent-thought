@@ -335,6 +335,14 @@ def _parse_out_metadata(out_txt: str) -> Dict[str, str]:
     return meta
 
 
+def job_stdout(repo_root: Path, jid: str) -> List[Path]:
+    """Use the saved srun transcript for the CPU audit in all three log checks."""
+    if jid == "1164501" and (repo_root / "run_current.sbatch").exists():
+        audit = repo_root / "outputs/verification_20261228_1919/track_a/audit.out"
+        return [audit] if audit.is_file() and audit.with_suffix(".err").is_file() else []
+    return sorted((repo_root / "logs").glob(f"*{jid}*.out"))
+
+
 def check_namespace_consistency(active_text: str, repo_root: Path) -> List[str]:
     """Cross-check printed .out Namespace/banner (seed, recipe, epochs) against tight inline log assertions."""
     errs: List[str] = []
@@ -346,7 +354,7 @@ def check_namespace_consistency(active_text: str, repo_root: Path) -> List[str]:
     jids = sorted(set(JOBID_RE.findall(no_comments)))
     meta_by_jid: Dict[str, Dict[str, str]] = {}
     for jid in jids:
-        outs = sorted(logs_dir.glob(f"*{jid}*.out"))
+        outs = job_stdout(repo_root, jid)
         if not outs:
             continue
         m = _parse_out_metadata(outs[0].read_text(encoding="utf-8", errors="replace"))
@@ -418,7 +426,7 @@ def check_local_slurm_logs(active_text: str, repo_root: Path) -> Tuple[List[str]
     if not logs_dir.is_dir():
         return errs, 0, len(explicit_jids)
     for jid in explicit_jids:
-        outs = sorted(logs_dir.glob(f"*{jid}*.out"))
+        outs = job_stdout(repo_root, jid)
         if not outs:
             missing += 1
             continue
@@ -740,6 +748,9 @@ def main(argv: List[str] | None = None) -> int:
     ap.add_argument("--staged", action="store_true", help="Read staged git index copy of --log")
     ap.add_argument("--require-local-outputs", action="store_true", help="Fail if any outputs/* file is absent locally")
     ap.add_argument("--require-local-logs", action="store_true", help="Fail if any referenced JobID lacks logs/*<jid>*.out")
+    ap.add_argument("--review-queue", action="store_true", help="List completed measures awaiting review")
+    ap.add_argument("--require-scope", action="append", help="Require one approved scope after full checks")
+    ap.add_argument("--propose", metavar="KIND/SPLIT/FAMILY", help="Print one unapproved evidence record")
     ap.add_argument("--require-current", action="store_true", help="Fail on incomplete review or historical-only evidence")
     ap.add_argument("--prepare-panel", action="store_true", help="Preflight before panel IDs exist, never for certification")
     ap.add_argument("--pre-run", action="store_true", help="Run pre-submission checks (recursive LF, sbatch safety)")
@@ -817,7 +828,7 @@ def main(argv: List[str] | None = None) -> int:
                     errors.append(f"[sacct-absent] {jid}")
                 if state in {"PENDING", "CANCELLED"} and jid not in cert_jids:
                     continue
-                outs = sorted((repo_root / "logs").glob(f"*{jid}*.out"))
+                outs = job_stdout(repo_root, jid)
                 if not outs or any(not out.with_suffix(".err").exists() for out in outs):
                     msg = f"[slurm-absent] missing .out/.err pair for {jid}"
                     retired = f"[UNVERIFIED — no retained logs {jid}]" in active_text
@@ -851,6 +862,27 @@ def main(argv: List[str] | None = None) -> int:
                   (" (source only, execution unverified)" if states is None else " against Slurm"))
         except Exception as exc:
             errors.append(f"[implementation] {exc!r}")
+
+    if args.review_queue or args.propose or args.require_scope:
+        if not production or not args.check_sacct or args.prepare_panel or args.source_only:
+            errors.append("[review] requires production disk and --check-sacct")
+        if args.review_queue and errors and states and production and not args.prepare_panel:
+            try:
+                from scripts import review_metrics, results_book
+                review_metrics.transitions(results_book.read_register(text), states)
+            except Exception as exc:
+                errors.append(f"[review] cannot compare register: {exc!r}")
+        if not errors:
+            try:
+                from scripts import review_metrics, results_book
+                jobs = results_book.read_register(text)
+                for key in args.require_scope or ():
+                    review_metrics.require_scope(jobs, key)
+                    print("[scope] reviewed", key)
+                if args.review_queue or args.propose:
+                    review_metrics.report(jobs, args.propose)
+            except Exception as exc:
+                errors.append(f"[review] {exc!r}")
 
     if args.check_public_repo:
         anon_hits = scan_public_repo_anon(Path(args.check_public_repo), allow_deferred=args.allow_deferred_anon)
