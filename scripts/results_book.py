@@ -13,6 +13,7 @@ else:
 
 from scripts import review_metrics as metrics, historical_review as historical
 from scripts import check_saved_panels as saved_panels
+from scripts import check_probe_evidence as probes, check_replay_metadata as metadata
 from scripts import frozen_eval as frozen, check_synthetic as synthetic, result_status as review
 
 CURRENT = tuple(t for t in run.TASKS if t != "timing")
@@ -141,13 +142,83 @@ def offline_ledger():
             f"{logic['prontoqa']['best']:.3%} on ProntoQA v2 (n={logic['prontoqa']['counts']['test']}) and "
             f"{logic['prosqa']['best']:.2%} on ProsQA (n={logic['prosqa']['counts']['test']}). "
             "ProsQA remains blocked. Passing the tested heuristics cannot exclude other shortcuts.", "",
-            f"**[BLOCKED] Table 1 padding sensitivity.** On the same first eight nonempty GSM8K test traces "
+            f"**Table 1 padding sensitivity control.** On the same first eight nonempty GSM8K test traces "
             f"at each of four compression factors, changing only padded width at bs=1 changed the decoded prefix "
             f"in {prefixes}/{total} comparisons and the step score in {changes}/{total}. Trimming the output "
             "left the same score differences. Padded single-example token IDs matched the corresponding bs=8 "
             "batch in every case. The CPU diagnostic uses frozen tied embeddings, FP16 input compression and "
-            "FP32 decoding. It tests reconstruction only. It cannot explain the full replay gap or measure "
-            "teacher-forced or free-running performance.", ""]
+            "FP32 decoding. See the [full reconstruction check](#probe-width-comparison) below.", ""]
+
+
+def metadata_ledger():
+    data = run.read(metadata.RECORD)
+    run.require(data["source"] == metadata.source(), "stale checkpoint metadata")
+    expected = {"adapter": [], "missing": [], "gsm8k": [], "prontoqa": []}
+    for t in panel.PANELS:
+        for family in panel.families(t):
+            kind = "adapter" if family in ("cot", "nocot") else t.split("-")[0]
+            if (t, family) == ("gsm8k-0", "mtp_c5"):
+                kind = "missing"
+            expected[kind].append(t + "/" + family)
+    run.require(data["fields"] == expected, "changed M3 metadata coverage")
+    return ["### M3 checkpoint headers", "",
+            "[VERIFIED — METADATA ONLY] The [header check](scripts/check_replay_metadata.py) found both LoRA "
+            "matrices for all seven target projections in all 16 layers of each of the 42 non-CODI "
+            "[replay inputs](configs/replay_metadata.json). The configurations specify rank 128 and alpha 32. "
+            "The 12 CoT and No-CoT adapters expose saved shapes and configuration. Their training budgets "
+            "and seeds cannot be established from these headers.", "",
+            "All 30 other configurations match their seed and output path, effective batch 256 and LR 0.0001. "
+            "GSM8K specifies ten epochs, microbatch 4 and evaluation batch 32. ProntoQA specifies 15 epochs, "
+            "microbatch 2 and evaluation batch 16. GSM8K Token-MTP seed 0 lacks the dataset field. "
+            "The [replay loader](scripts/replay_panel.py#L140-L145) requires its specific full-file hash. "
+            "The nine codec links match their pinned validation gate files. This inspection covers saved "
+            "metadata only. Full weight integrity, actual updates, splits and historical execution still need "
+            "independent checks.", ""]
+
+
+def probe_ledger():
+    record = run.read(probes.RECORD)
+    run.require(record["source"] == probes.source(), "stale probe review")
+    reference = run.read(review.PROBE_RECORD)
+    lines = ["### Probe width comparison", "",
+             "[VERIFIED — CALCULATION ONLY] The [CPU comparison](docs/codi_protocol.md#offline-probe-comparison) "
+             "uses one frozen Table 1 decoder per factor, FP16 compression and FP32 decoding. "
+             "It scores the same 1,301 nonempty GSM8K test traces in order. Each percentage is mean step "
+             "exactness across traces. Improved and worsened count traces whose scores changed when decoded "
+             "in padded batches of eight instead of alone. The last batch has five traces.", "",
+             "| Factor | Unpadded singleton | Padded batch | Batch minus singleton (pp) | Improved | Worsened | Changed prefix |",
+             "| --- | --- | --- | --- | --- | --- | --- |"]
+    discrepancies = []
+    for c in map(str, frozen.FACTORS):
+        d = record["widths"][c]
+        a, b = d["solo"], d["batch"]
+        run.require(d["n"] == 1301 and d["trim_changes"] == 0 and d["trimmed"] == b and
+                    0 <= d["improved"] + d["worsened"] <= d["changed_prefix"] <= 1301 and 0 <= a <= 1 and 0 <= b <= 1,
+                    f"recheck reconstruction comparison for factor {c}")
+        for label, cpu, recorded in (("batch", b, reference["original"][c][0]),
+                                     ("singleton", a, reference["replay"][c][0])):
+            if abs(cpu-recorded) >= 1e-12:
+                discrepancies.append(f"factor {c} {label} {100*(cpu-recorded):+.5f} pp")
+        lines.append(f"| {c} | {a:.2%} | {b:.2%} | {(b-a)*100:+.2f} | {d['improved']} | "
+                     f"{d['worsened']} | {d['changed_prefix']} |")
+    run.require(len(discrepancies) == 1 and discrepancies[0].startswith("factor 3 batch "),
+                "review changed reconstruction residuals")
+    lines += ["", "Seven of eight reconstruction means agree within 1e-12 when comparing "
+              "padded batches with the original and singletons with the V100 replay. "
+              f"The only remaining difference (CPU minus recorded) is {discrepancies[0]}. "
+              "Trimming decoded tokens to the true length "
+              "changed no step scores. The prefix itself can change during decoding. Keep the protocols "
+              "separate. Original launch settings, teacher-forced and free-running differences remain "
+              "unresolved. See the [paired summaries and file hashes](configs/probe_evidence.json).", "",
+              "### EOS probe evidence", "",
+              "[VERIFIED — CALCULATION ONLY] All 24 non-CODI EOS summaries in Tables 6–8 for GSM8K and "
+              "ProntoQA v2 match the printed score lines at their recorded precision. The "
+              "[producer map](configs/probe_evidence.json) links each seed to its scoring log and the "
+              "corresponding probe training log. The five schemes have identical reconstruction summaries "
+              "within each scheme, including M2 reuse of the GSM8K M3 probes. Zero spread here cannot "
+              "establish independent probe stability. Cache identity at launch, historical batch size, "
+              "individual generations and the original junk classifications remain unverified.", ""]
+    return lines
 
 
 def panel_ledger():
@@ -222,8 +293,8 @@ def render(jobs, diagnostics, *, document=None):
     lines = [
         "# Results Log", "",
         "## Claim Ledger", "",
-        "**Queue dates matter.** The December 29 offline review left the December 28 job snapshot unchanged. "
-        "See [additional checks on GSM-Symbolic and Table 8e](#saved-panel-verification). "
+        "**Queue snapshot.** The December 29 offline reviews left the December 28 job snapshot unchanged. "
+        "See [probe checks](#probe-width-comparison) and [M3 headers](#m3-checkpoint-headers). "
         "Refresh the scheduler register before relying on job states.", "",
         *claims, *metrics.ledger(decisions),
         "The [review register](configs/reviewed_metrics.json) separates CPU checks, pilot results and "
@@ -257,6 +328,8 @@ def render(jobs, diagnostics, *, document=None):
         "| Tables 8a–8f | Exploratory diagnostic subsets | [POST-PLAN EXTENSION] "
         "Other slices remain [archived](results_log_archive.md#pre-certification-snapshot-1624a13) and unverified. |", "",
         *offline_ledger(),
+        *metadata_ledger(),
+        *probe_ledger(),
         *panel_ledger(),
         *historical.controls(decisions["cpu"]), *historical.ledger(groups),
         *review.probe_table(jobs),
@@ -331,6 +404,8 @@ def render(jobs, diagnostics, *, document=None):
         "","Review decisions SHA-256 `" + run.sha_file(metrics.REVIEWS) + "`",
         "","Offline review SHA-256 `" + run.sha_file(Path("configs/offline_review.json")) + "`",
         "", "Saved panel review SHA-256 `" + run.sha_file(saved_panels.RECORD) + "`",
+        "", "M3 metadata review SHA-256 `" + run.sha_file(metadata.RECORD) + "`",
+        "", "Probe evidence SHA-256 `" + run.sha_file(probes.RECORD) + "`",
         "","Historical evidence SHA-256 `" + run.sha_file(historical.REVIEWS) + "`",
         "","Answer decisions SHA-256 `" + run.sha_file(metrics.ANSWERS) + "`",
         "","Prediction review SHA-256 `" + run.sha_file(frozen.grade.RECORDS) + "`",
@@ -371,6 +446,8 @@ def render(jobs, diagnostics, *, document=None):
         "- Treat figures, previously distributed reports, drafts and public summaries as historical until "
         "regenerated from approved cells. External checkpoints and anonymous packaging await release review.",
         "", "## Recent Changelog", "",
+        "- 2026-12-29. Inspected [M3 headers](#m3-checkpoint-headers), replayed "
+        "[reconstruction at both widths](#probe-width-comparison) and reconciled EOS score logs offline.",
         "- 2026-12-29. Checked [GSM-Symbolic and Table 8e](#saved-panel-verification) offline. "
         "Queue labels retain the December 28 snapshot. No execution promotions.",
         "- 2026-12-28. Added [offline file and padding checks](#offline-evidence-review). No scheduler refresh or execution promotions.",
@@ -395,6 +472,13 @@ def render(jobs, diagnostics, *, document=None):
         "The controlled setup uses Llama-3.2-1B-Instruct with seven LoRA targets. CoLaR uses "
         "fixed compression and greedy decoding. These runs do not establish numerical parity with "
         "published tables. Full historical disclosures accompany the archived tables.", "",
+        "[OVERRIDDEN BY PLAN — DISCLOSE] The December 3 directive specifies seven LoRA targets and a "
+        "matched CODI training budget. The December 6 update retains CoLaR + CA as a baseline.", "",
+        "The [Track A reconstruction diagnostic](docs/codi_protocol.md#offline-probe-comparison) uses "
+        "CoLaR's square-root pooling rule and a project-specific trace layout. Upstream CoLaR "
+        "(`4d8aced1b0e17db0c52ea14dacf4f77c0543fdc4`) includes a separator and additional alignment padding. "
+        "The diagnostic supplies a lower bound. Neither decoding width has been designated as the "
+        "historical launch setting.", "",
     ]
     return "\n".join(lines)
 

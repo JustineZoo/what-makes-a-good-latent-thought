@@ -1,0 +1,141 @@
+{
+  "source": "47d25dd1c937cfc9084b3ed6094d1dc9ef1d030cde1144e2f7805d33a80a3717",
+  "eos": {
+    "files": "0943b5458c2a057656bf8dc0088f8d4688ff0ecf5f77b283c5d0bf54f7491b07",
+    "cohorts": {
+      "m2_colar_7mod_c5": {
+        "training_log": "1159956",
+        "scoring_logs": [
+          "1160061",
+          "1160061",
+          "1160061"
+        ],
+        "scheme": "gsm8k/probe_fixed_c5_cp6_L192_s20000_nl4_09a3e243_eos"
+      },
+      "m3_colar7_10ep": {
+        "training_log": "1159956",
+        "scoring_logs": [
+          "1159956",
+          "1159956",
+          "1159956"
+        ],
+        "scheme": "gsm8k/probe_fixed_c5_cp6_L192_s20000_nl4_09a3e243_eos"
+      },
+      "m2_colar_7mod_c4": {
+        "training_log": "1159957",
+        "scoring_logs": [
+          "1160061",
+          "1160061",
+          "1160061"
+        ],
+        "scheme": "gsm8k/probe_fixed_c4_cp6_L192_s20000_nl4_09a3e243_eos"
+      },
+      "m3_colar7_c4_10ep": {
+        "training_log": "1159957",
+        "scoring_logs": [
+          "1159957",
+          "1159957",
+          "1159957"
+        ],
+        "scheme": "gsm8k/probe_fixed_c4_cp6_L192_s20000_nl4_09a3e243_eos"
+      },
+      "m2_colar_ca_b12_4": {
+        "training_log": "1157556",
+        "scoring_logs": [
+          "1160061",
+          "1160061",
+          "1160061"
+        ],
+        "scheme": "gsm8k/probe_ca_b12_4_L192_s20000_nl4_09a3e243_eos"
+      },
+      "m3_colar_ca_b12_4_10ep": {
+        "training_log": "1157556",
+        "scoring_logs": [
+          "1157556",
+          "1159955",
+          "1159955"
+        ],
+        "scheme": "gsm8k/probe_ca_b12_4_L192_s20000_nl4_09a3e243_eos"
+      },
+      "m3_prontoqa_v2_colar7_15ep": {
+        "training_log": "1157557",
+        "scoring_logs": [
+          "1157557",
+          "1159954",
+          "1159954"
+        ],
+        "scheme": "prontoqa/probe_fixed_c5_cp6_L192_s8000_nl4_09a3e243_eos"
+      },
+      "m3_prontoqa_v2_colar_ca_b12_4_15ep": {
+        "training_log": "1157557",
+        "scoring_logs": [
+          "1157557",
+          "1159954",
+          "1159954"
+        ],
+        "scheme": "prontoqa/probe_ca_b12_4_L192_s8000_nl4_09a3e243_eos"
+      }
+    },
+    "reconstructions": {
+      "gsm8k/probe_fixed_c5_cp6_L192_s20000_nl4_09a3e243_eos": "fc5841c8aba06d529573a4c944627e933a6a9ef13d25c1abe8d3445a37c6ab60",
+      "gsm8k/probe_fixed_c4_cp6_L192_s20000_nl4_09a3e243_eos": "b8d6e5560c4c4b99915a68653beb676b95e5a1216c53c3a405f1f5d5ba156677",
+      "gsm8k/probe_ca_b12_4_L192_s20000_nl4_09a3e243_eos": "9f2612d6007b158897c1765638821a34e90836ef89288d33e782771658c197ab",
+      "prontoqa/probe_fixed_c5_cp6_L192_s8000_nl4_09a3e243_eos": "99f35791f64a7c668f677e4967276cc47297f565ed56e3f32ed5cb2cbb4dd187",
+      "prontoqa/probe_ca_b12_4_L192_s8000_nl4_09a3e243_eos": "ea7b89931966763931b51f7405591944cd21ae4485f6a9a4f0c300244c92406e"
+    }
+  },
+  "widths": {
+    "1": {
+      "n": 1301,
+      "paired_sha256": "141f4d18cc1abbaabeeaa2be92220aa202d421c619b3b77abdc234adef47a64c",
+      "solo": 0.9507768749313714,
+      "batch": 0.9716966802093627,
+      "trimmed": 0.9716966802093627,
+      "padded": 1131,
+      "same_width_changes": 0,
+      "changed_prefix": 74,
+      "improved": 37,
+      "worsened": 3,
+      "trim_changes": 0
+    },
+    "2": {
+      "n": 1301,
+      "paired_sha256": "4c4dfb704586ac8040e16c3c791a04fc13b156394c68464dd48dcb264ae3474f",
+      "solo": 0.8644842794919658,
+      "batch": 0.9070028549467443,
+      "trimmed": 0.9070028549467443,
+      "padded": 1131,
+      "same_width_changes": 0,
+      "changed_prefix": 313,
+      "improved": 75,
+      "worsened": 19,
+      "trim_changes": 0
+    },
+    "3": {
+      "n": 1301,
+      "paired_sha256": "1644f2dd7c9b464e7228a199b2cdbc28494df5384d5e98119220295742409e04",
+      "solo": 0.8359842245891438,
+      "batch": 0.8640523772921928,
+      "trimmed": 0.8640523772921928,
+      "padded": 1131,
+      "same_width_changes": 0,
+      "changed_prefix": 254,
+      "improved": 64,
+      "worsened": 26,
+      "trim_changes": 0
+    },
+    "5": {
+      "n": 1301,
+      "paired_sha256": "44bee33b10abe713e21b6e3265a12acd3db8326dc12de2eeabdaa54dc89fb4b3",
+      "solo": 0.711021741517514,
+      "batch": 0.7553338091577907,
+      "trimmed": 0.7553338091577907,
+      "padded": 1131,
+      "same_width_changes": 0,
+      "changed_prefix": 494,
+      "improved": 100,
+      "worsened": 39,
+      "trim_changes": 0
+    }
+  }
+}

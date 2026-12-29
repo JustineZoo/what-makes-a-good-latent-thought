@@ -65,8 +65,9 @@ def probe_table(jobs):
              "The frozen replay used a V100 FP16 backbone, FP32 decoder and bs=1. Each score is "
              "mean step exactness over 1,301 nonempty GSM8K traces out of 1,319, with one probe per factor. "
              "The reconstruction scores are lower bounds. Each pair shows original → replay. "
-             "The original batch and dtype remain unverified. These differences cannot be attributed "
-             "to batching alone.", "",
+             "The [CPU width comparison](#probe-width-comparison) quantifies the reconstruction gap "
+             "and residual differences. The original batch and dtype remain unverified. Teacher-forced and free-running "
+             "differences still require an independent comparison.", "",
              "Compare `outputs/track_a_unified_probe/unified_probe_metrics.json` with "
              "`outputs/review_frozen_unified/` and the [unrounded rates](configs/unified_replay.json).", "",
              "| Factor | Review status and scope | Reconstruction | Teacher-forced | Free-running |",
@@ -75,7 +76,7 @@ def probe_table(jobs):
         pairs = zip(data["original"][str(c)], data["replay"][str(c)], strict=True)
         cells = [f"{evidence.rate(old):.2%} → {evidence.rate(new):.2%}" for old, new in pairs]
         run.require(len(cells) == 3, "missing probe measure")
-        lines.append(f"| {c} | {BLOCKED} · unresolved difference | " + " | ".join(cells) + " |")
+        lines.append(f"| {c} | {BLOCKED} · TF and FR unresolved | " + " | ".join(cells) + " |")
     return lines + [""]
 
 
@@ -115,7 +116,7 @@ def row_status(jobs, heading, header, cells, decisions=None):
     label = cells[0].split(" ", 1)[0].strip("`")
     if first == "Compression":
         if jobs[frozen.PROBE] == ("COMPLETED", run.read(PROBE_RECORD)["job"]):
-            return f"{BLOCKED} [probe mismatch](#unified-probe-replay)"
+            return f"{BLOCKED} [TF and FR mismatch](#unified-probe-replay) · [width comparison](#probe-width-comparison)"
         return work(jobs, [frozen.PROBE], "probe")
     if "prosqa" in label.lower():
         return f"{BLOCKED} shortcut failure"
@@ -136,7 +137,7 @@ def row_status(jobs, heading, header, cells, decisions=None):
         tasks = [t for t in frozen.TASKS if label in frozen.groups(t)]
         if tasks:
             if traces and len(frozen.paths(tasks[0], label)) == 1:
-                return f"{UNSCHEDULED} EOS probe"
+                return f"{UNSCHEDULED} EOS execution · [score logs checked](#eos-probe-evidence)"
             scope = "codec traces" if traces else "answers, #L and parse counts"
             status = scoped(jobs, decisions, label, {"trace"} if traces else {"frozen", "length"}, tasks, scope)
             if "ms/ex" in header and cells[-2] != "—":
@@ -151,7 +152,7 @@ def row_status(jobs, heading, header, cells, decisions=None):
             run.require(family in panel.families(panels[0]), f"unknown M3 family {label}")
             if traces:
                 if family not in ("route_b", "rap_gen", "rb_gen"):
-                    return f"{UNSCHEDULED} EOS probe"
+                    return f"{UNSCHEDULED} EOS execution · [score logs checked](#eos-probe-evidence)"
                 tasks = [t for t in panels if ds in panel.splits(t, family)]
                 status = scoped(jobs, decisions, family, {"trace"}, tasks, "codec traces", ds)
                 if len(tasks) < 3:

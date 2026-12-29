@@ -1,0 +1,56 @@
+{
+  "source": "774a38c4d7cb38f80e56e4af9a186cad144bdf817637d57e97304ae23a13b815",
+  "headers": "1ada1dcc7ce6d2f44113f75e4d72a2fef37b39b330387d0fe84e22b61b28dd74",
+  "fields": {
+    "adapter": [
+      "gsm8k-0/cot",
+      "gsm8k-0/nocot",
+      "gsm8k-1/cot",
+      "gsm8k-1/nocot",
+      "gsm8k-2/cot",
+      "gsm8k-2/nocot",
+      "prontoqa-0/cot",
+      "prontoqa-0/nocot",
+      "prontoqa-1/cot",
+      "prontoqa-1/nocot",
+      "prontoqa-2/cot",
+      "prontoqa-2/nocot"
+    ],
+    "missing": [
+      "gsm8k-0/mtp_c5"
+    ],
+    "gsm8k": [
+      "gsm8k-0/colar_ca_b12_4",
+      "gsm8k-0/colar7",
+      "gsm8k-0/route_b",
+      "gsm8k-0/colar7_c4",
+      "gsm8k-1/mtp_c5",
+      "gsm8k-1/colar_ca_b12_4",
+      "gsm8k-1/colar7",
+      "gsm8k-1/route_b",
+      "gsm8k-1/colar7_c4",
+      "gsm8k-2/mtp_c5",
+      "gsm8k-2/colar_ca_b12_4",
+      "gsm8k-2/colar7",
+      "gsm8k-2/route_b",
+      "gsm8k-2/colar7_c4"
+    ],
+    "prontoqa": [
+      "prontoqa-0/mtp_c5",
+      "prontoqa-0/colar_ca_b12_4",
+      "prontoqa-0/colar7",
+      "prontoqa-0/rb_gen",
+      "prontoqa-0/rap_gen",
+      "prontoqa-1/mtp_c5",
+      "prontoqa-1/colar_ca_b12_4",
+      "prontoqa-1/colar7",
+      "prontoqa-1/rb_gen",
+      "prontoqa-1/rap_gen",
+      "prontoqa-2/mtp_c5",
+      "prontoqa-2/colar_ca_b12_4",
+      "prontoqa-2/colar7",
+      "prontoqa-2/rb_gen",
+      "prontoqa-2/rap_gen"
+    ]
+  }
+}

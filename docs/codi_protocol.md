@@ -133,3 +133,32 @@ For GSM-Symbolic the checker matches each prediction to the ordered question and
 For Table 8e the checker matches baseline question hashes after whitespace normalization and pairs the saved answers with the intervention baseline. It reads cached trajectories on CPU and selects exactly six slots. After subtracting the grand mean vector, it computes the mean squared norms of the slot means, example means and residuals, each divided by total centered mean squared norm. These shares describe the cached vectors. Reproducing them cannot establish how the original model generated those vectors.
 
 Each `arms` array in the record lists the jobs that printed the original scores in `arm_order`. The indicated producer can differ from the job that wrote the final summary. The checker requires one matching score line per condition. A later smoke check can reuse an earlier cache. Treat the recorded smoke failures and the missing independent intervention question hashes as limitations on reuse. Successful offline checks leave scheduler status and execution approval unchanged.
+
+### Offline probe comparison
+
+Track A asks for one probe architecture at compression factors 1, 2, 3 and 5, with reconstruction reported as a lower bound. This CPU diagnostic compares reconstruction protocols for the same saved decoder at each factor. The single probe per factor and overlapping test examples do not supply independent training seeds. Keep the evaluation separate from the CODI and EOS comparisons.
+
+The [CoLaR implementation at 4d8aced1b0e17db0c52ea14dacf4f77c0543fdc4](https://github.com/xiaomi-research/colar/blob/4d8aced1b0e17db0c52ea14dacf4f77c0543fdc4/src/models/colar.py#L94-L158) uses a separator, left alignment padding and a masked sum divided by the square root of the valid token count plus epsilon when configured. Factor 1 bypasses pooling. The [project probe](../scripts/run_unified_colar_probe.py#L34-L91) joins nonempty steps with newlines and right-pads the trace without the upstream training separator. The [pooling helper](../dlm/eval/colar_probe.py#L63-L88) uses the same mathematical reduction with a denominator cast to the embedding dtype. The probe is a project diagnostic. Its input layout and decoder are distinct from the full upstream training pipeline.
+
+Run from the development checkout on a local CPU with the offline variables above. Use the pinned GSM8K-Aug test Arrow file, the four original probe weights and a fresh private directory. The script never writes to a checkpoint. The final command also needs the original EOS score transcripts and JSONs under the artifact root.
+
+```bash
+TRIALS=$(mktemp -d)
+export OMP_NUM_THREADS=7 MKL_NUM_THREADS=7
+for c in 1 2 3 5
+do
+    python -m scripts.check_probe_padding --root "$WEIGHTS" --arrow "$TEST_ARROW" --factor "$c" > "$TRIALS/pad$c.json"
+    python -m scripts.replay_probe_width --root "$WEIGHTS" --arrow "$TEST_ARROW" --factor "$c" > "$TRIALS/f$c.json"
+done
+python -m scripts.check_probe_evidence --root "$ARTIFACTS" --trials "$TRIALS" --pilot "$TRIALS"
+```
+
+Each trace runs through the decoder once alone and once in its consecutive batch. Only the final vocabulary projection combines the two outputs. The checker compares token hashes against direct projection for the first batch. It records a digest over every paired score, token hash and width. CPU libraries and precision can affect near ties. The check cannot identify the historical batch size or resolve teacher-forced and free-running differences. Preserve the unrounded residuals. For a subsequent matched evaluation, use the same test order, precision and length convention across all modes, save individual predictions and retain both historical observations.
+
+The [EOS check](../scripts/check_probe_evidence.py) reconstructs each printed line, checks step denominators and reads probe training and reuse messages. The full verifier checks these files and the recorded implementation. Repeating the CPU decoder comparison requires the separate command above.
+
+### M3 header verification
+
+Use `python -m scripts.check_replay_metadata` from the artifact checkout. This reads adapter configs, safetensors headers and PyTorch archive metadata without deserializing tensors. It checks paired LoRA keys, the stored recipe fields available for each format, codec references and validation gates. Full-file hashes remain part of the replay checks.
+
+Yingheng's December 3 directive specifies seven LoRA targets going forward and a matched CODI budget. The December 6 update retains mean-pooled CoLaR + CA and requests CODI ProbAll, StepFull and Valid. The [official CoLaR configuration](https://github.com/xiaomi-research/colar/blob/4d8aced1b0e17db0c52ea14dacf4f77c0543fdc4/src/configs/models/colar.yaml#L11-L39) specifies rank 128 and alpha 32. The project uses controlled budgets and greedy scoring. Preserve the separate upstream comparison and the distinction between configured settings and executed training. Validation-only selection still requires run records.

@@ -2,7 +2,7 @@
 
 ## Claim Ledger
 
-**Queue dates matter.** The December 29 offline review left the December 28 job snapshot unchanged. See [additional checks on GSM-Symbolic and Table 8e](#saved-panel-verification). Refresh the scheduler register before relying on job states.
+**Queue snapshot.** The December 29 offline reviews left the December 28 job snapshot unchanged. See [probe checks](#probe-width-comparison) and [M3 headers](#m3-checkpoint-headers). Refresh the scheduler register before relying on job states.
 
 **No M3 answer has completed the three-seed bs=1 execution review.**
 
@@ -45,7 +45,30 @@ The [offline checks](docs/codi_protocol.md#offline-evidence-review) use the [rec
 - Recomputed elapsed milliseconds per example and theoretical KV storage for 67 timing records (200 examples each), including sample SD across seeds (ddof=1) for 14 three-seed non-CODI panels. GPU synchronization and matched execution remain unverified.
 - [VERIFIED — DATA CHECK ONLY] Local train, validation and test questions were disjoint within each logic dataset. The strongest tested prompt heuristic scored 52.375% on ProntoQA v2 (n=800) and 66.20% on ProsQA (n=500). ProsQA remains blocked. Passing the tested heuristics cannot exclude other shortcuts.
 
-**[BLOCKED] Table 1 padding sensitivity.** On the same first eight nonempty GSM8K test traces at each of four compression factors, changing only padded width at bs=1 changed the decoded prefix in 6/32 comparisons and the step score in 3/32. Trimming the output left the same score differences. Padded single-example token IDs matched the corresponding bs=8 batch in every case. The CPU diagnostic uses frozen tied embeddings, FP16 input compression and FP32 decoding. It tests reconstruction only. It cannot explain the full replay gap or measure teacher-forced or free-running performance.
+**Table 1 padding sensitivity control.** On the same first eight nonempty GSM8K test traces at each of four compression factors, changing only padded width at bs=1 changed the decoded prefix in 6/32 comparisons and the step score in 3/32. Trimming the output left the same score differences. Padded single-example token IDs matched the corresponding bs=8 batch in every case. The CPU diagnostic uses frozen tied embeddings, FP16 input compression and FP32 decoding. See the [full reconstruction check](#probe-width-comparison) below.
+
+### M3 checkpoint headers
+
+[VERIFIED — METADATA ONLY] The [header check](scripts/check_replay_metadata.py) found both LoRA matrices for all seven target projections in all 16 layers of each of the 42 non-CODI [replay inputs](configs/replay_metadata.json). The configurations specify rank 128 and alpha 32. The 12 CoT and No-CoT adapters expose saved shapes and configuration. Their training budgets and seeds cannot be established from these headers.
+
+All 30 other configurations match their seed and output path, effective batch 256 and LR 0.0001. GSM8K specifies ten epochs, microbatch 4 and evaluation batch 32. ProntoQA specifies 15 epochs, microbatch 2 and evaluation batch 16. GSM8K Token-MTP seed 0 lacks the dataset field. The [replay loader](scripts/replay_panel.py#L140-L145) requires its specific full-file hash. The nine codec links match their pinned validation gate files. This inspection covers saved metadata only. Full weight integrity, actual updates, splits and historical execution still need independent checks.
+
+### Probe width comparison
+
+[VERIFIED — CALCULATION ONLY] The [CPU comparison](docs/codi_protocol.md#offline-probe-comparison) uses one frozen Table 1 decoder per factor, FP16 compression and FP32 decoding. It scores the same 1,301 nonempty GSM8K test traces in order. Each percentage is mean step exactness across traces. Improved and worsened count traces whose scores changed when decoded in padded batches of eight instead of alone. The last batch has five traces.
+
+| Factor | Unpadded singleton | Padded batch | Batch minus singleton (pp) | Improved | Worsened | Changed prefix |
+| --- | --- | --- | --- | --- | --- | --- |
+| 1 | 95.08% | 97.17% | +2.09 | 37 | 3 | 74 |
+| 2 | 86.45% | 90.70% | +4.25 | 75 | 19 | 313 |
+| 3 | 83.60% | 86.41% | +2.81 | 64 | 26 | 254 |
+| 5 | 71.10% | 75.53% | +4.43 | 100 | 39 | 494 |
+
+Seven of eight reconstruction means agree within 1e-12 when comparing padded batches with the original and singletons with the V100 replay. The only remaining difference (CPU minus recorded) is factor 3 batch -0.01537 pp. Trimming decoded tokens to the true length changed no step scores. The prefix itself can change during decoding. Keep the protocols separate. Original launch settings, teacher-forced and free-running differences remain unresolved. See the [paired summaries and file hashes](configs/probe_evidence.json).
+
+### EOS probe evidence
+
+[VERIFIED — CALCULATION ONLY] All 24 non-CODI EOS summaries in Tables 6–8 for GSM8K and ProntoQA v2 match the printed score lines at their recorded precision. The [producer map](configs/probe_evidence.json) links each seed to its scoring log and the corresponding probe training log. The five schemes have identical reconstruction summaries within each scheme, including M2 reuse of the GSM8K M3 probes. Zero spread here cannot establish independent probe stability. Cache identity at launch, historical batch size, individual generations and the original junk classifications remain unverified.
 
 ### Saved panel verification
 
@@ -110,16 +133,16 @@ Rows give correct and parsed totals in file order s0, s1, s2. Accuracy includes 
 
 ### Unified probe replay
 
-[BLOCKED] Table 1 still needs reconciliation. Job 1164634 completed with exit 0:0. The frozen replay used a V100 FP16 backbone, FP32 decoder and bs=1. Each score is mean step exactness over 1,301 nonempty GSM8K traces out of 1,319, with one probe per factor. The reconstruction scores are lower bounds. Each pair shows original → replay. The original batch and dtype remain unverified. These differences cannot be attributed to batching alone.
+[BLOCKED] Table 1 still needs reconciliation. Job 1164634 completed with exit 0:0. The frozen replay used a V100 FP16 backbone, FP32 decoder and bs=1. Each score is mean step exactness over 1,301 nonempty GSM8K traces out of 1,319, with one probe per factor. The reconstruction scores are lower bounds. Each pair shows original → replay. The [CPU width comparison](#probe-width-comparison) quantifies the reconstruction gap and residual differences. The original batch and dtype remain unverified. Teacher-forced and free-running differences still require an independent comparison.
 
 Compare `outputs/track_a_unified_probe/unified_probe_metrics.json` with `outputs/review_frozen_unified/` and the [unrounded rates](configs/unified_replay.json).
 
 | Factor | Review status and scope | Reconstruction | Teacher-forced | Free-running |
 | --- | --- | --- | --- | --- |
-| 1 | [BLOCKED] · unresolved difference | 97.17% → 95.08% | 82.66% → 81.50% | 46.83% → 45.94% |
-| 2 | [BLOCKED] · unresolved difference | 90.70% → 86.45% | 74.83% → 71.75% | 42.17% → 40.41% |
-| 3 | [BLOCKED] · unresolved difference | 86.42% → 83.60% | 65.64% → 63.64% | 37.73% → 35.65% |
-| 5 | [BLOCKED] · unresolved difference | 75.53% → 71.10% | 51.68% → 49.06% | 32.80% → 31.01% |
+| 1 | [BLOCKED] · TF and FR unresolved | 97.17% → 95.08% | 82.66% → 81.50% | 46.83% → 45.94% |
+| 2 | [BLOCKED] · TF and FR unresolved | 90.70% → 86.45% | 74.83% → 71.75% | 42.17% → 40.41% |
+| 3 | [BLOCKED] · TF and FR unresolved | 86.42% → 83.60% | 65.64% → 63.64% | 37.73% → 35.65% |
+| 5 | [BLOCKED] · TF and FR unresolved | 75.53% → 71.10% | 51.68% → 49.06% | 32.80% → 31.01% |
 
 ### Frozen BBH replay
 
@@ -175,10 +198,10 @@ TF and FR are step-exact scores. StepFull uses gold steps, ProbAll uses problems
 
 | Compression | Review status and scope | Reconstruction | TF | FR | FR / reconstruction | Losses in pp, 1−recon / recon−FR |
 | --- | --- | --- | --- | --- | --- | --- |
-| 1 [ARTIFACT] | [BLOCKED] [probe mismatch](#unified-probe-replay) | 97.17% | 82.66% | 46.83% | 0.482 | 2.83 / 50.34 |
-| 2 [ARTIFACT] | [BLOCKED] [probe mismatch](#unified-probe-replay) | 90.70% | 74.83% | 42.17% | 0.465 | 9.30 / 48.53 |
-| 3 [ARTIFACT] | [BLOCKED] [probe mismatch](#unified-probe-replay) | 86.42% | 65.64% | 37.73% | 0.437 | 13.58 / 48.69 |
-| 5 [ARTIFACT] | [BLOCKED] [probe mismatch](#unified-probe-replay) | 75.53% | 51.68% | 32.80% | 0.434 | 24.47 / 42.73 |
+| 1 [ARTIFACT] | [BLOCKED] [TF and FR mismatch](#unified-probe-replay) · [width comparison](#probe-width-comparison) | 97.17% | 82.66% | 46.83% | 0.482 | 2.83 / 50.34 |
+| 2 [ARTIFACT] | [BLOCKED] [TF and FR mismatch](#unified-probe-replay) · [width comparison](#probe-width-comparison) | 90.70% | 74.83% | 42.17% | 0.465 | 9.30 / 48.53 |
+| 3 [ARTIFACT] | [BLOCKED] [TF and FR mismatch](#unified-probe-replay) · [width comparison](#probe-width-comparison) | 86.42% | 65.64% | 37.73% | 0.437 | 13.58 / 48.69 |
+| 5 [ARTIFACT] | [BLOCKED] [TF and FR mismatch](#unified-probe-replay) · [width comparison](#probe-width-comparison) | 75.53% | 51.68% | 32.80% | 0.434 | 24.47 / 42.73 |
 
 ### 2. BBH R32K8 mechanism controls
 
@@ -305,9 +328,9 @@ A fresh offline CPU recount matched the complete JSON in `outputs/verification_2
 
 | Run prefix | Review status and scope | Test ceiling | TF | FR | StepFull | ProbAll | Valid | Gold steps | Predicted steps |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| `m2_colar_7mod_c5` [ARTIFACT] | [UNVERIFIED — UNSCHEDULED] EOS probe | 87.21 ± 0.00% | 54.97 ± 0.98% | 33.39 ± 0.43% | 13.50 ± 0.38% | 3.31 ± 0.24% | 30.95 ± 0.17% | 4282/4282/4282 | 3739/3835/3881 |
-| `m2_colar_7mod_c4` [ARTIFACT] | [UNVERIFIED — UNSCHEDULED] EOS probe | 92.08 ± 0.00% | 65.50 ± 0.43% | 36.42 ± 0.45% | 13.90 ± 0.43% | 3.41 ± 0.33% | 28.93 ± 0.98% | 4282/4282/4282 | 4124/4269/4152 |
-| `m2_colar_ca_b12_4` [ARTIFACT] | [UNVERIFIED — UNSCHEDULED] EOS probe | 90.03 ± 0.00% | 79.12 ± 0.98% | 39.06 ± 0.45% | 14.57 ± 0.22% | 1.90 ± 0.15% | 32.64 ± 0.59% | 4282/4282/4282 | 4245/4285/4335 |
+| `m2_colar_7mod_c5` [ARTIFACT] | [UNVERIFIED — UNSCHEDULED] EOS execution · [score logs checked](#eos-probe-evidence) | 87.21 ± 0.00% | 54.97 ± 0.98% | 33.39 ± 0.43% | 13.50 ± 0.38% | 3.31 ± 0.24% | 30.95 ± 0.17% | 4282/4282/4282 | 3739/3835/3881 |
+| `m2_colar_7mod_c4` [ARTIFACT] | [UNVERIFIED — UNSCHEDULED] EOS execution · [score logs checked](#eos-probe-evidence) | 92.08 ± 0.00% | 65.50 ± 0.43% | 36.42 ± 0.45% | 13.90 ± 0.43% | 3.41 ± 0.33% | 28.93 ± 0.98% | 4282/4282/4282 | 4124/4269/4152 |
+| `m2_colar_ca_b12_4` [ARTIFACT] | [UNVERIFIED — UNSCHEDULED] EOS execution · [score logs checked](#eos-probe-evidence) | 90.03 ± 0.00% | 79.12 ± 0.98% | 39.06 ± 0.45% | 14.57 ± 0.22% | 1.90 ± 0.15% | 32.64 ± 0.59% | 4282/4282/4282 | 4245/4285/4335 |
 | `m2_local_colar_gen_r5` [ARTIFACT] | codec traces [REPLACEMENT QUEUED] 1164636 | 99.66% | 58.34% | 35.49% | 20.83% | 7.13% | 45.53% | 4282 | 3679 |
 | `m2_res_colar_gen_r5_lam0.02` [ARTIFACT] | codec traces [REPLACEMENT QUEUED] 1164636 | 99.92% | 57.06% | 33.68% | 12.31% | 3.79% | 26.05% | 4282 | 3981 |
 | `m2_res_colar_gen_r5_lam0.1` [ARTIFACT] | codec traces [REPLACEMENT QUEUED] 1164636 | 99.89% | 56.85% | 32.25% | 12.63% | 3.79% | 27.06% | 4282 | 4002 |
@@ -358,8 +381,8 @@ A fresh offline CPU recount matched the complete JSON in `outputs/verification_2
 
 | Run prefix | Review status and scope | Test ceiling | TF | FR | StepFull | ProbAll | Valid | Gold steps | Predicted steps |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| `m3_prontoqa_v2_colar7_15ep` [ARTIFACT] | [UNVERIFIED — UNSCHEDULED] EOS probe | 97.61 ± 0.00% | 96.21 ± 0.84% | 81.94 ± 4.44% | 81.94 ± 4.44% | 36.75 ± 5.29% | 97.26 ± 0.13% | 8800/8800/8800 | 8537/8659/8633 |
-| `m3_prontoqa_v2_colar_ca_b12_4_15ep` [ARTIFACT] | [UNVERIFIED — UNSCHEDULED] EOS probe | 94.94 ± 0.00% | 90.17 ± 3.37% | 84.91 ± 4.02% | 84.91 ± 4.02% | 41.04 ± 13.27% | 97.01 ± 1.23% | 8800/8800/8800 | 8714/8689/8638 |
+| `m3_prontoqa_v2_colar7_15ep` [ARTIFACT] | [UNVERIFIED — UNSCHEDULED] EOS execution · [score logs checked](#eos-probe-evidence) | 97.61 ± 0.00% | 96.21 ± 0.84% | 81.94 ± 4.44% | 81.94 ± 4.44% | 36.75 ± 5.29% | 97.26 ± 0.13% | 8800/8800/8800 | 8537/8659/8633 |
+| `m3_prontoqa_v2_colar_ca_b12_4_15ep` [ARTIFACT] | [UNVERIFIED — UNSCHEDULED] EOS execution · [score logs checked](#eos-probe-evidence) | 94.94 ± 0.00% | 90.17 ± 3.37% | 84.91 ± 4.02% | 84.91 ± 4.02% | 41.04 ± 13.27% | 97.01 ± 1.23% | 8800/8800/8800 | 8714/8689/8638 |
 | `m3_prontoqa_v2_rap_gen_15ep` [ARTIFACT] | codec traces [REPLACEMENT QUEUED] 1163743, 1163744, 1163745 | 100.00 ± 0.00% | 99.72 ± 0.06% | 98.89 ± 0.27% | 98.89 ± 0.27% | 92.83 ± 0.64% | 99.89 ± 0.05% | 8800/8800/8800 | 8796/8797/8793 |
 | `m3_prontoqa_v2_rb_gen_15ep` [ARTIFACT] | codec traces [REPLACEMENT QUEUED] 1163743, 1163744, 1163745 | 100.00 ± 0.00% | 99.78 ± 0.14% | 99.55 ± 0.16% | 99.55 ± 0.16% | 97.75 ± 0.98% | 99.99 ± 0.01% | 8800/8800/8800 | 8800/8801/8798 |
 
@@ -402,9 +425,9 @@ A fresh offline CPU recount matched the complete JSON in `outputs/verification_2
 
 | Run prefix | Review status and scope | Test ceiling | TF | FR | StepFull | ProbAll | Valid | Gold steps | Predicted steps |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| `m3_colar7_10ep` [ARTIFACT] | [UNVERIFIED — UNSCHEDULED] EOS probe | 87.21 ± 0.00% | 60.16 ± 0.71% | 38.47 ± 0.52% | 17.69 ± 0.41% | 5.10 ± 0.74% | 37.79 ± 0.03% | 4282/4282/4282 | 3983/4014/3909 |
-| `m3_colar_ca_b12_4_10ep` [ARTIFACT] | [UNVERIFIED — UNSCHEDULED] EOS probe | 90.03 ± 0.00% | 80.68 ± 0.98% | 43.76 ± 0.24% | 17.72 ± 0.88% | 2.40 ± 0.34% | 39.01 ± 1.01% | 4282/4282/4282 | 4243/4322/4314 |
-| `m3_colar7_c4_10ep` [ARTIFACT] | [UNVERIFIED — UNSCHEDULED] EOS probe | 92.08 ± 0.00% | 69.27 ± 0.34% | 40.98 ± 0.84% | 18.00 ± 0.68% | 5.26 ± 0.32% | 38.83 ± 0.33% | 4282/4282/4282 | 4198/4161/4161 |
+| `m3_colar7_10ep` [ARTIFACT] | [UNVERIFIED — UNSCHEDULED] EOS execution · [score logs checked](#eos-probe-evidence) | 87.21 ± 0.00% | 60.16 ± 0.71% | 38.47 ± 0.52% | 17.69 ± 0.41% | 5.10 ± 0.74% | 37.79 ± 0.03% | 4282/4282/4282 | 3983/4014/3909 |
+| `m3_colar_ca_b12_4_10ep` [ARTIFACT] | [UNVERIFIED — UNSCHEDULED] EOS execution · [score logs checked](#eos-probe-evidence) | 90.03 ± 0.00% | 80.68 ± 0.98% | 43.76 ± 0.24% | 17.72 ± 0.88% | 2.40 ± 0.34% | 39.01 ± 1.01% | 4282/4282/4282 | 4243/4322/4314 |
+| `m3_colar7_c4_10ep` [ARTIFACT] | [UNVERIFIED — UNSCHEDULED] EOS execution · [score logs checked](#eos-probe-evidence) | 92.08 ± 0.00% | 69.27 ± 0.34% | 40.98 ± 0.84% | 18.00 ± 0.68% | 5.26 ± 0.32% | 38.83 ± 0.33% | 4282/4282/4282 | 4198/4161/4161 |
 | `m3_route_b_10ep` [ARTIFACT] | codec traces [REPLACEMENT QUEUED] 1163741, 1163742<br>[UNVERIFIED — UNSCHEDULED] seed 0 traces | 99.85 ± 0.04% | 89.53 ± 0.36% | 46.05 ± 0.32% | 31.25 ± 0.37% | 17.16 ± 0.57% | 69.96 ± 0.38% | 4282/4282/4282 | 4212/4191/4189 |
 
 ¹ [POST-PLAN EXTENSION] GSM-Symbolic accuracy over 5,000 items per seed from `outputs/gsm_symbolic_eval/gsm_symbolic_merged_m3_sched.json`. Jobs 1160257, 1160258, 1160259 and 1160260 [ARTIFACT]. Excluded from replacement coverage.
@@ -595,6 +618,10 @@ Offline review SHA-256 `3e6a0f6ebfec3e7d687606e797b1d640aaaac27d718d003eec4d9889
 
 Saved panel review SHA-256 `b1a0e60465fa4af2bc4b4fce197ed99b75bb816265a5cd1bda9aeb886c721b8d`
 
+M3 metadata review SHA-256 `b8f6a94e2887fe64e51554fd7669544f6aac7b47d9d376b4b20ce05c6fd7bf3d`
+
+Probe evidence SHA-256 `0f62b5ca4ab7fce4b8536d952a7232a80b05ad259542540458e52071d14686e5`
+
 Historical evidence SHA-256 `7edaa272d90cde8d0e332fd3f6ae1af360be16b3ef23c9a677c0158ba3452974`
 
 Answer decisions SHA-256 `ca3d163bab055381827226140568f3bef7eaac187cebd76878e0b63e9e442356`
@@ -676,6 +703,7 @@ The ten epoch allocations for each seed form a single training run. Each subsequ
 
 ## Recent Changelog
 
+- 2026-12-29. Inspected [M3 headers](#m3-checkpoint-headers), replayed [reconstruction at both widths](#probe-width-comparison) and reconciled EOS score logs offline.
 - 2026-12-29. Checked [GSM-Symbolic and Table 8e](#saved-panel-verification) offline. Queue labels retain the December 28 snapshot. No execution promotions.
 - 2026-12-28. Added [offline file and padding checks](#offline-evidence-review). No scheduler refresh or execution promotions.
 - 2026-12-28. Separated verified saved-answer calculations and BBH control differences from execution claims.
@@ -690,3 +718,7 @@ The ten epoch allocations for each seed form a single training run. Each subsequ
 ## External Recipe & Split Disclosures
 
 See the [contract](docs/spec_contract.md) and [CODI comparison](docs/codi_protocol.md). The controlled setup uses Llama-3.2-1B-Instruct with seven LoRA targets. CoLaR uses fixed compression and greedy decoding. These runs do not establish numerical parity with published tables. Full historical disclosures accompany the archived tables.
+
+[OVERRIDDEN BY PLAN — DISCLOSE] The December 3 directive specifies seven LoRA targets and a matched CODI training budget. The December 6 update retains CoLaR + CA as a baseline.
+
+The [Track A reconstruction diagnostic](docs/codi_protocol.md#offline-probe-comparison) uses CoLaR's square-root pooling rule and a project-specific trace layout. Upstream CoLaR (`4d8aced1b0e17db0c52ea14dacf4f77c0543fdc4`) includes a separator and additional alignment padding. The diagnostic supplies a lower bound. Neither decoding width has been designated as the historical launch setting.

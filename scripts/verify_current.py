@@ -153,6 +153,8 @@ def check(text, states=None, source_only=False, staged=False, preparing=False):
     if source_only:
         return errors
     book.saved_panels.check(Path("."), records)
+    book.probes.check_disk(Path("."))
+    run.require(book.metadata.collect(Path(".")) == run.read(book.metadata.RECORD), "M3 header drift")
     from scripts import check_diagnostics
     checked = check_diagnostics.check()
     replay = book.synthetic.collect()
