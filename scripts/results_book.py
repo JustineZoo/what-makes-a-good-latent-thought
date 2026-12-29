@@ -103,6 +103,52 @@ def rescore(path, split, n):
     return total, parsed
 
 
+def offline_ledger():
+    from scripts import check_offline_results as offline
+    record = run.read(offline.RECORD)
+    run.require(record["source"] == offline.source(), "stale offline evidence or implementation")
+    data, padding = record["evidence"], record["padding"]
+    run.require(data["manifest"] == run.sha_file(Path("configs/metric_sources.sha256")), "offline manifest drift")
+    counts = data["counts"]
+    logic = data["datasets"]
+    run.require(logic["prontoqa"]["shortcut_free"] is True and logic["prosqa"]["shortcut_free"] is False,
+                "review shortcut conclusion")
+    factors = [padding[str(c)] for c in frozen.FACTORS]
+    changes = sum(len(x["score_changes"]) for x in factors)
+    prefixes = sum(len(x["prefix_changes"]) for x in factors)
+    run.require(changes > 0 and all(x["batch_matches"] == 8 and x["score_changes"] == x["after_trimming"]
+                                 for x in factors), "review padding conclusion")
+    total = 8 * len(factors)
+    return ["### Offline evidence review", "",
+            "The [offline checks](docs/codi_protocol.md#offline-evidence-review) use the "
+            "[recorded inputs and results](configs/offline_review.json). The checks cover historical files "
+            "including diagnostic and superseded experiments. They grant no training, execution or queue approval.", "",
+            f"- [VERIFIED — CALCULATION ONLY] Checked {data['files']} file hashes and "
+            f"{counts['score summaries']} score summaries for full denominators, integer answer counts and error totals. "
+            f"Regraded {counts['non-CODI samples'] + counts['CODI samples']:,} saved examples, five per selected "
+            "summary, including repeated inputs. Agreement on this subset cannot establish full prediction parity.",
+            f"- The recorded dev step threshold of 95% gives {counts['gate pass']} passing and "
+            f"{counts['gate fail']} failing codec gates. Checked step and problem denominators for "
+            f"{counts['generator traces']} generator traces and {counts['EOS probes']} EOS probe summaries. "
+            "This checks consistency of reported rates, without re-decoding those traces.",
+            f"- Recomputed elapsed milliseconds per example and theoretical KV storage for "
+            f"{counts['panel timing records'] + counts['standalone timing records']} timing records "
+            f"(200 examples each), including sample SD across seeds (ddof=1) for {counts['timing cohorts']} "
+            "three-seed non-CODI panels. GPU synchronization and matched execution remain unverified.",
+            "- [VERIFIED — DATA CHECK ONLY] Local train, validation and test questions were disjoint within "
+            "each logic dataset. The strongest tested prompt heuristic scored "
+            f"{logic['prontoqa']['best']:.3%} on ProntoQA v2 (n={logic['prontoqa']['counts']['test']}) and "
+            f"{logic['prosqa']['best']:.2%} on ProsQA (n={logic['prosqa']['counts']['test']}). "
+            "ProsQA remains blocked. Passing the tested heuristics cannot exclude other shortcuts.", "",
+            f"**[BLOCKED] Table 1 padding sensitivity.** On the same first eight nonempty GSM8K test traces "
+            f"at each of four compression factors, changing only padded width at bs=1 changed the decoded prefix "
+            f"in {prefixes}/{total} comparisons and the step score in {changes}/{total}. Trimming the output "
+            "left the same score differences. Padded single-example token IDs matched the corresponding bs=8 "
+            "batch in every case. The CPU diagnostic uses frozen tied embeddings, FP16 input compression and "
+            "FP32 decoding. It tests reconstruction only. It cannot explain the full replay gap or measure "
+            "teacher-forced or free-running performance.", ""]
+
+
 def render(jobs, diagnostics, *, document=None):
     """Only validated/live work appears in the replacement table. Finished inputs stay in the register."""
     def tag(task):
@@ -164,6 +210,7 @@ def render(jobs, diagnostics, *, document=None):
         "[GSM8K v2 jobs](#active-replacements). No pooled v1 or legacy comparison. |",
         "| Tables 8a–8f | Exploratory diagnostic subsets | [POST-PLAN EXTENSION] "
         "Other slices remain [archived](results_log_archive.md#pre-certification-snapshot-1624a13) and unverified. |", "",
+        *offline_ledger(),
         *historical.controls(decisions["cpu"]), *historical.ledger(groups),
         *review.probe_table(jobs),
         review.annotate("\n".join(synthetic.render()), jobs, decisions),
@@ -235,6 +282,7 @@ def render(jobs, diagnostics, *, document=None):
         "","BBH replay SHA-256 `" + run.sha_file(synthetic.REPORT) + "`",
         "","BBH input manifest SHA-256 `" + run.sha_file(synthetic.PINS) + "`",
         "","Review decisions SHA-256 `" + run.sha_file(metrics.REVIEWS) + "`",
+        "","Offline review SHA-256 `" + run.sha_file(Path("configs/offline_review.json")) + "`",
         "","Historical evidence SHA-256 `" + run.sha_file(historical.REVIEWS) + "`",
         "","Answer decisions SHA-256 `" + run.sha_file(metrics.ANSWERS) + "`",
         "","Prediction review SHA-256 `" + run.sha_file(frozen.grade.RECORDS) + "`",
@@ -275,6 +323,7 @@ def render(jobs, diagnostics, *, document=None):
         "- Treat figures, previously distributed reports, drafts and public summaries as historical until "
         "regenerated from approved cells. External checkpoints and anonymous packaging await release review.",
         "", "## Recent Changelog", "",
+        "- 2026-12-28. Added [offline file and padding checks](#offline-evidence-review). No scheduler refresh or execution promotions.",
         "- 2026-12-28. Separated verified saved-answer calculations and BBH control differences from execution claims.",
         "- 2026-12-28. Added metric-specific review decisions and separated CPU recounts from training claims.",
         "- 2026-12-28. Updated the [unified probe replay](#unified-probe-replay) and added "

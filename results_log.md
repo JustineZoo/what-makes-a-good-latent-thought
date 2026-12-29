@@ -34,6 +34,17 @@ Start with the [recorded measurements](#recorded-measurements) for the original 
 | CODI | Protocol v2 changes filtering, teacher passes, accumulation and decoding | [GSM8K v2 jobs](#active-replacements). No pooled v1 or legacy comparison. |
 | Tables 8a–8f | Exploratory diagnostic subsets | [POST-PLAN EXTENSION] Other slices remain [archived](results_log_archive.md#pre-certification-snapshot-1624a13) and unverified. |
 
+### Offline evidence review
+
+The [offline checks](docs/codi_protocol.md#offline-evidence-review) use the [recorded inputs and results](configs/offline_review.json). The checks cover historical files including diagnostic and superseded experiments. They grant no training, execution or queue approval.
+
+- [VERIFIED — CALCULATION ONLY] Checked 571 file hashes and 523 score summaries for full denominators, integer answer counts and error totals. Regraded 1,415 saved examples, five per selected summary, including repeated inputs. Agreement on this subset cannot establish full prediction parity.
+- The recorded dev step threshold of 95% gives 28 passing and 4 failing codec gates. Checked step and problem denominators for 31 generator traces and 30 EOS probe summaries. This checks consistency of reported rates, without re-decoding those traces.
+- Recomputed elapsed milliseconds per example and theoretical KV storage for 67 timing records (200 examples each), including sample SD across seeds (ddof=1) for 14 three-seed non-CODI panels. GPU synchronization and matched execution remain unverified.
+- [VERIFIED — DATA CHECK ONLY] Local train, validation and test questions were disjoint within each logic dataset. The strongest tested prompt heuristic scored 52.375% on ProntoQA v2 (n=800) and 66.20% on ProsQA (n=500). ProsQA remains blocked. Passing the tested heuristics cannot exclude other shortcuts.
+
+**[BLOCKED] Table 1 padding sensitivity.** On the same first eight nonempty GSM8K test traces at each of four compression factors, changing only padded width at bs=1 changed the decoded prefix in 6/32 comparisons and the step score in 3/32. Trimming the output left the same score differences. Padded single-example token IDs matched the corresponding bs=8 batch in every case. The CPU diagnostic uses frozen tied embeddings, FP16 input compression and FP32 decoding. It tests reconstruction only. It cannot explain the full replay gap or measure teacher-forced or free-running performance.
+
 ### BBH control comparisons
 
 [VERIFIED — CALCULATION ONLY] From the [frozen BBH replay](#frozen-bbh-replay) on CPU FP32. Each difference subtracts the named control from C3a T=1 using unrounded final-state counts over three checkpoints and three evaluation seeds per depth (2,048 examples per batch). The same examples recur across checkpoints. These descriptive percentage-point differences do not establish significance, equal training budgets or a mechanism.
@@ -568,6 +579,8 @@ BBH input manifest SHA-256 `8b1caa7c7573bd018c46daf13b238ab6d5c53766ef0ef5b120c8
 
 Review decisions SHA-256 `da16ff1b12c8bbcae9477a1d1e2396fd7996c3e2000d501c7065161cc6f55f0d`
 
+Offline review SHA-256 `3e6a0f6ebfec3e7d687606e797b1d640aaaac27d718d003eec4d9889f709bd31`
+
 Historical evidence SHA-256 `7edaa272d90cde8d0e332fd3f6ae1af360be16b3ef23c9a677c0158ba3452974`
 
 Answer decisions SHA-256 `ca3d163bab055381827226140568f3bef7eaac187cebd76878e0b63e9e442356`
@@ -649,6 +662,7 @@ The ten epoch allocations for each seed form a single training run. Each subsequ
 
 ## Recent Changelog
 
+- 2026-12-28. Added [offline file and padding checks](#offline-evidence-review). No scheduler refresh or execution promotions.
 - 2026-12-28. Separated verified saved-answer calculations and BBH control differences from execution claims.
 - 2026-12-28. Added metric-specific review decisions and separated CPU recounts from training claims.
 - 2026-12-28. Updated the [unified probe replay](#unified-probe-replay) and added metric-specific review status to the recorded tables. Kept both sets of probe measurements.

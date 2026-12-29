@@ -1,0 +1,140 @@
+{
+  "source": "930fb8fe2ce14c69c9ae3511eccd68f8c5c7ca51ea1b5be4da3eade2a20ae205",
+  "evidence": {
+    "manifest": "a218e9c457f8b49938a38a2ba16c072e8d64f7f74bc17e74dac4ae567ca1c927",
+    "files": 571,
+    "datasets": {
+      "prontoqa": {
+        "steps": [
+          2200,
+          8800
+        ],
+        "files": {
+          "train": "b2b14ba7727c55d218169c012896fa9d3096221a4b6c362007e01d9315ebd284",
+          "valid": "8fa8df338424a3debf9b8ede655edd40ce82d5f3ea1ea582cffa5361fa4379dd",
+          "test": "2149b87262bb73448ec0e59d7781b2fa29bf4021f6b800f9b2be1c5c5eaf27ad"
+        },
+        "counts": {
+          "train": 9000,
+          "valid": 200,
+          "test": 800
+        },
+        "best": 0.52375,
+        "shortcut_free": true
+      },
+      "prosqa": {
+        "steps": [
+          1126,
+          1891
+        ],
+        "files": {
+          "train": "99e40ce7e9107fd02e35bcd78a7a4479bd57f415bab0a6efd37cc11a72e594f6",
+          "valid": "c74e0de24f1e90ec48b1a993e6458a7be4caeef3928f5104e3c2e45d689a5249",
+          "test": "82ddc0afe6ee30eb31bb16fa208e293e55278a20fa987098d48519cae7e12680"
+        },
+        "counts": {
+          "train": 17886,
+          "valid": 300,
+          "test": 500
+        },
+        "best": 0.662,
+        "shortcut_free": false
+      },
+      "gsm8k": {
+        "steps": [
+          1573,
+          4282
+        ],
+        "files": {
+          "validation": "f7d84c1e8e9f98798de526c79996bc1d7379316ea3f6622098434761dee4323a",
+          "test": "a3ba963013d81a4988361853c4ad8ab7a236b501d154c9addda2ad6e58b8190f"
+        }
+      },
+      "gsm8k_nl": {
+        "steps": [
+          1434,
+          4171
+        ],
+        "files": {
+          "validation": "61a21830fe24be651c2aa482a198bd585f1f6fe68a60829b71075bfde20d8303",
+          "test": "2bc4f7a5a07f94e516fe84c7e5a4b4cf5e03c70e0fd8a8d4cc666ab4e9d76a74"
+        }
+      }
+    },
+    "counts": {
+      "gate pass": 28,
+      "score summaries": 523,
+      "codec decodability": 58,
+      "standalone timing records": 25,
+      "latent means": 283,
+      "non-CODI samples": 1405,
+      "generator traces": 31,
+      "OOD summaries": 197,
+      "EOS probes": 30,
+      "panel timing records": 42,
+      "timing cohorts": 14,
+      "CODI samples": 10,
+      "gate fail": 4
+    }
+  },
+  "padding": {
+    "inputs": {
+      "torch": "2.14.0+cu130",
+      "tokenizer": "0.23.3",
+      "test_steps": "463b962e0d32000a9e51816d74413bab21daaf9ace49a3a73c27322324a92857",
+      "longest": 84,
+      "traces": 1301
+    },
+    "1": {
+      "checkpoint": "506560b89fbbf19afa57b9dd42a1434ace7519f31ac0922e1943d0976238cd26",
+      "raw_digest": "11ee33f3de2f0d872f5bbf30b94e31781af04717f72de696bb28813f6f723fcb",
+      "prefix_changes": [],
+      "score_changes": [],
+      "after_trimming": [],
+      "batch_matches": 8
+    },
+    "2": {
+      "checkpoint": "3b8a1fe873e9d229ff8b811b72a396a8e60c97bf865fbf11ef21b3439fc46085",
+      "raw_digest": "381c28d5061e1ce8331475dbbd8edf6d8d4a5a4ff894913171e8afdcf7bcba5c",
+      "prefix_changes": [
+        1,
+        3
+      ],
+      "score_changes": [
+        3
+      ],
+      "after_trimming": [
+        3
+      ],
+      "batch_matches": 8
+    },
+    "3": {
+      "checkpoint": "3e8d1366e146cc76ad2794a0f7b740245afdb189dc361058bc24bd9b1c0fce01",
+      "raw_digest": "c084168bef33949c6c2f0e38898e83e81e1ec3646ee86b058526a832e0cdff0e",
+      "prefix_changes": [
+        0,
+        1,
+        4
+      ],
+      "score_changes": [
+        0,
+        1
+      ],
+      "after_trimming": [
+        0,
+        1
+      ],
+      "batch_matches": 8
+    },
+    "5": {
+      "checkpoint": "46d3ea6dcbb89bc35b6616f0fc5737c43f244710c18eb713c3e8002d2a157da1",
+      "raw_digest": "a0b45edb2d2e4a804fd92f545f18b8367fa7a1d742e574bcef44ddba9eee0304",
+      "prefix_changes": [
+        4
+      ],
+      "score_changes": [],
+      "after_trimming": [],
+      "batch_matches": 8
+    }
+  }
+}
