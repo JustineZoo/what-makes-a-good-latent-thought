@@ -2,7 +2,7 @@
 
 ## Claim Ledger
 
-**No M3 answer has completed the three-seed review.**
+**No M3 answer has completed the three-seed bs=1 execution review.**
 
 **[VERIFIED — CURRENT] GSM8K-Aug nonempty step counts.** CPU recount, job 1164501 ([evidence](configs/reviewed_metrics.json), `outputs/verification_20261228_1919/track_a/outputs/track_a_data_audit.json`). The verifier counts nonblank steps over all rows in the offline split, retaining duplicates and zero-step rows. The training prefix overlaps the training split. This covers counts only. Counts do not establish token identity or trained LoRA targets.
 
@@ -17,7 +17,7 @@
 
 The [review register](configs/reviewed_metrics.json) separates CPU checks, pilot results and three-seed cohorts. [REVIEW DUE] means all producers finished and a decision is outstanding. A reviewed replacement applies only to the named measure in the ledger. Historical cells retain their original values.
 
-**How to read the status column.** Only explicitly reviewed cells in the claim ledger can be cited as current. All other displayed scores are historical or diagnostic. An artifact tag describes the source. A PASS in a gate column describes that gate alone.
+**How to read the status column.** Only [VERIFIED — CURRENT] cells in the claim ledger can be cited as current. [VERIFIED — CALCULATION ONLY] covers arithmetic on the named inputs. An artifact tag describes the source. A PASS in a gate column describes that gate alone.
 
 - **Replacement queued** and **verification in progress** identify pending and running jobs for the named measures. Follow the job IDs in the register for split and seed coverage.
 - **Unverified — unscheduled** means no active replacement or review job for that scope. Rescoring and independent reruns can support a calculation while the original implementation remains unverified.
@@ -33,6 +33,57 @@ Start with the [recorded measurements](#recorded-measurements) for the original 
 | ProsQA | Prompt-only shortcuts exceeded the audit threshold | BLOCKED for reasoning claims. |
 | CODI | Protocol v2 changes filtering, teacher passes, accumulation and decoding | [GSM8K v2 jobs](#active-replacements). No pooled v1 or legacy comparison. |
 | Tables 8a–8f | Exploratory diagnostic subsets | [POST-PLAN EXTENSION] Other slices remain [archived](results_log_archive.md#pre-certification-snapshot-1624a13) and unverified. |
+
+### BBH control comparisons
+
+[VERIFIED — CALCULATION ONLY] From the [frozen BBH replay](#frozen-bbh-replay) on CPU FP32. Each difference subtracts the named control from C3a T=1 using unrounded final-state counts over three checkpoints and three evaluation seeds per depth (2,048 examples per batch). The same examples recur across checkpoints. These descriptive percentage-point differences do not establish significance, equal training budgets or a mechanism.
+
+- Depth 4, AR -1.55 pp, Larger head +19.81 pp, Two passes -1.47 pp.
+- Depth 8, AR +58.94 pp, Larger head +58.44 pp, Two passes +59.10 pp.
+
+Encoding and decoding the gold answer with the shared autoencoder gives depth 1 6,144/6,144, depth 2 6,144/6,144, depth 4 6,144/6,144, depth 8 6,142/6,144. Each evaluation batch counts once. This checks the final five-object state only.
+
+### Grading saved answers
+
+[VERIFIED — CALCULATION ONLY] Accuracy of the [saved strings](configs/recorded_predictions.json) under the [current grader](scripts/regrade_records.py). The CPU check covers the split, ordered questions and gold labels, parsed counts, correctness and arithmetic. It cannot establish which source generated answers, training fidelity, gate passage or bs=1 equivalence. See the replacement register for scheduled evaluations.
+
+Rows give correct and parsed totals in file order s0, s1, s2. Accuracy includes all n examples per file, counting parse failures as wrong. Three-file means use sample SD across the three labeled seeds (ddof=1). Single-file s0 pilots have no spread. GSM-Hard uses exact Decimal equality. Other splits use the task Decimal tolerance. See [changed decisions](#saved-prediction-checks).
+
+- 1149504, CoT, A100, BF16 from `outputs/cot_rescore_fixed_regex/summary.json`, batch unverified.
+- 1160062, No-CoT, V100 FP16 bs=32, `outputs/audit_rescores_v100_20261227/nocot_ood/`.
+- 1156580, GSM-Hard, A100 MIG 3g.40gb BF16 bs=32, `outputs/audit_rescores_20261225/gsm_hard/`. Excluded M3 files reused after failed job 1154743. Only directly logged scores qualify.
+
+| Run prefix | Split | Job | n per file | Correct | Parsed | Accuracy (%) |
+| --- | --- | --- | --- | --- | --- | --- |
+| `m3_cot_10ep` | validation | 1149504 | 500 | 305, 301, 319 | 500, 500, 500 | 61.67 ± 1.89 |
+| `m3_cot_10ep` | test | 1149504 | 1319 | 750, 736, 761 | 1319, 1319, 1319 | 56.79 ± 0.95 |
+| `m3_cot_10ep` | svamp | 1149504 | 300 | 196, 189, 183 | 300, 300, 300 | 63.11 ± 2.17 |
+| `m3_cot_10ep` | multiarith | 1149504 | 180 | 178, 179, 173 | 180, 180, 180 | 98.15 ± 1.79 |
+| `m3_nocot_10ep` | svamp | 1160062 | 300 | 126, 131, 134 | 299, 300, 300 | 43.44 ± 1.35 |
+| `m3_nocot_10ep` | multiarith | 1160062 | 180 | 108, 103, 100 | 180, 180, 180 | 57.59 ± 2.25 |
+| `ta_idtok_colar_c2` | gsm_hard | 1156580 | 1319 | 80, 88, 77 | 1293, 815, 1255 | 6.19 ± 0.43 |
+| `full_p2a_colar_c1_c2_cp2` | gsm_hard | 1156580 | 1319 | 92, 90, 93 | 1177, 1060, 1125 | 6.95 ± 0.12 |
+| `ta_idtok_colar_c3` | gsm_hard | 1156580 | 1319 | 54, 58, 68 | 888, 1091, 1029 | 4.55 ± 0.55 |
+| `full_p2a_colar_c1_c3_cp3` | gsm_hard | 1156580 | 1319 | 58, 63, 58 | 1290, 1304, 1267 | 4.52 ± 0.22 |
+| `local_colar_gen_r1` | gsm_hard | 1156580 | 1319 | 143 | 1193 | 10.84 (s0 pilot) |
+| `causal_q_colar_gen_r1` | gsm_hard | 1156580 | 1319 | 152 | 1242 | 11.52 (s0 pilot) |
+| `m2_colar_7mod_c5` | gsm_hard | 1156580 | 1319 | 72, 69, 78 | 1274, 1301, 1223 | 5.53 ± 0.35 |
+| `m2_colar_7mod_c4` | gsm_hard | 1156580 | 1319 | 82, 84, 80 | 1171, 1111, 1151 | 6.22 ± 0.15 |
+| `m2_colar_ca_b12_4` | gsm_hard | 1156580 | 1319 | 102, 90, 99 | 1201, 1232, 1257 | 7.35 ± 0.47 |
+| `m2_local_colar_gen_r5` | gsm_hard | 1156580 | 1319 | 91 | 1280 | 6.90 (s0 pilot) |
+| `m2_res_colar_gen_r5_lam0.02` | gsm_hard | 1156580 | 1319 | 64 | 1263 | 4.85 (s0 pilot) |
+| `m2_res_colar_gen_r5_lam0.1` | gsm_hard | 1156580 | 1319 | 70 | 1299 | 5.31 (s0 pilot) |
+| `m2_res_colar_gen_r5_lam0.5` | gsm_hard | 1156580 | 1319 | 64 | 1276 | 4.85 (s0 pilot) |
+| `m2_compute_aware_gen_b12_4` | gsm_hard | 1156580 | 1319 | 108, 106, 105 | 1313, 1294, 1303 | 8.06 ± 0.12 |
+| `colar_surp_aug_step` [POST-PLAN EXTENSION] | gsm_hard | 1156580 | 1319 | 81 | 1304 | 6.14 (s0 pilot) |
+| `colar_tail_surp_aug` [POST-PLAN EXTENSION] | gsm_hard | 1156580 | 1319 | 97 | 1249 | 7.35 (s0 pilot) |
+| `surprisal_step_aligned_gen` [POST-PLAN EXTENSION] | gsm_hard | 1156580 | 1319 | 103 | 1310 | 7.81 (s0 pilot) |
+| `surprisal_unaligned_gen` [POST-PLAN EXTENSION] | gsm_hard | 1156580 | 1319 | 91 | 1101 | 6.90 (s0 pilot) |
+| `tail_surp_s2_aug` [POST-PLAN EXTENSION] | gsm_hard | 1156580 | 1319 | 110 | 1298 | 8.34 (s0 pilot) |
+| `peak_dual_s2_aug` [POST-PLAN EXTENSION] | gsm_hard | 1156580 | 1319 | 106 | 1301 | 8.04 (s0 pilot) |
+| `ca_gen_b8_8` [POST-PLAN EXTENSION] | gsm_hard | 1156580 | 1319 | 108 | 1291 | 8.19 (s0 pilot) |
+| `ca_gen_b8_3` [POST-PLAN EXTENSION] | gsm_hard | 1156580 | 1319 | 103 | 1312 | 7.81 (s0 pilot) |
+| `ca_gen_b16_5` [POST-PLAN EXTENSION] | gsm_hard | 1156580 | 1319 | 107 | 1289 | 8.11 (s0 pilot) |
 
 ### Unified probe replay
 
@@ -158,10 +209,10 @@ A fresh offline CPU recount matched the complete JSON in `outputs/verification_2
 
 | Run prefix | Review status and scope | Test answer (seed order) | #L | SVAMP | GSM-Hard | Hard parsed | MultiArith |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| `ta_idtok_colar_c2` [ARTIFACT] | answers, #L and parse counts [REPLACEMENT QUEUED] 1164637, 1164638, 1164639 | 27.27 ± 0.66% (26.84, 28.20, 26.76) | 12.53 ± 0.67 | 44.78 ± 1.55% | 6.19 ± 0.35% | 1293/815/1255 | 91.11 ± 1.64% |
-| `full_p2a_colar_c1_c2_cp2` [ARTIFACT] | answers, #L and parse counts [REPLACEMENT QUEUED] 1164637, 1164638, 1164639 | 28.61 ± 0.66% (29.49, 28.43, 27.90) | 13.23 ± 0.33 | 47.78 ± 0.63% | 6.95 ± 0.09% | 1177/1060/1125 | 92.96 ± 1.46% |
-| `ta_idtok_colar_c3` [ARTIFACT] | answers, #L and parse counts [REPLACEMENT QUEUED] 1164637, 1164638, 1164639 | 19.23 ± 0.31% (19.48, 18.80, 19.41) | 9.26 ± 0.43 | 35.78 ± 0.42% | 4.55 ± 0.45% | 888/1091/1029 | 79.07 ± 1.39% |
-| `full_p2a_colar_c1_c3_cp3` [ARTIFACT] | answers, #L and parse counts [REPLACEMENT QUEUED] 1164637, 1164638, 1164639 | 19.61 ± 1.02% (20.85, 19.64, 18.35) | 9.42 ± 0.33 | 35.89 ± 2.11% | 4.52 ± 0.18% | 1290/1304/1267 | 73.52 ± 1.14% |
+| `ta_idtok_colar_c2` [ARTIFACT] | answers, #L and parse counts [REPLACEMENT QUEUED] 1164637, 1164638, 1164639<br>[Saved grades only](#grading-saved-answers) | 27.27 ± 0.66% (26.84, 28.20, 26.76) | 12.53 ± 0.67 | 44.78 ± 1.55% | 6.19 ± 0.35% | 1293/815/1255 | 91.11 ± 1.64% |
+| `full_p2a_colar_c1_c2_cp2` [ARTIFACT] | answers, #L and parse counts [REPLACEMENT QUEUED] 1164637, 1164638, 1164639<br>[Saved grades only](#grading-saved-answers) | 28.61 ± 0.66% (29.49, 28.43, 27.90) | 13.23 ± 0.33 | 47.78 ± 0.63% | 6.95 ± 0.09% | 1177/1060/1125 | 92.96 ± 1.46% |
+| `ta_idtok_colar_c3` [ARTIFACT] | answers, #L and parse counts [REPLACEMENT QUEUED] 1164637, 1164638, 1164639<br>[Saved grades only](#grading-saved-answers) | 19.23 ± 0.31% (19.48, 18.80, 19.41) | 9.26 ± 0.43 | 35.78 ± 0.42% | 4.55 ± 0.45% | 888/1091/1029 | 79.07 ± 1.39% |
+| `full_p2a_colar_c1_c3_cp3` [ARTIFACT] | answers, #L and parse counts [REPLACEMENT QUEUED] 1164637, 1164638, 1164639<br>[Saved grades only](#grading-saved-answers) | 19.61 ± 1.02% (20.85, 19.64, 18.35) | 9.42 ± 0.33 | 35.89 ± 2.11% | 4.52 ± 0.18% | 1290/1304/1267 | 73.52 ± 1.14% |
 
 ### 5. M1 and M2 codec gates
 
@@ -204,8 +255,8 @@ A fresh offline CPU recount matched the complete JSON in `outputs/verification_2
 
 | Run prefix | Review status and scope | Final dev | Test answer (seed order) | #L | SVAMP | GSM-Hard | Hard parsed | MultiArith |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| `local_colar_gen_r1` [ARTIFACT] | answers, #L and parse counts [REPLACEMENT QUEUED] 1164635 | 53.60% | 47.16% | 25.07 | 61.33% | 10.84% | 1193 | 95.56% |
-| `causal_q_colar_gen_r1` [ARTIFACT] | answers, #L and parse counts [REPLACEMENT QUEUED] 1164635 | 53.60% | 48.07% | 25.94 | 59.00% | 11.52% | 1242 | 96.11% |
+| `local_colar_gen_r1` [ARTIFACT] | answers, #L and parse counts [REPLACEMENT QUEUED] 1164635<br>[Saved grades only](#grading-saved-answers) | 53.60% | 47.16% | 25.07 | 61.33% | 10.84% | 1193 | 95.56% |
+| `causal_q_colar_gen_r1` [ARTIFACT] | answers, #L and parse counts [REPLACEMENT QUEUED] 1164635<br>[Saved grades only](#grading-saved-answers) | 53.60% | 48.07% | 25.94 | 59.00% | 11.52% | 1242 | 96.11% |
 
 | Run prefix | Review status and scope | Test ceiling | TF | FR | StepFull | ProbAll | Valid | Gold steps | Predicted steps |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -220,14 +271,14 @@ A fresh offline CPU recount matched the complete JSON in `outputs/verification_2
 
 | Run prefix | Review status and scope | Final dev | Test answer (seed order) | #L | SVAMP | GSM-Hard | Hard parsed | MultiArith | ms/ex | KV KB |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| `m2_colar_7mod_c5` [ARTIFACT] | answers, #L and parse counts [REPLACEMENT QUEUED] 1164640, 1164641, 1164642<br>[UNVERIFIED — UNSCHEDULED] timing and KV | 28.67 ± 0.58% | 25.57 ± 0.24% (25.40, 25.47, 25.85) | 5.80 ± 0.25 | 46.00 ± 0.88% | 5.53 ± 0.35% | 1274/1301/1223 | 83.15 ± 1.16% | 303.71 ± 1.20 | 2602.77 ± 6.18 |
-| `m2_colar_7mod_c4` [ARTIFACT] | answers, #L and parse counts [REPLACEMENT QUEUED] 1164640, 1164641, 1164642<br>[UNVERIFIED — UNSCHEDULED] timing and KV | 30.80 ± 1.31% | 27.65 ± 0.43% (27.29, 28.13, 27.52) | 7.16 ± 0.29 | 47.44 ± 2.78% | 6.22 ± 0.15% | 1171/1111/1151 | 90.93 ± 1.40% | 336.47 ± 6.92 | 2648.91 ± 9.36 |
-| `m2_colar_ca_b12_4` [ARTIFACT] | answers, #L and parse counts [REPLACEMENT QUEUED] 1164640, 1164641, 1164642<br>[UNVERIFIED — UNSCHEDULED] timing and KV | 39.07 ± 0.61% | 33.41 ± 1.31% (33.97, 31.92, 34.34) | 6.18 ± 0.07 | 53.78 ± 2.69% | 7.35 ± 0.47% | 1201/1232/1257 | 92.41 ± 1.16% | 307.93 ± 3.29 | 2615.41 ± 2.74 |
-| `m2_local_colar_gen_r5` [ARTIFACT] | answers, #L and parse counts [REPLACEMENT QUEUED] 1164636<br>[UNVERIFIED — UNSCHEDULED] timing and KV | 32.40% | 29.04% | 5.69 | 47.67% | 6.90% | 1280 | 87.22% | 308.52 | 2603.84 |
-| `m2_res_colar_gen_r5_lam0.02` [ARTIFACT] | answers, #L and parse counts [REPLACEMENT QUEUED] 1164636 | 25.60% | 23.43% | 5.60 | 40.00% | 4.85% | 1263 | 80.56% | — | — |
-| `m2_res_colar_gen_r5_lam0.1` [ARTIFACT] | answers, #L and parse counts [REPLACEMENT QUEUED] 1164636<br>[UNVERIFIED — UNSCHEDULED] timing and KV | 24.20% | 24.41% | 5.66 | 40.00% | 5.31% | 1299 | 81.67% | 308.14 | 2602.24 |
-| `m2_res_colar_gen_r5_lam0.5` [ARTIFACT] | answers, #L and parse counts [REPLACEMENT QUEUED] 1164636 | 25.40% | 23.05% | 5.63 | 41.00% | 4.85% | 1276 | 83.33% | — | — |
-| `m2_compute_aware_gen_b12_4` [ARTIFACT] | answers, #L and parse counts [REPLACEMENT QUEUED] 1164640, 1164641, 1164642<br>[UNVERIFIED — UNSCHEDULED] timing and KV | 42.27 ± 0.31% | 35.86 ± 0.46% (36.16, 35.33, 36.09) | 6.45 ± 0.10 | 53.89 ± 2.17% | 8.06 ± 0.12% | 1313/1294/1303 | 92.41 ± 0.32% | 314.25 ± 8.48 | 2624.59 ± 0.51 |
+| `m2_colar_7mod_c5` [ARTIFACT] | answers, #L and parse counts [REPLACEMENT QUEUED] 1164640, 1164641, 1164642<br>[UNVERIFIED — UNSCHEDULED] timing and KV<br>[Saved grades only](#grading-saved-answers) | 28.67 ± 0.58% | 25.57 ± 0.24% (25.40, 25.47, 25.85) | 5.80 ± 0.25 | 46.00 ± 0.88% | 5.53 ± 0.35% | 1274/1301/1223 | 83.15 ± 1.16% | 303.71 ± 1.20 | 2602.77 ± 6.18 |
+| `m2_colar_7mod_c4` [ARTIFACT] | answers, #L and parse counts [REPLACEMENT QUEUED] 1164640, 1164641, 1164642<br>[UNVERIFIED — UNSCHEDULED] timing and KV<br>[Saved grades only](#grading-saved-answers) | 30.80 ± 1.31% | 27.65 ± 0.43% (27.29, 28.13, 27.52) | 7.16 ± 0.29 | 47.44 ± 2.78% | 6.22 ± 0.15% | 1171/1111/1151 | 90.93 ± 1.40% | 336.47 ± 6.92 | 2648.91 ± 9.36 |
+| `m2_colar_ca_b12_4` [ARTIFACT] | answers, #L and parse counts [REPLACEMENT QUEUED] 1164640, 1164641, 1164642<br>[UNVERIFIED — UNSCHEDULED] timing and KV<br>[Saved grades only](#grading-saved-answers) | 39.07 ± 0.61% | 33.41 ± 1.31% (33.97, 31.92, 34.34) | 6.18 ± 0.07 | 53.78 ± 2.69% | 7.35 ± 0.47% | 1201/1232/1257 | 92.41 ± 1.16% | 307.93 ± 3.29 | 2615.41 ± 2.74 |
+| `m2_local_colar_gen_r5` [ARTIFACT] | answers, #L and parse counts [REPLACEMENT QUEUED] 1164636<br>[UNVERIFIED — UNSCHEDULED] timing and KV<br>[Saved grades only](#grading-saved-answers) | 32.40% | 29.04% | 5.69 | 47.67% | 6.90% | 1280 | 87.22% | 308.52 | 2603.84 |
+| `m2_res_colar_gen_r5_lam0.02` [ARTIFACT] | answers, #L and parse counts [REPLACEMENT QUEUED] 1164636<br>[Saved grades only](#grading-saved-answers) | 25.60% | 23.43% | 5.60 | 40.00% | 4.85% | 1263 | 80.56% | — | — |
+| `m2_res_colar_gen_r5_lam0.1` [ARTIFACT] | answers, #L and parse counts [REPLACEMENT QUEUED] 1164636<br>[UNVERIFIED — UNSCHEDULED] timing and KV<br>[Saved grades only](#grading-saved-answers) | 24.20% | 24.41% | 5.66 | 40.00% | 5.31% | 1299 | 81.67% | 308.14 | 2602.24 |
+| `m2_res_colar_gen_r5_lam0.5` [ARTIFACT] | answers, #L and parse counts [REPLACEMENT QUEUED] 1164636<br>[Saved grades only](#grading-saved-answers) | 25.40% | 23.05% | 5.63 | 41.00% | 4.85% | 1276 | 83.33% | — | — |
+| `m2_compute_aware_gen_b12_4` [ARTIFACT] | answers, #L and parse counts [REPLACEMENT QUEUED] 1164640, 1164641, 1164642<br>[UNVERIFIED — UNSCHEDULED] timing and KV<br>[Saved grades only](#grading-saved-answers) | 42.27 ± 0.31% | 35.86 ± 0.46% (36.16, 35.33, 36.09) | 6.45 ± 0.10 | 53.89 ± 2.17% | 8.06 ± 0.12% | 1313/1294/1303 | 92.41 ± 0.32% | 314.25 ± 8.48 | 2624.59 ± 0.51 |
 
 | Run prefix | Review status and scope | Test ceiling | TF | FR | StepFull | ProbAll | Valid | Gold steps | Predicted steps |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -244,15 +295,15 @@ A fresh offline CPU recount matched the complete JSON in `outputs/verification_2
 
 | Run prefix | Review status and scope | Final dev | Test answer (seed order) | #L | SVAMP | GSM-Hard | Hard parsed | MultiArith | ms/ex | KV KB |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| `colar_surp_aug_step` [ARTIFACT] | [UNVERIFIED — UNSCHEDULED] diagnostic | 28.20% | 26.61% | 6.24 | 38.33% | 6.14% | 1304 | 78.33% | 308.64 | 2619.68 |
-| `colar_tail_surp_aug` [ARTIFACT] | [UNVERIFIED — UNSCHEDULED] diagnostic | 37.20% | 32.83% | 5.96 | 52.67% | 7.35% | 1249 | 92.22% | 309.22 | 2609.76 |
-| `surprisal_step_aligned_gen` [ARTIFACT] | [UNVERIFIED — UNSCHEDULED] diagnostic | 36.80% | 31.39% | 6.38 | 46.00% | 7.81% | 1310 | 81.11% | 319.42 | 2626.88 |
-| `surprisal_unaligned_gen` [ARTIFACT] | [UNVERIFIED — UNSCHEDULED] diagnostic | 34.20% | 28.13% | 6.83 | 43.00% | 6.90% | 1101 | 84.44% | 332.63 | 2644.32 |
-| `tail_surp_s2_aug` [ARTIFACT] | [UNVERIFIED — UNSCHEDULED] diagnostic | 43.20% | 35.56% | 6.40 | 57.00% | 8.34% | 1298 | 92.22% | 347.16 | 2619.68 |
-| `peak_dual_s2_aug` [ARTIFACT] | [UNVERIFIED — UNSCHEDULED] diagnostic | 39.60% | 33.89% | 6.36 | 55.33% | 8.04% | 1301 | 93.89% | 420.76 | 2621.28 |
-| `ca_gen_b8_8` [ARTIFACT] | [UNVERIFIED — UNSCHEDULED] diagnostic | 41.40% | 34.50% | 6.60 | 54.67% | 8.19% | 1291 | 92.22% | 275.39 | 2629.12 |
-| `ca_gen_b8_3` [ARTIFACT] | [UNVERIFIED — UNSCHEDULED] diagnostic | 43.80% | 35.56% | 6.77 | 55.00% | 7.81% | 1312 | 91.11% | 275.91 | 2633.76 |
-| `ca_gen_b16_5` [ARTIFACT] | [UNVERIFIED — UNSCHEDULED] diagnostic | 40.00% | 34.65% | 6.45 | 55.00% | 8.11% | 1289 | 91.67% | 268.56 | 2621.28 |
+| `colar_surp_aug_step` [ARTIFACT] | [UNVERIFIED — UNSCHEDULED] diagnostic<br>[Saved grades only](#grading-saved-answers) | 28.20% | 26.61% | 6.24 | 38.33% | 6.14% | 1304 | 78.33% | 308.64 | 2619.68 |
+| `colar_tail_surp_aug` [ARTIFACT] | [UNVERIFIED — UNSCHEDULED] diagnostic<br>[Saved grades only](#grading-saved-answers) | 37.20% | 32.83% | 5.96 | 52.67% | 7.35% | 1249 | 92.22% | 309.22 | 2609.76 |
+| `surprisal_step_aligned_gen` [ARTIFACT] | [UNVERIFIED — UNSCHEDULED] diagnostic<br>[Saved grades only](#grading-saved-answers) | 36.80% | 31.39% | 6.38 | 46.00% | 7.81% | 1310 | 81.11% | 319.42 | 2626.88 |
+| `surprisal_unaligned_gen` [ARTIFACT] | [UNVERIFIED — UNSCHEDULED] diagnostic<br>[Saved grades only](#grading-saved-answers) | 34.20% | 28.13% | 6.83 | 43.00% | 6.90% | 1101 | 84.44% | 332.63 | 2644.32 |
+| `tail_surp_s2_aug` [ARTIFACT] | [UNVERIFIED — UNSCHEDULED] diagnostic<br>[Saved grades only](#grading-saved-answers) | 43.20% | 35.56% | 6.40 | 57.00% | 8.34% | 1298 | 92.22% | 347.16 | 2619.68 |
+| `peak_dual_s2_aug` [ARTIFACT] | [UNVERIFIED — UNSCHEDULED] diagnostic<br>[Saved grades only](#grading-saved-answers) | 39.60% | 33.89% | 6.36 | 55.33% | 8.04% | 1301 | 93.89% | 420.76 | 2621.28 |
+| `ca_gen_b8_8` [ARTIFACT] | [UNVERIFIED — UNSCHEDULED] diagnostic<br>[Saved grades only](#grading-saved-answers) | 41.40% | 34.50% | 6.60 | 54.67% | 8.19% | 1291 | 92.22% | 275.39 | 2629.12 |
+| `ca_gen_b8_3` [ARTIFACT] | [UNVERIFIED — UNSCHEDULED] diagnostic<br>[Saved grades only](#grading-saved-answers) | 43.80% | 35.56% | 6.77 | 55.00% | 7.81% | 1312 | 91.11% | 275.91 | 2633.76 |
+| `ca_gen_b16_5` [ARTIFACT] | [UNVERIFIED — UNSCHEDULED] diagnostic<br>[Saved grades only](#grading-saved-answers) | 40.00% | 34.65% | 6.45 | 55.00% | 8.11% | 1289 | 91.67% | 268.56 | 2621.28 |
 
 | Run prefix | Review status and scope | Test ceiling | TF | FR | StepFull | ProbAll | Valid | Gold steps | Predicted steps |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -318,8 +369,8 @@ A fresh offline CPU recount matched the complete JSON in `outputs/verification_2
 
 | Run prefix | Review status and scope | Test answer (seed order) | #L | SVAMP | GSM-Hard | Hard parsed | MultiArith | GSM-Symbolic¹ | ms/ex | KV KB |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| `m3_cot_10ep` [ARTIFACT] · [replay](#active-replacements) | test, OOD and parse counts [REPLACEMENT QUEUED] 1163740, 1163741, 1163742<br>timing and KV [REPLACEMENT QUEUED] 1163746<br>[UNVERIFIED — UNSCHEDULED] GSM-Symbolic | 56.79 ± 0.95% (56.86, 55.80, 57.70) | — | 63.11 ± 2.17% | 14.35 ± 0.09% [PARTIAL] | 1318/1316/1316 | 98.15 ± 1.79% | 45.77 ± 2.33% | 695.77 ± 10.72 | 2987.52 ± 13.47 |
-| `m3_nocot_10ep` [PARTIAL] · [replay](#active-replacements) | test, OOD and parse counts [REPLACEMENT QUEUED] 1163023, 1163740, 1163741, 1163742<br>timing and KV [REPLACEMENT QUEUED] 1163746<br>[UNVERIFIED — UNSCHEDULED] GSM-Symbolic | 28.05 ± 0.27% (27.98, 27.82, 28.35) | — | 43.44 ± 1.35% | 6.37 ± 0.67% [PARTIAL] | 1310/1310/1314 | 57.59 ± 2.25% | 12.70 ± 0.46% | 102.80 ± 1.80 | 2176.21 ± 2.06 |
+| `m3_cot_10ep` [ARTIFACT] · [replay](#active-replacements) | test, OOD and parse counts [REPLACEMENT QUEUED] 1163740, 1163741, 1163742<br>timing and KV [REPLACEMENT QUEUED] 1163746<br>[UNVERIFIED — UNSCHEDULED] GSM-Symbolic<br>[Saved grades only](#grading-saved-answers) | 56.79 ± 0.95% (56.86, 55.80, 57.70) | — | 63.11 ± 2.17% | 14.35 ± 0.09% [PARTIAL] | 1318/1316/1316 | 98.15 ± 1.79% | 45.77 ± 2.33% | 695.77 ± 10.72 | 2987.52 ± 13.47 |
+| `m3_nocot_10ep` [PARTIAL] · [replay](#active-replacements) | test, OOD and parse counts [REPLACEMENT QUEUED] 1163023, 1163740, 1163741, 1163742<br>timing and KV [REPLACEMENT QUEUED] 1163746<br>[UNVERIFIED — UNSCHEDULED] GSM-Symbolic<br>[Saved grades only](#grading-saved-answers) | 28.05 ± 0.27% (27.98, 27.82, 28.35) | — | 43.44 ± 1.35% | 6.37 ± 0.67% [PARTIAL] | 1310/1310/1314 | 57.59 ± 2.25% | 12.70 ± 0.46% | 102.80 ± 1.80 | 2176.21 ± 2.06 |
 | `m3_mtp_c5_10ep` [ARTIFACT] · [replay](#active-replacements) | test, OOD and parse counts and #L [REPLACEMENT QUEUED] 1163740, 1163741, 1163742<br>timing and KV [REPLACEMENT QUEUED] 1163746<br>[UNVERIFIED — UNSCHEDULED] GSM-Symbolic | 40.66 ± 0.80% (40.79, 39.80, 41.39) | 5.68 ± 0.06 | 56.56 ± 1.84% | 9.45 ± 0.56% [PARTIAL] | 1304/1298/1306 | 93.33 ± 2.55% | 27.56 ± 0.61% | 245.06 ± 3.56 | 3226.40 ± 9.31 |
 | `m3_colar7_10ep` [ARTIFACT] · [replay](#active-replacements) | test, OOD and parse counts and #L [REPLACEMENT QUEUED] 1163023, 1163740, 1163741, 1163742<br>timing and KV [REPLACEMENT QUEUED] 1163746<br>[UNVERIFIED — UNSCHEDULED] GSM-Symbolic | 33.74 ± 0.50% (34.27, 33.66, 33.28) | 5.75 ± 0.23 | 51.44 ± 0.51% | 7.73 ± 0.27% [PARTIAL] | 1214/1282/1195 | 86.67 ± 3.09% | 17.27 ± 1.05% | 256.91 ± 4.15 | 2602.56 ± 4.56 |
 | `m3_colar_ca_b12_4_10ep` [ARTIFACT] · [replay](#active-replacements) | test, OOD and parse counts and #L [REPLACEMENT QUEUED] 1163740, 1163741, 1163742<br>timing and KV [REPLACEMENT QUEUED] 1163746<br>[UNVERIFIED — UNSCHEDULED] GSM-Symbolic | 39.93 ± 0.31% (40.26, 39.65, 39.88) | 6.32 ± 0.05 | 54.56 ± 1.64% | 8.90 ± 0.29% [PARTIAL] | 1193/1224/1180 | 94.26 ± 2.63% | 24.87 ± 0.76% | 256.67 ± 3.33 | 2621.12 ± 2.96 |
@@ -501,6 +552,8 @@ Each row checks saved weights at bs=1. New outputs go under `outputs/review_froz
 
 ## Current Queue Snapshot (2026-12-28)
 
+Statuses reflect Slurm accounting by job ID. Live queue membership and dependencies require a separate scheduler check. The controller was unreachable during the saved-answer review.
+
 Implementation SHA-256 `0e3d8856385a52c06c18a62cdae24925ffe3f744c3464d53eead6a2d872927cd`
 
 Panel SHA-256 `9182f0426b87bd98b9a1b3db27de025c5b35a42945d9b4cce8824c4296b5b3e4`
@@ -514,6 +567,8 @@ BBH replay SHA-256 `dcbc9829eabb1a024761c7a1b9403ea16c06f9281e39234961796d565538
 BBH input manifest SHA-256 `8b1caa7c7573bd018c46daf13b238ab6d5c53766ef0ef5b120c89faaf798c498`
 
 Review decisions SHA-256 `da16ff1b12c8bbcae9477a1d1e2396fd7996c3e2000d501c7065161cc6f55f0d`
+
+Historical evidence SHA-256 `7edaa272d90cde8d0e332fd3f6ae1af360be16b3ef23c9a677c0158ba3452974`
 
 Answer decisions SHA-256 `ca3d163bab055381827226140568f3bef7eaac187cebd76878e0b63e9e442356`
 
@@ -586,7 +641,7 @@ The ten epoch allocations for each seed form a single training run. Each subsequ
 
 ### Exclusions and prerequisites
 
-- Tables 1–4. Unified probes, synthetic controls (2,048 examples), data audits and C1 checks remain historical. Reconcile splits, training seeds, evaluator source and original launch evidence before reuse. Additional synthetic experiments are paused.
+- Tables 1–4. The original unified probes, synthetic controls, data audits and C1 checks remain historical. The ledger identifies the separate CPU checks. Reconcile splits, training seeds, evaluator source and original launch evidence before reuse. Additional synthetic experiments are paused.
 - Tables 5–6. M1 and M2 gate history, the optional causal variant and pilot comparisons lack current execution receipts. Preserve failed gates and single-seed caveats. No generator follows a failed reconstruction gate. No three-epoch CODI replacement is scheduled.
 - Tables 7–8. ProntoQA CODI stays outside the summary pending collapse diagnosis. ProsQA (500) failed its shortcut audit. Neither has corrected CODI training queued. Historical probe, timing, error and efficiency cells outside the scopes listed above still need independent evidence.
 - Tables 8a–8f and legacy CODI. The complete exploratory studies and superseded recipes remain archived. Missing historical log pairs cannot establish execution provenance. Do not merge v1 and v2 seeds.
@@ -594,6 +649,7 @@ The ten epoch allocations for each seed form a single training run. Each subsequ
 
 ## Recent Changelog
 
+- 2026-12-28. Separated verified saved-answer calculations and BBH control differences from execution claims.
 - 2026-12-28. Added metric-specific review decisions and separated CPU recounts from training claims.
 - 2026-12-28. Updated the [unified probe replay](#unified-probe-replay) and added metric-specific review status to the recorded tables. Kept both sets of probe measurements.
 - 2026-12-28. Added a separate frozen synthetic evaluation and checked single-slot transitions and semantic label denominators. Registered inference-only replays of earlier panels.

@@ -11,7 +11,7 @@ if __package__:
 else:
     import current_runs as run, replay_panel as panel, result_evidence as evidence
 
-from scripts import review_metrics as metrics
+from scripts import review_metrics as metrics, historical_review as historical
 from scripts import frozen_eval as frozen, check_synthetic as synthetic, result_status as review
 
 CURRENT = tuple(t for t in run.TASKS if t != "timing")
@@ -45,14 +45,18 @@ def read_register(text, preparing=False):
     return mapping
 
 
-def reviewed_answers(jobs, reviews, *, disk):
+def reviewed_answers(jobs, reviews, *, disk, states=None):
     """Require an explicit review bound to all three receipts, then recompute the answer cell."""
     rows = []
     allowed = {s.key.removeprefix("answer/"): s for s in metrics.catalog() if s.kind == "answer"}
-    for key, seeds in sorted(reviews.items()):
+    run.require(not disk or states is not None or not run.read(historical.REVIEWS)["executions"],
+                "missing historical accounting")
+    prior = historical.prior_answers(jobs, reviews, states=states if disk else None)
+    for key, seeds in sorted((reviews | prior).items()):
         run.require(key in allowed, "unregistered answer scope")
         scope = allowed[key]
-        metrics.check_record(scope, jobs, seeds, disk)
+        if key not in prior:
+            metrics.check_record(scope, jobs, seeds, disk)
         split, family, n = scope.split, scope.family, scope.n
         sources, values, parsed = [], [], []
         for seed, review in enumerate(seeds):
@@ -60,6 +64,8 @@ def reviewed_answers(jobs, reviews, *, disk):
             name = f"{family}_bs1" if task == "replay" else f"{family}_{split}"
             _, d = scope.source(seed)
             jid, total, count = review["job"], review["correct"], review["parsed"]
+            if key in prior:
+                d = historical.archive_dir(jid)
             values.append(total)
             parsed.append(str(count))
             sources.append(f"{jid} `{d}/{name}.jsonl`")
@@ -114,14 +120,16 @@ def render(jobs, diagnostics, *, document=None):
     decisions = metrics.approvals(jobs)
     answers = run.read(metrics.ANSWERS)
     approved = reviewed_answers(jobs, answers, disk=False)
-    decisions["answers"] = answers
+    decisions["answers"] = answers | run.read(historical.REVIEWS)["executions"]
+    groups = historical.saved(decisions["cpu"], historical.grade.reviewed())
+    decisions["saved"] = {key.split("/")[-1] for key in groups}
     claims = (["**Reviewed M3 frozen-weight answer replays.** "
                "Report accuracy on the full split (A100 BF16 bs=1). The seed order is 0, 1, 2. "
                "Parsed counts use finite numeric extraction or a terminal Boolean for logic. "
                "These checks do not certify training provenance or comparative efficiency.", "",
                "| Split | Model | Mean ± training-seed SD | Correct | Parsed | Jobs and raw predictions |",
                "| --- | --- | --- | --- | --- | --- |", *approved, ""] if approved else
-              ["**No M3 answer has completed the three-seed review.**", ""])
+              ["**No M3 answer has completed the three-seed bs=1 execution review.**", ""])
     lines = [
         "# Results Log", "",
         "## Claim Ledger", "",
@@ -130,8 +138,8 @@ def render(jobs, diagnostics, *, document=None):
         "three-seed cohorts. [REVIEW DUE] means all producers finished and a decision is outstanding. "
         "A reviewed replacement applies only to the named measure in the ledger. Historical cells retain "
         "their original values.", "",
-        "**How to read the status column.** Only explicitly reviewed cells in the claim ledger can be "
-        "cited as current. All other displayed scores are historical or diagnostic. An artifact tag "
+        "**How to read the status column.** Only [VERIFIED — CURRENT] cells in the claim ledger can be "
+        "cited as current. [VERIFIED — CALCULATION ONLY] covers arithmetic on the named inputs. An artifact tag "
         "describes the source. A PASS in a gate column describes that gate alone.", "",
         "- **Replacement queued** and **verification in progress** identify pending and running jobs "
         "for the named measures. Follow the job IDs in the register for split and seed coverage.",
@@ -156,6 +164,7 @@ def render(jobs, diagnostics, *, document=None):
         "[GSM8K v2 jobs](#active-replacements). No pooled v1 or legacy comparison. |",
         "| Tables 8a–8f | Exploratory diagnostic subsets | [POST-PLAN EXTENSION] "
         "Other slices remain [archived](results_log_archive.md#pre-certification-snapshot-1624a13) and unverified. |", "",
+        *historical.controls(decisions["cpu"]), *historical.ledger(groups),
         *review.probe_table(jobs),
         review.annotate("\n".join(synthetic.render()), jobs, decisions),
         "**Diagnostic checks.** Table 8d counts changes in correctness, including repeated interventions "
@@ -217,6 +226,8 @@ def render(jobs, diagnostics, *, document=None):
         "Keep ceiling, TF, free-running, error types, latent count, KV and both timing modes with the "
         "comparison. None can be inferred from answer accuracy.", "",
         "## Current Queue Snapshot (2026-12-28)", "",
+        "Statuses reflect Slurm accounting by job ID. Live queue membership and dependencies require "
+        "a separate scheduler check. The controller was unreachable during the saved-answer review.", "",
         "Implementation SHA-256 `" + run.fingerprint() + "`",
         "","Panel SHA-256 `" + panel.fingerprint() + "`",
         "","Frozen evaluation SHA-256 `" + frozen.fingerprint() + "`",
@@ -224,6 +235,7 @@ def render(jobs, diagnostics, *, document=None):
         "","BBH replay SHA-256 `" + run.sha_file(synthetic.REPORT) + "`",
         "","BBH input manifest SHA-256 `" + run.sha_file(synthetic.PINS) + "`",
         "","Review decisions SHA-256 `" + run.sha_file(metrics.REVIEWS) + "`",
+        "","Historical evidence SHA-256 `" + run.sha_file(historical.REVIEWS) + "`",
         "","Answer decisions SHA-256 `" + run.sha_file(metrics.ANSWERS) + "`",
         "","Prediction review SHA-256 `" + run.sha_file(frozen.grade.RECORDS) + "`",
         "","Metric sources SHA-256 `" + run.sha_file(Path("configs/metric_sources.sha256")) + "`", "",
@@ -249,8 +261,8 @@ def render(jobs, diagnostics, *, document=None):
                      "([POST-PLAN EXTENSION], unpinned launch).")
     lines += [
         "", "### Exclusions and prerequisites", "",
-        "- Tables 1–4. Unified probes, synthetic controls (2,048 examples), data audits and C1 checks "
-        "remain historical. Reconcile splits, training seeds, evaluator source and original launch evidence "
+        "- Tables 1–4. The original unified probes, synthetic controls, data audits and C1 checks "
+        "remain historical. The ledger identifies the separate CPU checks. Reconcile splits, training seeds, evaluator source and original launch evidence "
         "before reuse. Additional synthetic experiments are paused.",
         "- Tables 5–6. M1 and M2 gate history, the optional causal variant and pilot comparisons lack "
         "current execution receipts. Preserve failed gates and single-seed caveats. No generator follows "
@@ -263,6 +275,7 @@ def render(jobs, diagnostics, *, document=None):
         "- Treat figures, previously distributed reports, drafts and public summaries as historical until "
         "regenerated from approved cells. External checkpoints and anonymous packaging await release review.",
         "", "## Recent Changelog", "",
+        "- 2026-12-28. Separated verified saved-answer calculations and BBH control differences from execution claims.",
         "- 2026-12-28. Added metric-specific review decisions and separated CPU recounts from training claims.",
         "- 2026-12-28. Updated the [unified probe replay](#unified-probe-replay) and added "
         "metric-specific review status to the recorded tables. Kept both sets of probe measurements.",

@@ -144,7 +144,7 @@ def check(text, states=None, source_only=False, staged=False, preparing=False):
             errors.append(f"[panel] missing input {path}")
         if not re.fullmatch("[0-9a-f]{64}", expected):
             errors.append(f"[panel] invalid digest {path}")
-    frozen.grade.reviewed(disk=not source_only)
+    records = frozen.grade.reviewed(disk=not source_only)
     for task in frozen.TASKS:
         for name, digest in frozen.inputs(task).items():
             run.require(re.fullmatch("[0-9a-f]{64}", digest), f"bad input digest {name}")
@@ -161,12 +161,13 @@ def check(text, states=None, source_only=False, staged=False, preparing=False):
     book.review.check_probe()
     book.evidence.check_disk(book.review.raw_document(text))
     errors.extend(check_headlines(history))
-    book.reviewed_answers(register, run.read(Path("configs/reviewed_answers.json")), disk=True)
+    book.reviewed_answers(register, run.read(metrics.ANSWERS), disk=True, states=states)
     reviews = metrics.approvals(register, disk=True)
     if "data" in reviews["cpu"] and (states or {}).get(metrics.AUDIT_JOB) != "COMPLETED":
         errors.append("[data] recount needs successful Slurm exit")
     if states is None:
         return errors + ["[scheduler] use --check-sacct for a live check or --source-only for structural checks"]
+    book.historical.saved(reviews["cpu"], records, states=states)
     for jid, status in diagnostics.items():
         if states.get(jid) != status:
             errors.append(f"[diagnostic] {jid} is {states.get(jid)}")
@@ -298,6 +299,7 @@ def citation_blockers(text):
     jobs = book.read_register(text)
     pending = sum(state != "COMPLETED" for state, _ in jobs.values())
     reviews = run.read(Path("configs/reviewed_answers.json"))
+    reviews = reviews | book.historical.prior_answers(jobs, reviews)
     expected = {(split + "/" + fam) for task in panel.PANELS for fam in panel.families(task)
                 for split in panel.splits(task, fam)}
     reasons = []

@@ -225,9 +225,11 @@ def timing_values(rec, cfg):
     return dict(ms=rec["ms_per_sample"], KV_KiB=kib)
 
 
-def measure(scope, seed):
+def measure(scope, seed, *, directory=None):
     task, family, split = scope.tasks[seed], scope.family, scope.split
     module, d = scope.source(seed)
+    if directory is not None:
+        d = directory
     n = scope.n
     if scope.kind == "timing":
         rec = (run.read(d / "efficiency_bs1.json") if module is run else
@@ -388,6 +390,8 @@ def ledger(data):
 def inventory(jobs):
     """Show exact outstanding measures and producers separately from historical evidence."""
     seen = set(run.read(REVIEWS)["metrics"]) | {"answer/" + k for k in run.read(ANSWERS)}
+    from scripts import historical_review as historical
+    seen.update("answer/" + k for k in historical.prior_answers(jobs, run.read(ANSWERS)))
     for scope in catalog():
         if scope.key in seen:
             state = "reviewed"
@@ -400,6 +404,11 @@ def inventory(jobs):
 
 def require_scope(jobs, key):
     """Require a full review of this exact scope, never grant approval by proximity."""
+    if key.startswith("saved/"):
+        from scripts import historical_review as historical
+        groups = historical.saved(approvals(jobs)["cpu"], grade.reviewed())
+        require(key in groups and len(groups[key][1]) == 3, "unsupported saved calculation or pilot")
+        return
     if key in ("cpu/data", "cpu/bbh"):
         require(key[4:] in run.read(REVIEWS)["cpu"], "unreviewed CPU scope")
         return

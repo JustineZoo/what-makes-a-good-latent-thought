@@ -202,6 +202,10 @@ def annotate(text, jobs, decisions=None):
             status = "---"
         else:
             status = row_status(jobs, heading, header, cells, decisions)
+            label = cells[0].split(" ", 1)[0].strip("`")
+            if (header[0] == "Run prefix" and header[1] != "Test ceiling"
+                    and label in (decisions or {}).get("saved", ())):
+                status += "<br>[Saved grades only](#grading-saved-answers)"
         left, right = line.split(" | ", 1)
         result.append(f"{left} | {status} | {right}")
     return "".join(result)
