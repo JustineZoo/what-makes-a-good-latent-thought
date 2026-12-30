@@ -6,6 +6,7 @@ Concise 1-page anchor for active, non-superseded project rules. Canonical full t
 - **Active (Track M — Method paper):**
   - M1 tests a chunk-local codec at `R=1` with a CoLaR generator. The December progression decision is historical. See [archived Table 5](../results_log_archive.md#pre-certification-snapshot-1624a13).
   - M2 compares the matched-latent systems at `c ≈ 5` for three epochs using seven-module LoRA. Preserve the original threshold, later amendment and selection history in archived Table 6. The progression decision alone cannot certify a measurement.
+  - The December 3 email requires validation-only checkpoint selection. Record fixed-final evaluations separately from validation-selected checkpoints. The [historical progression guard](offline_provenance.md#selection-and-source-history) used test results. Future model choices require a validation criterion fixed before test evaluation.
   - M3 uses Llama-3.2-1B-Instruct. The matched budgets are ten epochs for GSM8K-Aug with OOD math evaluation and fifteen for ProntoQA-NL v2 and ProsQA. Use the [active register](../results_log.md) for the exact scope of current replacements. Hold ProsQA after the failed shortcut audit and keep unstable ProntoQA CODI results out of the summary. Keep older and corrected protocols separate.
 - **Parallel (Track A — analysis fallback).** Historical evidence remains in the archive.
   - Unified 4-layer tied-embedding CoLaR probe (`c ∈ {1,2,3,5}`), step-count/C1/LoRA data audits, C3a synthetic mechanism controls (BBH R32K8, 25k), C1 3-seed identical-token check (`c=2, 3`).
@@ -22,6 +23,7 @@ Concise 1-page anchor for active, non-superseded project rules. Canonical full t
   - GSM8K-Aug (`whynlp/gsm8k-aug`): test `n=1,319` (`1,301` non-empty-step subset for probe).
   - OOD math: SVAMP test `n=300`, MultiArith test `n=180` (`178` unique), GSM-Hard `n=1,319` (`reasoning-machines/gsm-hard`, exact `Decimal` formatting).
   - Logic: ProntoQA-NL v2 `9,000/200/800` (clean disjoint, shortcut `PASS`); ProsQA `17,886/300/500` (disjoint, shortcut **`FAIL`** `66.20%` test — disclose).
+  - See [offline provenance](offline_provenance.md) for exact generation and split hashes, overlapping math benchmarks, historical logic error exclusions and the step parser limitation. Preserve the official labels and full denominators.
 - **Seeds & variance:** Cited table cells require `>= 3` training seeds. Label every `±` explicitly as **`ddof=0`** (population) or **`ddof=1`** (sample) and as **training-seed**, **eval-seed**, or **per-example** spread. List individual per-seed values when `n_seeds <= 3` on headline comparisons or when clustered/wide.
 - **Required metrics:** E2E answer accuracy, ceiling, TF, FR, decodability (`StepFullDecod`, `ProbAllSteps`, `ValidStep`), error breakdowns, `#L`, KV cache (KB), and latency (`bs=1` + batched, device/dtype explicitly disclosed).
 - **Recipes & precision:** Pass `--recipe` explicitly (`faithful` default for new CODI runs; `legacy` only for backward-compatible loading). Disclose any V100 FP16 vs A100 BF16 mixing. Keep Unix `LF` endings on `.sh`/`.sbatch`.

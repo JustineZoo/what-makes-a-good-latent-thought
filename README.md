@@ -187,6 +187,8 @@ python -m reproduce.train --model s5_ar_r16_k4 --seed 1 \
 
 ## Historical measurements awaiting review
 
+Read the [dataset and selection evidence](results_log.md#dataset-and-selection-evidence) and [scoring exclusions](results_log.md#scoring-exclusions) before interpreting these tables. GSM8K and GSM-Hard share test questions. The historical M2 progression decision used test results. The current step grader misses a fractional value in a gold trace, and historical logic error histograms misclassify correct answers. Keep the reported observations separate from corrected evaluations.
+
 The [recorded measurements](results_log.md#recorded-measurements) distinguish saved scores from [current replay reviews](results_log.md#claim-ledger). Check [replacement jobs by seed and measure](results_log.md#active-replacements) before reusing a result. The [outstanding work](results_log.md#outstanding-work-outside-active-comparisons) includes blocked and unscheduled comparisons.
 
 On the artifact host, `python3 scripts/verify_results_log.py --check-sacct` rebuilds the recorded tables from disk, checks file hashes, and compares the job register with Slurm. A pass confirms those checks. It cannot identify missing historical training revisions or approve unreviewed scores. On a source checkout, `--source-only` checks the reviewed table digest and document structure without reading cluster artifacts.

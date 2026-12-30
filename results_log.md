@@ -66,6 +66,24 @@ Four slices reached a time limit. The next slices restored earlier epoch boundar
 
 [UNVERIFIED] Equal optimizer steps and equal token exposure cannot be claimed. The [counter check](docs/codi_protocol.md#m3-training-budgets) cannot identify the cause of each gap, establish historical code identity or confirm scheduler exit status. No answer or timing result changes status.
 
+### Dataset and selection evidence
+
+[VERIFIED — DATA CHECK ONLY] The [offline record](configs/offline_provenance.json) uses zero-based indices. With case folding and whitespace normalization, neither GSM8K-Aug training variant shares a question with validation, official test, SVAMP test, MultiArith test or GSM-Hard. This does not rule out paraphrases or prove historical file identity. The 385,620 training rows contain 385,533 distinct questions. Rows 44,775 and 198,444 assume different wheel counts per bus and give answers 62 and 86. Both training variants preserve answer order. Their questions differ only in whitespace on two rows.
+
+**GSM-Hard overlaps GSM8K test.** Of 1,319 questions in each, 329 match and 328 of those agree on the answer. GSM8K-Aug test row 1309 says 2,280. GSM-Hard row 1318 says 2,180, which matches the sum of 430, 750, 300 and 700. Exchanging the labels changes zero decisions on that item in the six saved GSM8K test and 60 GSM-Hard prediction files in the [prediction register](configs/recorded_predictions.json). Keep both official labels and denominators. The benchmarks share examples and cannot serve as independent replications.
+
+**Logic sources.** The [reproduction](docs/offline_provenance.md) matches all 10,000 ProntoQA v2 rows in split order, including the proof steps and labels. ProsQA matches all three Coconut files byte for byte. Its shortcut failure still blocks reasoning claims.
+
+[VERIFIED — METADATA ONLY] Each of the 42 M3 training chains prints a single test summary after the last validation report. The 30 non-adapter runs log 375 epoch validations. All 255 entries in the 21 available epoch histories agree at printed precision. Eleven runs have an earlier validation score above the final one. The 12 adapter chains print the final save before validation and test. This supports fixed-final reporting. Historical source identity and all selection decisions remain unverified.
+
+**Progression used test results.** The [M2 to M3 wrapper](run_m3_12ep_gated.sbatch#L89-L131) compares Route B with the stronger of fixed CoLaR c=4 and c=5 using GSM8K test summaries. It prints mean-pooled CoLaR + CA separately. Four early launches stopped at +7.96 points against an 8.00-point threshold. The 72 training slices used 7.50 points and printed either +7.96 or +8.21. These are historical launch decisions. Do not describe method selection as validation-only or the margin as a comparison against CoLaR + CA.
+
+### Scoring exclusions
+
+[BLOCKED] **GSM8K step scoring.** At test row 319 the [step parser](dlm/eval/gsm8k_metrics.py#L134-L140) rejects the right side of `<<3/4=3/4>>`. The exact gold trace scores 2/3. The singleton CPU probe returned the exact gold tokens at factors 1, 2 and 3. This affects one of 4,282 test steps and zero of 1,573 validation steps. Preserve recorded values. Regrade affected test traces before citing corrected step scores. Final-answer accuracy uses a separate parser.
+
+[BLOCKED] **Historical logic error labels.** In 18 ProntoQA v2 and 18 ProsQA files, the top-level test error histogram labels every example `malformed_step`, including correct answers. Exclude these histograms from error analysis. The current junk detector flags no gold traces on either test split. Logic ValidStep checks syntax and cannot certify entailment. See [controls and limits](docs/offline_provenance.md#scoring-controls).
+
 ### Probe width comparison
 
 [VERIFIED — CALCULATION ONLY] The [CPU comparison](docs/codi_protocol.md#offline-probe-comparison) uses one frozen Table 1 decoder per factor, FP16 compression and FP32 decoding. It scores the same 1,301 nonempty GSM8K test traces in order. Each percentage is mean step exactness across traces. Improved and worsened count traces whose scores changed when decoded in padded batches of eight instead of alone. The last batch has five traces.
@@ -635,6 +653,8 @@ M3 metadata review SHA-256 `b8f6a94e2887fe64e51554fd7669544f6aac7b47d9d376b4b20c
 
 M3 budget review SHA-256 `f2246ff1c225318546647b648e1d6c80c1e70ec7198025c340a3fd9f3adcf769`
 
+Offline provenance SHA-256 `e6ef64fb21b0249dbe420b8a4cc6315180ada02f97a13877d6353468f3fdfd79`
+
 Probe evidence SHA-256 `0f62b5ca4ab7fce4b8536d952a7232a80b05ad259542540458e52071d14686e5`
 
 Historical evidence SHA-256 `7edaa272d90cde8d0e332fd3f6ae1af360be16b3ef23c9a677c0158ba3452974`
@@ -718,6 +738,7 @@ The ten epoch allocations for each seed form a single training run. Each subsequ
 
 ## Recent Changelog
 
+- 2026-12-29. Checked [splits and selection](#dataset-and-selection-evidence) and marked [scoring exclusions](#scoring-exclusions). No score substitutions or job status changes.
 - 2026-12-29. Reconciled [M3 training budgets](#m3-training-budgets) and traced revised answer summaries to their evaluation logs. The December 28 queue snapshot remains historical.
 - 2026-12-29. Inspected [M3 headers](#m3-checkpoint-headers), replayed [reconstruction at both widths](#probe-width-comparison) and reconciled EOS score logs offline.
 - 2026-12-29. Checked [GSM-Symbolic and Table 8e](#saved-panel-verification) offline. Queue labels retain the December 28 snapshot. No execution promotions.

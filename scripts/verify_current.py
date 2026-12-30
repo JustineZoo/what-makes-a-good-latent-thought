@@ -156,6 +156,7 @@ def check(text, states=None, source_only=False, staged=False, preparing=False):
     book.probes.check_disk(Path("."))
     run.require(book.metadata.collect(Path(".")) == run.read(book.metadata.RECORD), "M3 header drift")
     book.budgets.check(Path("."), read_steps=True)
+    book.provenance.check_host(Path("."))
     from scripts import check_diagnostics
     checked = check_diagnostics.check()
     replay = book.synthetic.collect()
@@ -318,4 +319,6 @@ def citation_blockers(text):
         reasons.append("historical tables still lack full execution evidence")
     if "BLOCKED" in text:
         reasons.append("failed gates, shortcut failures or unresolved replay differences remain")
+    if "### Scoring exclusions" in text:
+        reasons.append("GSM8K fractional steps and historical logic error labels require separate review")
     return ["[citation] " + reason for reason in reasons]

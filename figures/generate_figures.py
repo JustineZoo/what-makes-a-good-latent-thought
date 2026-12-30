@@ -3,10 +3,9 @@
 Outputs both PDF (for LaTeX inclusion) and high-DPI PNG (for visual inspection)
 into the same directory as this script.
 
-Follows Yingheng's exact palette, layout, typography, and helper conventions,
-updated with verified 3-seed results (loading live from ../outputs/ JSONs when
-present, with verified results_log.md fallbacks for artifacts not synced locally)
-and adding Figure 6 (paired verify-then-fallback on full A100 BF16).
+Historical report only. This script combines local JSONs with embedded fallback
+values and does not check citation status. Consult the claim ledger and scoring
+exclusions in results_log.md before reusing any panel.
 """
 from __future__ import annotations
 
@@ -92,7 +91,7 @@ def _seed_vals(rel_pat: str, fn: Callable[[dict], float], seeds: Sequence[int] =
 
 
 def _load_latest_metrics() -> Dict[str, object]:
-    """Load newest verified 3-seed metrics from ../outputs/, falling back only when absent locally."""
+    """Load historical scores and fallback values without certifying them."""
     def _m3(rel_pat: str, fn: Callable[[dict], float], fb: Tuple[float, float]) -> Tuple[float, float]:
         vs = _seed_vals(rel_pat, fn)
         return _mean_std(vs) if vs else fb
