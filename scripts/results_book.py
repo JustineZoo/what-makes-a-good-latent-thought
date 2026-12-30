@@ -441,7 +441,7 @@ def render(jobs, diagnostics, *, document=None):
         "| Tables 7–8 | ProntoQA v2 and GSM8K frozen-weight answers and timing | "
         "[Replacement jobs by measure](#active-replacements). Historical probes remain separate. |",
         "| ProsQA | Prompt-only shortcuts exceeded the audit threshold | BLOCKED for reasoning claims. |",
-        "| CODI | Protocol v2 changes filtering, teacher passes, accumulation and decoding | "
+        "| CODI | [HOLD] [Preflight review](docs/codi_protocol.md#preflight-decision) found training recipe differences in v2 | "
         "[GSM8K v2 jobs](#active-replacements). No pooled v1 or legacy comparison. |",
         "| Tables 8a–8f | Exploratory diagnostic subsets | [POST-PLAN EXTENSION] "
         "Other slices remain [archived](results_log_archive.md#pre-certification-snapshot-1624a13) and unverified. |", "",
@@ -602,8 +602,13 @@ def render(jobs, diagnostics, *, document=None):
         "The controlled setup uses Llama-3.2-1B-Instruct with seven LoRA targets. CoLaR uses "
         "fixed compression and greedy decoding. These runs do not establish numerical parity with "
         "published tables. Full historical disclosures accompany the archived tables.", "",
-        "[OVERRIDDEN BY PLAN — DISCLOSE] The December 3 directive specifies seven LoRA targets and a "
-        "matched CODI training budget. The December 6 update retains CoLaR + CA as a baseline.", "",
+        "The December 3 directive specifies seven LoRA targets and a matched CODI training budget. "
+        "Both agree with the upstream GSM8K launcher. December 6 adds the CODI probe and retains CoLaR + CA.", "",
+        "**CODI v2 hold.** The [preflight review](docs/codi_protocol.md#preflight-decision) compares "
+        "the reference and registered code. Microbatch normalization, AdamW decay groups and warmup "
+        "differ without a plan directive. Keep the padding fix. Disclose the project splits, seeds, "
+        "prompt spacing, grading and partial-window weighting separately. The snapshot records prior "
+        "submissions. This review changes no jobs and certifies no scores.", "",
         "The [Track A reconstruction diagnostic](docs/codi_protocol.md#offline-probe-comparison) uses "
         "CoLaR's square-root pooling rule and a project-specific trace layout. Upstream CoLaR "
         "(`4d8aced1b0e17db0c52ea14dacf4f77c0543fdc4`) includes a separator and additional alignment padding. "
