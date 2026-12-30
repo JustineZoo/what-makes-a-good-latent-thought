@@ -16,6 +16,7 @@ from scripts import check_saved_panels as saved_panels
 from scripts import check_probe_evidence as probes, check_replay_metadata as metadata
 from scripts import check_m3_budgets as budgets
 from scripts import check_provenance as provenance
+from scripts import check_score_recovery as recovery
 from scripts import frozen_eval as frozen, check_synthetic as synthetic, result_status as review
 
 CURRENT = tuple(t for t in run.TASKS if t != "timing")
@@ -258,6 +259,40 @@ def provenance_ledger():
             "See [controls and limits](docs/offline_provenance.md#scoring-controls).", ""]
 
 
+def recovery_ledger():
+    data = run.read(recovery.RECORD)
+    run.require(data["source"] == recovery.source(), "stale scoring sensitivity")
+    run.require(run.sha_file(recovery.RECORD) == "9c747249ff0c93f0f92291b87cfb18b717f257de0e54b9801c2cda722a52520d",
+                "review changed score recovery")
+    original = run.read(probes.RECORD)["widths"]
+    rows = []
+    for factor, values in data["fractions"].items():
+        diff = 100 * (values["solo"] - original[factor]["solo"])
+        rows.append(f"| {factor} | {values['solo']:.3%} | {values['batch']:.3%} | {diff:.5f} |")
+    counts = data["incorrect"]
+    return ["### Offline scoring sensitivity", "",
+            "[VERIFIED — CALCULATION ONLY] **GSM8K reconstruction.** Change only the treatment of "
+            "the fractional gold step at test row 319 in the [CPU comparison](#probe-width-comparison). "
+            "The saved token hashes identify `3/4` at factors 1, 2 and 3 and `4` at factor 5. "
+            "Both decoding widths share the same prefix at this row. The mean over 1,301 nonempty traces "
+            "increases equally at both widths, so the width differences remain unchanged. "
+            "These are diagnostic lower bounds. They do not replace Table 1, TF or FR scores.", "",
+            "| Factor | Singleton | Padded batch | Change at either width (pp) |",
+            "| --- | --- | --- | --- |", *rows, "",
+            "**Logic answer counts.** Subtracting saved correct counts from each full denominator gives "
+            f"{sum(counts['prontoqa'].values())} incorrect answers over 18 × 800 ProntoQA v2 evaluations and "
+            f"{sum(counts['prosqa'].values())} over 18 × 500 ProsQA evaluations. The [per-run counts]"
+            "(configs/score_recovery.json) cover only the affected files. These totals repeat questions "
+            "across models and seeds. They do not identify error types or independently regrade entire splits.", "",
+            "**Route B seed 0 spot check.** Job 1156580 printed A100 BF16. The first five ProntoQA v2 "
+            "test records in `outputs/audit_rescores_20261225/prontoqa_v2_sample_proofs.json` match the "
+            "gold chunks at reconstruction, teacher forcing and free rollout. All five saved answers match "
+            "gold. The first separator ends each saved rollout after "
+            + ", ".join(map(str, data["proofs"]["latents"])) + " latents respectively. These consecutive "
+            "examples cannot establish generalization, causal use of the proof or full-split accuracy. "
+            "See the [offline checks](docs/offline_provenance.md#score-recovery).", ""]
+
+
 def probe_ledger():
     record = run.read(probes.RECORD)
     run.require(record["source"] == probes.source(), "stale probe review")
@@ -414,6 +449,7 @@ def render(jobs, diagnostics, *, document=None):
         *metadata_ledger(),
         *budget_ledger(),
         *provenance_ledger(),
+        *recovery_ledger(),
         *probe_ledger(),
         *panel_ledger(),
         *historical.controls(decisions["cpu"]), *historical.ledger(groups),
@@ -492,6 +528,7 @@ def render(jobs, diagnostics, *, document=None):
         "", "M3 metadata review SHA-256 `" + run.sha_file(metadata.RECORD) + "`",
         "", "M3 budget review SHA-256 `" + run.sha_file(budgets.RECORD) + "`",
         "", "Offline provenance SHA-256 `" + run.sha_file(provenance.RECORD) + "`",
+        "", "Score recovery SHA-256 `" + run.sha_file(recovery.RECORD) + "`",
         "", "Probe evidence SHA-256 `" + run.sha_file(probes.RECORD) + "`",
         "","Historical evidence SHA-256 `" + run.sha_file(historical.REVIEWS) + "`",
         "","Answer decisions SHA-256 `" + run.sha_file(metrics.ANSWERS) + "`",
@@ -533,6 +570,8 @@ def render(jobs, diagnostics, *, document=None):
         "- Treat figures, previously distributed reports, drafts and public summaries as historical until "
         "regenerated from approved cells. External checkpoints and anonymous packaging await release review.",
         "", "## Recent Changelog", "",
+        "- 2026-12-29. Added [fraction sensitivity and logic answer checks](#offline-scoring-sensitivity). "
+        "The original score exclusions and historical queue snapshot remain in effect.",
         "- 2026-12-29. Checked [splits and selection](#dataset-and-selection-evidence) and marked "
         "[scoring exclusions](#scoring-exclusions). No score substitutions or job status changes.",
         "- 2026-12-29. Reconciled [M3 training budgets](#m3-training-budgets) and traced revised "

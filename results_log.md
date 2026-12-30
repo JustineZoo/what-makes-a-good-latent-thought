@@ -84,6 +84,21 @@ Four slices reached a time limit. The next slices restored earlier epoch boundar
 
 [BLOCKED] **Historical logic error labels.** In 18 ProntoQA v2 and 18 ProsQA files, the top-level test error histogram labels every example `malformed_step`, including correct answers. Exclude these histograms from error analysis. The current junk detector flags no gold traces on either test split. Logic ValidStep checks syntax and cannot certify entailment. See [controls and limits](docs/offline_provenance.md#scoring-controls).
 
+### Offline scoring sensitivity
+
+[VERIFIED — CALCULATION ONLY] **GSM8K reconstruction.** Change only the treatment of the fractional gold step at test row 319 in the [CPU comparison](#probe-width-comparison). The saved token hashes identify `3/4` at factors 1, 2 and 3 and `4` at factor 5. Both decoding widths share the same prefix at this row. The mean over 1,301 nonempty traces increases equally at both widths, so the width differences remain unchanged. These are diagnostic lower bounds. They do not replace Table 1, TF or FR scores.
+
+| Factor | Singleton | Padded batch | Change at either width (pp) |
+| --- | --- | --- | --- |
+| 1 | 95.103% | 97.195% | 0.02562 |
+| 2 | 86.474% | 90.726% | 0.02562 |
+| 3 | 83.624% | 86.431% | 0.02562 |
+| 5 | 71.102% | 75.533% | 0.00000 |
+
+**Logic answer counts.** Subtracting saved correct counts from each full denominator gives 145 incorrect answers over 18 × 800 ProntoQA v2 evaluations and 306 over 18 × 500 ProsQA evaluations. The [per-run counts](configs/score_recovery.json) cover only the affected files. These totals repeat questions across models and seeds. They do not identify error types or independently regrade entire splits.
+
+**Route B seed 0 spot check.** Job 1156580 printed A100 BF16. The first five ProntoQA v2 test records in `outputs/audit_rescores_20261225/prontoqa_v2_sample_proofs.json` match the gold chunks at reconstruction, teacher forcing and free rollout. All five saved answers match gold. The first separator ends each saved rollout after 14, 16, 16, 13, 15 latents respectively. These consecutive examples cannot establish generalization, causal use of the proof or full-split accuracy. See the [offline checks](docs/offline_provenance.md#score-recovery).
+
 ### Probe width comparison
 
 [VERIFIED — CALCULATION ONLY] The [CPU comparison](docs/codi_protocol.md#offline-probe-comparison) uses one frozen Table 1 decoder per factor, FP16 compression and FP32 decoding. It scores the same 1,301 nonempty GSM8K test traces in order. Each percentage is mean step exactness across traces. Improved and worsened count traces whose scores changed when decoded in padded batches of eight instead of alone. The last batch has five traces.
@@ -655,6 +670,8 @@ M3 budget review SHA-256 `f2246ff1c225318546647b648e1d6c80c1e70ec7198025c340a3fd
 
 Offline provenance SHA-256 `e6ef64fb21b0249dbe420b8a4cc6315180ada02f97a13877d6353468f3fdfd79`
 
+Score recovery SHA-256 `9c747249ff0c93f0f92291b87cfb18b717f257de0e54b9801c2cda722a52520d`
+
 Probe evidence SHA-256 `0f62b5ca4ab7fce4b8536d952a7232a80b05ad259542540458e52071d14686e5`
 
 Historical evidence SHA-256 `7edaa272d90cde8d0e332fd3f6ae1af360be16b3ef23c9a677c0158ba3452974`
@@ -738,6 +755,7 @@ The ten epoch allocations for each seed form a single training run. Each subsequ
 
 ## Recent Changelog
 
+- 2026-12-29. Added [fraction sensitivity and logic answer checks](#offline-scoring-sensitivity). The original score exclusions and historical queue snapshot remain in effect.
 - 2026-12-29. Checked [splits and selection](#dataset-and-selection-evidence) and marked [scoring exclusions](#scoring-exclusions). No score substitutions or job status changes.
 - 2026-12-29. Reconciled [M3 training budgets](#m3-training-budgets) and traced revised answer summaries to their evaluation logs. The December 28 queue snapshot remains historical.
 - 2026-12-29. Inspected [M3 headers](#m3-checkpoint-headers), replayed [reconstruction at both widths](#probe-width-comparison) and reconciled EOS score logs offline.

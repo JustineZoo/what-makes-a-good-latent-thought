@@ -157,6 +157,7 @@ def check(text, states=None, source_only=False, staged=False, preparing=False):
     run.require(book.metadata.collect(Path(".")) == run.read(book.metadata.RECORD), "M3 header drift")
     book.budgets.check(Path("."), read_steps=True)
     book.provenance.check_host(Path("."))
+    book.recovery.check_host(Path("."))
     from scripts import check_diagnostics
     checked = check_diagnostics.check()
     replay = book.synthetic.collect()

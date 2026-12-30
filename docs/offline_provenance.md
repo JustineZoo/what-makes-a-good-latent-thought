@@ -48,3 +48,20 @@ python -m scripts.check_provenance --root "$ARTIFACTS" --training "$TRAINING" \
 ```
 
 The upstream directory must contain the Coconut and ProntoQA repositories. Source-only verification checks the record and code hashes. Full artifact verification also rereads the selection history, disputed answer decisions and logic histograms. Repeating upstream generation and the CPU comparison requires the separate offline procedure.
+
+## Score recovery
+
+The [sensitivity calculation](../results_log.md#offline-scoring-sensitivity) isolates one failure in the CPU reconstruction check. It leaves production code and every historical observation unchanged. Repeat it with the paired files and pinned tokenizer from the CPU experiment.
+
+```bash
+python -m scripts.check_score_recovery --root "$ARTIFACTS" --trials "$TRIALS" \
+    --tokenizer "$WEIGHTS/colar/models/llms/Llama-3.2-1B-Instruct/tokenizer.json"
+```
+
+The checker tokenizes the two strings observed in the earlier CPU replay and requires a unique match to each saved singleton hash. It checks the complete paired record digest, unchanged prefix across widths, and original and trimmed scores. It assigns the middle step credit only if its right side equals the rational number 3/4. The other two step values must already match. Each question has equal weight. Changing one of three steps on one of 1,301 traces adds 100/(3 × 1,301) percentage points. This says nothing about extra decoded text after the prefix. Keep the separate trailing-junk checks.
+
+For the historical logic files the checker recovers incorrect-answer totals from full denominators and saved accuracy. It independently checks the five stored answer samples in each of the 30 non-adapter files against the corresponding split prefix. The six No-CoT files contribute aggregate counts only. The samples have no question IDs of their own. Their label order cannot establish example identity.
+
+The separate Route B proof file contains questions and indices. The checker compares them to the first five test rows, rebuilds chunks from the pinned tokenizer and checks every saved separator event, answer token sequence and decoded trace. See [the producer](../scripts/run_residual_rescores.py#L783-L843) and `logs/rescore_p34_1156580.out`. The producer processes one proof at a time. Its general rescore banner lists batch 32. The checks cover recorded behavior only. The log cannot establish independent weight replay or scheduler success.
+
+The source verifier checks code and record hashes. The full disk verifier rereads the logic summaries, sample proofs and producer logs. The separate command above also checks tokenizer identity and the paired CPU files.
